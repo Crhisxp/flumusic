@@ -1,0 +1,568 @@
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+
+import '../theme/flumusic_theme.dart';
+import '../theme/flumusic_tokens.dart';
+import '../widgets/ambient_background.dart';
+import '../widgets/glass_surface.dart';
+import '../widgets/state_views.dart';
+
+/// Audio streaming quality presets offered in [SettingsScreen].
+enum StreamingQualityOption {
+  low,
+  balanced,
+  high,
+}
+
+extension _StreamingQualityOptionX on StreamingQualityOption {
+  String get label {
+    return switch (this) {
+      StreamingQualityOption.low => 'Low',
+      StreamingQualityOption.balanced => 'Balanced',
+      StreamingQualityOption.high => 'High',
+    };
+  }
+}
+
+/// Application settings screen (`SCR-07`).
+class SettingsScreen extends StatefulWidget {
+  const SettingsScreen({
+    super.key,
+    this.state = FlumusicViewState.active,
+    this.isPowerSaveMode = false,
+    this.ambientColor,
+    this.initialQuality = StreamingQualityOption.high,
+    this.cacheSizeMb = 0,
+    this.isBatteryOptimizationExempt = true,
+    this.appVersion = '0.1.0',
+    this.errorTitle = 'Settings unavailable',
+    this.errorMessage =
+        'Could not read cache or system battery status. Please retry.',
+    this.errorCode,
+    this.onQualityChanged,
+    this.onClearCache,
+    this.onReviewBatteryOptimization,
+    this.onOpenLicense,
+    this.onRetry,
+  });
+
+  final FlumusicViewState state;
+  final bool isPowerSaveMode;
+  final Color? ambientColor;
+  final StreamingQualityOption initialQuality;
+  final int cacheSizeMb;
+  final bool isBatteryOptimizationExempt;
+  final String appVersion;
+  final String errorTitle;
+  final String errorMessage;
+  final String? errorCode;
+  final ValueChanged<StreamingQualityOption>? onQualityChanged;
+  final VoidCallback? onClearCache;
+  final VoidCallback? onReviewBatteryOptimization;
+  final VoidCallback? onOpenLicense;
+  final VoidCallback? onRetry;
+
+  @override
+  State<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends State<SettingsScreen> {
+  late StreamingQualityOption _selectedQuality;
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedQuality = widget.initialQuality;
+  }
+
+  @override
+  void didUpdateWidget(covariant SettingsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialQuality != widget.initialQuality) {
+      _selectedQuality = widget.initialQuality;
+    }
+  }
+
+  void _selectQuality(StreamingQualityOption option) {
+    if (_selectedQuality == option && widget.state != FlumusicViewState.empty) {
+      return;
+    }
+    setState(() {
+      _selectedQuality = option;
+    });
+    widget.onQualityChanged?.call(option);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: FlumusicColors.obsidian,
+      body: AmbientBackground(
+        accentColor: widget.ambientColor,
+        isPowerSaveMode: widget.isPowerSaveMode,
+        child: SafeArea(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              _buildTopBar(context),
+              Expanded(child: _buildBody(context)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTopBar(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(
+        horizontal: FlumusicSpacing.pageMargin,
+        vertical: FlumusicSpacing.md,
+      ),
+      child: Row(
+        children: <Widget>[
+          GlassSurface(
+            borderRadius: FlumusicRadius.full,
+            isPowerSaveMode: widget.isPowerSaveMode,
+            child: SizedBox(
+              width: 44.0,
+              height: 44.0,
+              child: IconButton(
+                tooltip: 'Back',
+                onPressed: () => Navigator.of(context).maybePop(),
+                icon: const Icon(
+                  Icons.arrow_back_rounded,
+                  size: 22.0,
+                  color: FlumusicColors.onSurface,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: FlumusicSpacing.md),
+          const Expanded(
+            child: Text(
+              'Settings',
+              style: FlumusicTypography.headlineLg,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBody(BuildContext context) {
+    switch (widget.state) {
+      case FlumusicViewState.loading:
+        return FlumusicSkeletonList(
+          isPowerSaveMode: widget.isPowerSaveMode,
+        );
+      case FlumusicViewState.error:
+        return Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: FlumusicSpacing.pageMargin,
+            vertical: FlumusicSpacing.md,
+          ),
+          child: Align(
+            alignment: Alignment.topCenter,
+            child: FlumusicErrorCard(
+              title: widget.errorTitle,
+              message: widget.errorMessage,
+              errorCode: widget.errorCode,
+              onRetry: widget.onRetry ?? () {},
+              isPowerSaveMode: widget.isPowerSaveMode,
+            ),
+          ),
+        );
+      case FlumusicViewState.empty:
+      case FlumusicViewState.active:
+        final bool isEmpty = widget.state == FlumusicViewState.empty;
+        final int effectiveCacheMb = isEmpty ? 0 : widget.cacheSizeMb;
+        final StreamingQualityOption effectiveQuality =
+            isEmpty ? StreamingQualityOption.balanced : _selectedQuality;
+
+        return ListView(
+          padding: const EdgeInsets.fromLTRB(
+            FlumusicSpacing.pageMargin,
+            FlumusicSpacing.sm,
+            FlumusicSpacing.pageMargin,
+            FlumusicSpacing.xl,
+          ),
+          children: <Widget>[
+            const _SectionLabel(title: 'Audio & Streaming'),
+            _buildAudioSection(context, effectiveQuality),
+            const SizedBox(height: FlumusicSpacing.lg),
+            const _SectionLabel(title: 'Sources & Providers'),
+            _buildSourcesSection(),
+            const SizedBox(height: FlumusicSpacing.lg),
+            const _SectionLabel(title: 'Storage & Cache'),
+            _buildStorageSection(effectiveCacheMb),
+            const SizedBox(height: FlumusicSpacing.lg),
+            const _SectionLabel(title: 'Android Background'),
+            _buildBackgroundSection(),
+            const SizedBox(height: FlumusicSpacing.lg),
+            const _SectionLabel(title: 'About'),
+            _buildAboutSection(),
+          ],
+        );
+    }
+  }
+
+  Widget _buildAudioSection(
+    BuildContext context,
+    StreamingQualityOption selectedQuality,
+  ) {
+    final bool disableAnimations =
+        MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    final Duration duration = (widget.isPowerSaveMode || disableAnimations)
+        ? Duration.zero
+        : FlumusicMotion.stateChange;
+
+    return GlassSurface(
+      borderRadius: FlumusicRadius.lg,
+      isPowerSaveMode: widget.isPowerSaveMode,
+      padding: const EdgeInsets.all(FlumusicSpacing.md),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          const Text(
+            'Streaming Quality',
+            style: FlumusicTypography.titleMd,
+          ),
+          const SizedBox(height: FlumusicSpacing.xs),
+          const Text(
+            'Opus audio codec over Wi-Fi & cellular',
+            style: FlumusicTypography.bodySm,
+          ),
+          const SizedBox(height: FlumusicSpacing.md),
+          Container(
+            padding: const EdgeInsets.all(FlumusicSpacing.xs),
+            decoration: BoxDecoration(
+              color: FlumusicColors.obsidian.withValues(alpha: 0.45),
+              borderRadius: BorderRadius.circular(FlumusicRadius.full),
+              border: Border.all(color: FlumusicColors.glassBorder),
+            ),
+            child: Row(
+              children: StreamingQualityOption.values.map((option) {
+                final bool isSelected = option == selectedQuality;
+                return Expanded(
+                  child: Semantics(
+                    button: true,
+                    selected: isSelected,
+                    label: option.label,
+                    child: Material(
+                      type: MaterialType.transparency,
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(
+                          FlumusicRadius.full,
+                        ),
+                        onTap: () => _selectQuality(option),
+                        child: AnimatedContainer(
+                          duration: duration,
+                          curve: FlumusicMotion.stateChangeCurve,
+                          padding: const EdgeInsets.symmetric(
+                            vertical: FlumusicSpacing.sm + 2.0,
+                          ),
+                          decoration: BoxDecoration(
+                            color: isSelected
+                                ? FlumusicColors.primary
+                                : const Color(0x00000000),
+                            borderRadius: BorderRadius.circular(
+                              FlumusicRadius.full,
+                            ),
+                          ),
+                          alignment: Alignment.center,
+                          child: Text(
+                            option.label,
+                            style: FlumusicTypography.labelMd.copyWith(
+                              color: isSelected
+                                  ? FlumusicColors.onPrimary
+                                  : FlumusicColors.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              }).toList(),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSourcesSection() {
+    return GlassSurface(
+      borderRadius: FlumusicRadius.lg,
+      isPowerSaveMode: widget.isPowerSaveMode,
+      child: const Column(
+        children: <Widget>[
+          _SettingsRow(
+            title: 'YouTube Music',
+            subtitle: 'Primary streaming source',
+            trailing: _StatusBadge(
+              label: 'Active',
+              color: FlumusicColors.success,
+            ),
+          ),
+          Divider(color: FlumusicColors.glassBorder, height: 1.0),
+          _SettingsRow(
+            title: 'Tidal',
+            muted: true,
+            trailing: _ComingSoonBadge(),
+          ),
+          Divider(color: FlumusicColors.glassBorder, height: 1.0),
+          _SettingsRow(
+            title: 'Qobuz',
+            muted: true,
+            trailing: _ComingSoonBadge(),
+          ),
+          Divider(color: FlumusicColors.glassBorder, height: 1.0),
+          _SettingsRow(
+            title: 'Import from Spotify',
+            muted: true,
+            trailing: _ComingSoonBadge(),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildStorageSection(int effectiveCacheMb) {
+    final bool canClear = effectiveCacheMb > 0;
+    return GlassSurface(
+      borderRadius: FlumusicRadius.lg,
+      isPowerSaveMode: widget.isPowerSaveMode,
+      padding: const EdgeInsets.all(FlumusicSpacing.md),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                const Text(
+                  'Audio & Artwork Cache',
+                  style: FlumusicTypography.titleMd,
+                ),
+                const SizedBox(height: FlumusicSpacing.xs),
+                Text(
+                  '$effectiveCacheMb MB used locally',
+                  style: FlumusicTypography.tabular(FlumusicTypography.bodySm),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: FlumusicSpacing.md),
+          OutlinedButton(
+            onPressed: canClear ? widget.onClearCache : null,
+            child: const Text('Clear Cache'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBackgroundSection() {
+    return GlassSurface(
+      borderRadius: FlumusicRadius.lg,
+      isPowerSaveMode: widget.isPowerSaveMode,
+      padding: const EdgeInsets.all(FlumusicSpacing.md),
+      child: Row(
+        children: <Widget>[
+          const Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  'Battery Optimization',
+                  style: FlumusicTypography.titleMd,
+                ),
+                SizedBox(height: FlumusicSpacing.xs),
+                Text(
+                  'Unrestricted playback in Doze mode',
+                  style: FlumusicTypography.bodySm,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: FlumusicSpacing.md),
+          if (widget.isBatteryOptimizationExempt)
+            const _StatusBadge(
+              label: 'Exempt',
+              color: FlumusicColors.success,
+            )
+          else
+            OutlinedButton(
+              onPressed: widget.onReviewBatteryOptimization,
+              child: const Text('Review'),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAboutSection() {
+    return GlassSurface(
+      borderRadius: FlumusicRadius.lg,
+      isPowerSaveMode: widget.isPowerSaveMode,
+      child: Column(
+        children: <Widget>[
+          _SettingsRow(
+            title: 'App Version',
+            trailing: Text(
+              widget.appVersion,
+              style: FlumusicTypography.tabular(FlumusicTypography.bodySm),
+            ),
+          ),
+          const Divider(color: FlumusicColors.glassBorder, height: 1.0),
+          Material(
+            type: MaterialType.transparency,
+            child: InkWell(
+              onTap: widget.onOpenLicense,
+              borderRadius: const BorderRadius.vertical(
+                bottom: Radius.circular(FlumusicRadius.lg),
+              ),
+              child: const _SettingsRow(
+                title: 'GPL-3.0 Open Source License',
+                subtitle: 'Source code & third-party notices',
+                trailing: Icon(
+                  Icons.chevron_right_rounded,
+                  color: FlumusicColors.onSurfaceVariant,
+                  size: 22.0,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SectionLabel extends StatelessWidget {
+  const _SectionLabel({required this.title});
+
+  final String title;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(
+        left: FlumusicSpacing.xs,
+        bottom: FlumusicSpacing.sm,
+      ),
+      child: Text(
+        title,
+        style: FlumusicTypography.labelMd.copyWith(
+          color: FlumusicColors.onSurfaceVariant,
+        ),
+      ),
+    );
+  }
+}
+
+class _SettingsRow extends StatelessWidget {
+  const _SettingsRow({
+    required this.title,
+    this.subtitle,
+    this.trailing,
+    this.muted = false,
+  });
+
+  final String title;
+  final String? subtitle;
+  final Widget? trailing;
+  final bool muted;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.all(FlumusicSpacing.md),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  title,
+                  style: FlumusicTypography.titleMd.copyWith(
+                    color: muted
+                        ? FlumusicColors.muted
+                        : FlumusicColors.onSurface,
+                  ),
+                ),
+                if (subtitle != null) ...<Widget>[
+                  const SizedBox(height: FlumusicSpacing.xs),
+                  Text(
+                    subtitle!,
+                    style: FlumusicTypography.bodySm,
+                  ),
+                ],
+              ],
+            ),
+          ),
+          if (trailing != null) ...<Widget>[
+            const SizedBox(width: FlumusicSpacing.md),
+            trailing!,
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _StatusBadge extends StatelessWidget {
+  const _StatusBadge({
+    required this.label,
+    required this.color,
+  });
+
+  final String label;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(
+        horizontal: FlumusicSpacing.sm + 2.0,
+        vertical: FlumusicSpacing.xs,
+      ),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(FlumusicRadius.full),
+        border: Border.all(
+          color: color.withValues(alpha: 0.35),
+        ),
+      ),
+      child: Text(
+        label,
+        style: FlumusicTypography.labelSm.copyWith(color: color),
+      ),
+    );
+  }
+}
+
+class _ComingSoonBadge extends StatelessWidget {
+  const _ComingSoonBadge();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(
+        horizontal: FlumusicSpacing.sm + 2.0,
+        vertical: FlumusicSpacing.xs,
+      ),
+      decoration: BoxDecoration(
+        color: FlumusicColors.surfaceContainer,
+        borderRadius: BorderRadius.circular(FlumusicRadius.full),
+        border: Border.all(color: FlumusicColors.glassBorder),
+      ),
+      child: const Text(
+        'Coming soon',
+        style: FlumusicTypography.labelSm,
+      ),
+    );
+  }
+}
