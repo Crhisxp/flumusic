@@ -5,6 +5,14 @@ import '../theme/flumusic_theme.dart';
 import '../theme/flumusic_tokens.dart';
 import 'glass_surface.dart';
 
+/// Mandatory 4-state view lifecycle for Flumusic screens (SPEC-PRODUCT-01).
+enum FlumusicViewState {
+  loading,
+  empty,
+  error,
+  active,
+}
+
 /// Loading placeholder list with a subtle shimmer that stops in power-save or
 /// reduced-motion modes.
 class FlumusicSkeletonList extends StatefulWidget {

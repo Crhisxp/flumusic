@@ -7,6 +7,9 @@ import '../theme/flumusic_tokens.dart';
 import '../widgets/ambient_background.dart';
 import '../widgets/glass_surface.dart';
 import '../widgets/mini_player.dart';
+import 'home_screen.dart';
+import 'library_screen.dart';
+import 'search_screen.dart';
 
 enum AppTab { home, search, library }
 
@@ -52,44 +55,6 @@ class _AppShellState extends State<AppShell> {
     _currentTab = widget.initialTab;
   }
 
-  Widget _buildTabContent(
-    BuildContext context,
-    TabContentBuilder? builder,
-    EdgeInsets contentPadding, {
-    required String title,
-    required String subtitle,
-  }) {
-    if (builder != null) {
-      return builder(context, contentPadding);
-    }
-
-    return Padding(
-      padding: contentPadding,
-      child: Align(
-        alignment: Alignment.topLeft,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              title,
-              style: FlumusicTypography.headlineLg.copyWith(
-                color: FlumusicColors.onSurface,
-              ),
-            ),
-            const SizedBox(height: FlumusicSpacing.sm),
-            Text(
-              subtitle,
-              style: FlumusicTypography.bodyMd.copyWith(
-                color: FlumusicColors.onSurfaceVariant,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final mediaPadding = MediaQuery.paddingOf(context);
@@ -121,27 +86,26 @@ class _AppShellState extends State<AppShell> {
             IndexedStack(
               index: _currentTab.index,
               children: [
-                _buildTabContent(
-                  context,
-                  widget.homeBuilder,
-                  contentPadding,
-                  title: 'Home',
-                  subtitle: 'Your recent listening and highlights live here.',
-                ),
-                _buildTabContent(
-                  context,
-                  widget.searchBuilder,
-                  contentPadding,
-                  title: 'Search',
-                  subtitle: 'Find tracks, artists, and albums.',
-                ),
-                _buildTabContent(
-                  context,
-                  widget.libraryBuilder,
-                  contentPadding,
-                  title: 'Library',
-                  subtitle: 'Saved playlists and local music live here.',
-                ),
+                widget.homeBuilder?.call(context, contentPadding) ??
+                    HomeScreen(
+                      contentPadding: contentPadding,
+                      isPowerSaveMode: widget.isPowerSaveMode,
+                      onOpenSearch: () {
+                        setState(() {
+                          _currentTab = AppTab.search;
+                        });
+                      },
+                    ),
+                widget.searchBuilder?.call(context, contentPadding) ??
+                    SearchScreen(
+                      contentPadding: contentPadding,
+                      isPowerSaveMode: widget.isPowerSaveMode,
+                    ),
+                widget.libraryBuilder?.call(context, contentPadding) ??
+                    LibraryScreen(
+                      contentPadding: contentPadding,
+                      isPowerSaveMode: widget.isPowerSaveMode,
+                    ),
               ],
             ),
             if (hasMiniPlayer && playbackState != null)
