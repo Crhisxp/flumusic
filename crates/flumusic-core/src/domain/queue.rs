@@ -1,14 +1,6 @@
 use super::error::PlaybackError;
+pub use super::types::AudioQueue;
 use super::types::{RepeatMode, Track};
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AudioQueue {
-    pub items: Vec<Track>,
-    pub current_index: Option<usize>,
-    pub repeat_mode: RepeatMode,
-    pub shuffle_enabled: bool,
-    pub shuffle_order: Vec<usize>,
-}
 
 impl Default for AudioQueue {
     fn default() -> Self {

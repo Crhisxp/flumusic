@@ -1,0 +1,7 @@
+rust_input: crate::api,flumusic-core::domain::types,flumusic-core::domain::error
+rust_root: crates/flumusic-ffi
+dart_output: app/lib/src/rust
+rust_output: crates/flumusic-ffi/src/frb_generated.rs
+dart_collection_deep_equality: true
+web: false
+stop_on_error: true

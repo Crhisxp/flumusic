@@ -680,7 +680,7 @@ mod tests {
             frames_per_callback: 480,
         };
         assert!(matches!(
-            AudioEngine::new(SimulatedAudioOutput::new(), NoOpDspProcessor, bad),
+            AudioEngine::new(SimulatedAudioOutput::new(), NoOpDspProcessor {}, bad),
             Err(PlaybackError::InternalInvariantViolation { .. })
         ));
     }
@@ -693,7 +693,7 @@ mod tests {
         let src_b = make_source(&track_b, AudioCodec::Opus, AudioQuality::High);
 
         let mut engine =
-            AudioEngine::with_default_config(SimulatedAudioOutput::new(), NoOpDspProcessor);
+            AudioEngine::with_default_config(SimulatedAudioOutput::new(), NoOpDspProcessor {});
         let queue = AudioQueue::from_tracks(vec![track_a.clone(), track_b.clone()]);
         engine.load_queue(queue, 0).unwrap();
         engine.start_playback(src_a, 0).unwrap();
@@ -780,7 +780,7 @@ mod tests {
         let long_a = make_track("long-a", 60_000);
         let long_b = make_track("long-b", 60_000);
         let mut engine =
-            AudioEngine::with_default_config(SimulatedAudioOutput::new(), NoOpDspProcessor);
+            AudioEngine::with_default_config(SimulatedAudioOutput::new(), NoOpDspProcessor {});
         engine
             .load_queue(
                 AudioQueue::from_tracks(vec![long_a.clone(), long_b.clone()]),
@@ -852,7 +852,7 @@ mod tests {
         let track_a = make_track("a", 100);
         let track_b = make_track("b", 100);
         let mut engine =
-            AudioEngine::with_default_config(SimulatedAudioOutput::new(), NoOpDspProcessor);
+            AudioEngine::with_default_config(SimulatedAudioOutput::new(), NoOpDspProcessor {});
         engine
             .load_queue(AudioQueue::from_tracks(vec![track_a.clone()]), 0)
             .unwrap();
@@ -935,7 +935,7 @@ mod tests {
     fn underrun_fills_silence_and_increments_counter() {
         let track = make_track("underrun-track", 1_000);
         let mut engine =
-            AudioEngine::with_default_config(SimulatedAudioOutput::new(), NoOpDspProcessor);
+            AudioEngine::with_default_config(SimulatedAudioOutput::new(), NoOpDspProcessor {});
         engine
             .load_queue(AudioQueue::from_tracks(vec![track.clone()]), 0)
             .unwrap();
@@ -953,7 +953,7 @@ mod tests {
     fn audio_focus_ducking_transient_permanent_and_becoming_noisy_ac_adr2_05() {
         let track = make_track("focus-track", 10_000);
         let mut engine =
-            AudioEngine::with_default_config(SimulatedAudioOutput::new(), NoOpDspProcessor);
+            AudioEngine::with_default_config(SimulatedAudioOutput::new(), NoOpDspProcessor {});
         engine
             .load_queue(AudioQueue::from_tracks(vec![track.clone()]), 0)
             .unwrap();
@@ -1036,7 +1036,7 @@ mod tests {
     fn state_emission_throttles_at_10hz_but_status_changes_emit_immediately_ac_cont_03() {
         let track = make_track("throttle-track", 60_000);
         let mut engine =
-            AudioEngine::with_default_config(SimulatedAudioOutput::new(), NoOpDspProcessor);
+            AudioEngine::with_default_config(SimulatedAudioOutput::new(), NoOpDspProcessor {});
         engine
             .load_queue(AudioQueue::from_tracks(vec![track.clone()]), 0)
             .unwrap();
@@ -1076,7 +1076,7 @@ mod tests {
     fn latency_updates_end_of_track_and_backend_errors() {
         let track = make_track("misc-track", 10);
         let mut engine =
-            AudioEngine::with_default_config(SimulatedAudioOutput::new(), NoOpDspProcessor);
+            AudioEngine::with_default_config(SimulatedAudioOutput::new(), NoOpDspProcessor {});
         engine.load_queue(AudioQueue::new(), 0).unwrap();
         assert_eq!(engine.state().status, PlaybackStatus::Idle);
         assert!(matches!(

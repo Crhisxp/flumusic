@@ -34,9 +34,9 @@ impl YouTubeAudioSourceProvider {
             http,
             po_token_provider: None,
             base_url: INNERTUBE_BASE_URL.to_string(),
-            clock: Arc::new(SystemClock),
-            sleeper: Arc::new(StdSleeper),
-            jitter: Arc::new(DefaultJitter),
+            clock: Arc::new(SystemClock {}),
+            sleeper: Arc::new(StdSleeper {}),
+            jitter: Arc::new(DefaultJitter {}),
             limiter: ResolutionLimiter::new(MAX_CONCURRENT_RESOLUTIONS),
         }
     }
@@ -471,7 +471,7 @@ mod tests {
         let provider = YouTubeAudioSourceProvider::new(http)
             .with_clock(Arc::new(MockClock(1_700_000_000_000)))
             .with_sleeper(sleeper.clone())
-            .with_jitter(Arc::new(DefaultJitter))
+            .with_jitter(Arc::new(DefaultJitter {}))
             .with_base_url("https://yt.test/");
         (provider, sleeper)
     }

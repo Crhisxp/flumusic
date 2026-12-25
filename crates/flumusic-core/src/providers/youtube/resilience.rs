@@ -26,7 +26,7 @@ pub trait Clock: Send + Sync {
 
 /// System clock backed by `std::time::SystemTime`.
 #[derive(Debug, Default, Clone, Copy)]
-pub struct SystemClock;
+pub struct SystemClock {}
 
 impl Clock for SystemClock {
     fn now_epoch_ms(&self) -> u64 {
@@ -45,7 +45,7 @@ pub trait Sleeper: Send + Sync {
 
 /// Blocking sleeper backed by `std::thread::sleep`.
 #[derive(Debug, Default, Clone, Copy)]
-pub struct StdSleeper;
+pub struct StdSleeper {}
 
 impl Sleeper for StdSleeper {
     fn sleep_ms(&self, duration_ms: u64) {
@@ -60,7 +60,7 @@ pub trait JitterStrategy: Send + Sync {
 
 /// Default deterministic jitter strategy bounded within +/- 20% of `base_ms`.
 #[derive(Debug, Default, Clone, Copy)]
-pub struct DefaultJitter;
+pub struct DefaultJitter {}
 
 impl JitterStrategy for DefaultJitter {
     fn apply(&self, base_ms: u64, attempt_index: usize) -> u64 {
@@ -321,9 +321,9 @@ mod tests {
 
     #[test]
     fn system_clock_and_std_sleeper_work() {
-        let clock = SystemClock;
+        let clock = SystemClock {};
         assert!(clock.now_epoch_ms() > 0);
-        StdSleeper.sleep_ms(0);
+        StdSleeper {}.sleep_ms(0);
     }
 
     #[test]
@@ -349,10 +349,10 @@ mod tests {
         assert_eq!(backoff_delay_ms(0, &ExtremeJitter(0)), 400);
         assert_eq!(backoff_delay_ms(1, &ExtremeJitter(9_999)), 1_800);
         assert_eq!(backoff_delay_ms(2, &ExtremeJitter(0)), 2_800);
-        assert_eq!(backoff_delay_ms(99, &DefaultJitter), 3_500);
-        assert_eq!(backoff_delay_ms(0, &DefaultJitter), 500);
-        assert_eq!(backoff_delay_ms(1, &DefaultJitter), 1_650);
-        assert_eq!(backoff_delay_ms(2, &DefaultJitter), 3_150);
+        assert_eq!(backoff_delay_ms(99, &DefaultJitter {}), 3_500);
+        assert_eq!(backoff_delay_ms(0, &DefaultJitter {}), 500);
+        assert_eq!(backoff_delay_ms(1, &DefaultJitter {}), 1_650);
+        assert_eq!(backoff_delay_ms(2, &DefaultJitter {}), 3_150);
     }
 
     #[test]
@@ -366,8 +366,14 @@ mod tests {
         let sleeper = RecordingSleeper::new();
         let req = HttpRequest::get("https://example.com");
 
-        let resp =
-            send_with_backoff(&http, &req, &ProviderId::YouTube, &sleeper, &DefaultJitter).unwrap();
+        let resp = send_with_backoff(
+            &http,
+            &req,
+            &ProviderId::YouTube,
+            &sleeper,
+            &DefaultJitter {},
+        )
+        .unwrap();
         assert_eq!(resp.status, 503);
         assert_eq!(http.call_count(), 4);
 
@@ -390,8 +396,14 @@ mod tests {
         let sleeper = RecordingSleeper::new();
         let req = HttpRequest::get("https://example.com");
 
-        let resp =
-            send_with_backoff(&http, &req, &ProviderId::YouTube, &sleeper, &DefaultJitter).unwrap();
+        let resp = send_with_backoff(
+            &http,
+            &req,
+            &ProviderId::YouTube,
+            &sleeper,
+            &DefaultJitter {},
+        )
+        .unwrap();
         assert_eq!(resp.status, 200);
         assert_eq!(sleeper.recorded().len(), 1);
 
@@ -405,7 +417,7 @@ mod tests {
             &req,
             &ProviderId::YouTube,
             &fatal_sleeper,
-            &DefaultJitter,
+            &DefaultJitter {},
         )
         .unwrap_err();
         assert!(matches!(
@@ -429,7 +441,7 @@ mod tests {
             &req,
             &ProviderId::YouTube,
             &sleeper,
-            &DefaultJitter,
+            &DefaultJitter {},
         )
         .unwrap_err();
         assert_eq!(
@@ -452,7 +464,7 @@ mod tests {
             &req,
             &ProviderId::YouTube,
             &sleeper_retry,
-            &DefaultJitter,
+            &DefaultJitter {},
         )
         .unwrap_err();
         assert_eq!(

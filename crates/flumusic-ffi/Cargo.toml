@@ -4,5 +4,9 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 
+[lib]
+crate-type = ["cdylib", "staticlib", "rlib"]
+
 [dependencies]
 flumusic-core = { path = "../flumusic-core" }
+flutter_rust_bridge = "=2.13.0"

@@ -96,6 +96,15 @@ pub struct LyricsLine {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioQueue {
+    pub items: Vec<Track>,
+    pub current_index: Option<usize>,
+    pub repeat_mode: RepeatMode,
+    pub shuffle_enabled: bool,
+    pub shuffle_order: Vec<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlaybackState {
     pub status: PlaybackStatus,
     pub current_track: Option<Track>,

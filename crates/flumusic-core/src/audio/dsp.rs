@@ -11,7 +11,7 @@ pub trait DspProcessor: Send {
 
 /// Zero-cost pass-through [`DspProcessor`] that leaves PCM samples unmodified.
 #[derive(Debug, Default, Clone, Copy)]
-pub struct NoOpDspProcessor;
+pub struct NoOpDspProcessor {}
 
 impl DspProcessor for NoOpDspProcessor {
     fn process(&mut self, _interleaved_pcm: &mut [f32], _sample_rate_hz: u32, _channels: u16) {}
@@ -54,7 +54,7 @@ mod tests {
 
     #[test]
     fn noop_dsp_leaves_pcm_unchanged() {
-        let mut dsp = NoOpDspProcessor;
+        let mut dsp = NoOpDspProcessor {};
         let original = [0.25_f32, -0.5, 0.75, -1.0];
         let mut buffer = original;
 
