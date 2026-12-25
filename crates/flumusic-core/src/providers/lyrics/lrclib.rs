@@ -43,10 +43,7 @@ impl LrclibProvider {
     }
 
     fn build_request(&self, url: String) -> HttpRequest {
-        HttpRequest {
-            url,
-            headers: vec![("User-Agent".to_string(), LRCLIB_USER_AGENT.to_string())],
-        }
+        HttpRequest::get(url).with_header("User-Agent", LRCLIB_USER_AGENT)
     }
 
     fn build_get_url(&self, track: &Track, title: &str, artist: &str) -> String {
