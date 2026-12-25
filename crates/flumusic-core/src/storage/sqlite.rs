@@ -1,0 +1,1458 @@
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
+use serde::{Deserialize, Serialize};
+
+use crate::domain::{
+    LyricsLine, LyricsSource, LyricsWord, PlaybackError, Playlist, ProviderId, Track, TrackId,
+};
+use crate::storage::{MetadataSyncProvider, LYRICS_CACHE_TTL_MS};
+
+const MIGRATION_001: &str = r#"
+CREATE TABLE IF NOT EXISTS tracks (
+    provider TEXT NOT NULL,
+    external_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    artist TEXT NOT NULL,
+    album TEXT,
+    duration_ms INTEGER NOT NULL,
+    artwork_url TEXT,
+    explicit INTEGER NOT NULL,
+    PRIMARY KEY (provider, external_id)
+);
+
+CREATE TABLE IF NOT EXISTS favorites (
+    provider TEXT NOT NULL,
+    external_id TEXT NOT NULL,
+    added_at_epoch_ms INTEGER NOT NULL,
+    PRIMARY KEY (provider, external_id),
+    FOREIGN KEY (provider, external_id) REFERENCES tracks (provider, external_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_favorites_added_at
+    ON favorites (added_at_epoch_ms DESC);
+
+CREATE TABLE IF NOT EXISTS playlists (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    created_at_epoch_ms INTEGER NOT NULL,
+    updated_at_epoch_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS playlist_tracks (
+    playlist_id TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    provider TEXT NOT NULL,
+    external_id TEXT NOT NULL,
+    PRIMARY KEY (playlist_id, position),
+    UNIQUE (playlist_id, provider, external_id),
+    FOREIGN KEY (playlist_id) REFERENCES playlists (id) ON DELETE CASCADE,
+    FOREIGN KEY (provider, external_id) REFERENCES tracks (provider, external_id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS playback_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    provider TEXT NOT NULL,
+    external_id TEXT NOT NULL,
+    played_at_epoch_ms INTEGER NOT NULL,
+    FOREIGN KEY (provider, external_id) REFERENCES tracks (provider, external_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_playback_history_played_at
+    ON playback_history (played_at_epoch_ms DESC, id DESC);
+
+CREATE TABLE IF NOT EXISTS lyrics_cache (
+    provider TEXT NOT NULL,
+    external_id TEXT NOT NULL,
+    source TEXT NOT NULL,
+    lines_json TEXT NOT NULL,
+    cached_at_epoch_ms INTEGER NOT NULL,
+    PRIMARY KEY (provider, external_id)
+);
+"#;
+
+const MIGRATIONS: &[(i64, &str)] = &[(1, MIGRATION_001)];
+
+#[derive(Debug, Serialize, Deserialize)]
+struct LyricsWordDto {
+    start_ms: u64,
+    end_ms: u64,
+    text: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct LyricsLineDto {
+    start_ms: u64,
+    end_ms: Option<u64>,
+    text: String,
+    words: Option<Vec<LyricsWordDto>>,
+}
+
+/// SQLite-backed implementation of [`MetadataSyncProvider`].
+pub struct SqliteMetadataStore {
+    conn: Mutex<Connection>,
+}
+
+impl SqliteMetadataStore {
+    /// Opens an isolated in-memory SQLite metadata store and runs migrations.
+    pub fn open_in_memory() -> Result<Self, PlaybackError> {
+        let mut conn = Connection::open_in_memory()
+            .map_err(|err| storage_error("open_in_memory", err.to_string()))?;
+        configure_and_migrate(&mut conn, "open_in_memory")?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+        })
+    }
+
+    /// Opens (or creates) a file-backed SQLite metadata store and runs migrations.
+    pub fn open_file(path: impl AsRef<Path>) -> Result<Self, PlaybackError> {
+        let mut conn = Connection::open(path.as_ref())
+            .map_err(|err| storage_error("open_file", err.to_string()))?;
+        configure_and_migrate(&mut conn, "open_file")?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+        })
+    }
+
+    fn lock_conn(&self, operation: &str) -> Result<MutexGuard<'_, Connection>, PlaybackError> {
+        self.conn
+            .lock()
+            .map_err(|err| storage_error(operation, format!("connection mutex poisoned: {err}")))
+    }
+}
+
+impl MetadataSyncProvider for SqliteMetadataStore {
+    fn add_favorite(&self, track: &Track, added_at_epoch_ms: u64) -> Result<(), PlaybackError> {
+        let op = "add_favorite";
+        let added_at = u64_to_i64(added_at_epoch_ms, op)?;
+        let mut conn = self.lock_conn(op)?;
+        let tx = conn
+            .transaction()
+            .map_err(|err| storage_error(op, err.to_string()))?;
+
+        upsert_track(&tx, track, op)?;
+        tx.execute(
+            "INSERT INTO favorites (provider, external_id, added_at_epoch_ms)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(provider, external_id) DO UPDATE SET
+                added_at_epoch_ms = excluded.added_at_epoch_ms",
+            params![
+                provider_to_str(&track.id.provider),
+                track.id.external_id,
+                added_at
+            ],
+        )
+        .map_err(|err| storage_error(op, err.to_string()))?;
+
+        tx.commit()
+            .map_err(|err| storage_error(op, err.to_string()))?;
+        Ok(())
+    }
+
+    fn remove_favorite(&self, track_id: &TrackId) -> Result<bool, PlaybackError> {
+        let op = "remove_favorite";
+        let conn = self.lock_conn(op)?;
+        let affected = conn
+            .execute(
+                "DELETE FROM favorites WHERE provider = ?1 AND external_id = ?2",
+                params![provider_to_str(&track_id.provider), track_id.external_id],
+            )
+            .map_err(|err| storage_error(op, err.to_string()))?;
+        Ok(affected > 0)
+    }
+
+    fn list_favorites(&self) -> Result<Vec<Track>, PlaybackError> {
+        let op = "list_favorites";
+        let conn = self.lock_conn(op)?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT t.provider, t.external_id, t.title, t.artist, t.album,
+                        t.duration_ms, t.artwork_url, t.explicit
+                 FROM favorites f
+                 JOIN tracks t
+                   ON f.provider = t.provider AND f.external_id = t.external_id
+                 ORDER BY f.added_at_epoch_ms DESC, t.provider ASC, t.external_id ASC",
+            )
+            .map_err(|err| storage_error(op, err.to_string()))?;
+
+        let rows = stmt
+            .query_map([], |row| Ok(row_to_track(row, op)))
+            .map_err(|err| storage_error(op, err.to_string()))?;
+
+        let mut tracks = Vec::new();
+        for row_res in rows {
+            let track = row_res.map_err(|err| storage_error(op, err.to_string()))??;
+            tracks.push(track);
+        }
+        Ok(tracks)
+    }
+
+    fn is_favorite(&self, track_id: &TrackId) -> Result<bool, PlaybackError> {
+        let op = "is_favorite";
+        let conn = self.lock_conn(op)?;
+        let exists: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM favorites WHERE provider = ?1 AND external_id = ?2",
+                params![provider_to_str(&track_id.provider), track_id.external_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|err| storage_error(op, err.to_string()))?;
+        Ok(exists.is_some())
+    }
+
+    fn create_playlist(
+        &self,
+        id: &str,
+        name: &str,
+        now_epoch_ms: u64,
+    ) -> Result<Playlist, PlaybackError> {
+        let op = "create_playlist";
+        if id.trim().is_empty() {
+            return Err(storage_error(op, "playlist id must not be empty"));
+        }
+        if name.trim().is_empty() {
+            return Err(storage_error(op, "playlist name must not be empty"));
+        }
+
+        let now = u64_to_i64(now_epoch_ms, op)?;
+        let conn = self.lock_conn(op)?;
+        conn.execute(
+            "INSERT INTO playlists (id, name, created_at_epoch_ms, updated_at_epoch_ms)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![id, name, now, now],
+        )
+        .map_err(|err| storage_error(op, err.to_string()))?;
+
+        Ok(Playlist {
+            id: id.to_string(),
+            name: name.to_string(),
+            track_ids: Vec::new(),
+            created_at_epoch_ms: now_epoch_ms,
+            updated_at_epoch_ms: now_epoch_ms,
+        })
+    }
+
+    fn rename_playlist(
+        &self,
+        playlist_id: &str,
+        new_name: &str,
+        now_epoch_ms: u64,
+    ) -> Result<Playlist, PlaybackError> {
+        let op = "rename_playlist";
+        if new_name.trim().is_empty() {
+            return Err(storage_error(op, "playlist name must not be empty"));
+        }
+
+        let now = u64_to_i64(now_epoch_ms, op)?;
+        let mut conn = self.lock_conn(op)?;
+        let tx = conn
+            .transaction()
+            .map_err(|err| storage_error(op, err.to_string()))?;
+
+        let affected = tx
+            .execute(
+                "UPDATE playlists SET name = ?1, updated_at_epoch_ms = ?2 WHERE id = ?3",
+                params![new_name, now, playlist_id],
+            )
+            .map_err(|err| storage_error(op, err.to_string()))?;
+        if affected == 0 {
+            return Err(storage_error(
+                op,
+                format!("playlist '{playlist_id}' not found"),
+            ));
+        }
+
+        let playlist = load_playlist_tx(&tx, playlist_id, op)?;
+        tx.commit()
+            .map_err(|err| storage_error(op, err.to_string()))?;
+        Ok(playlist)
+    }
+
+    fn delete_playlist(&self, playlist_id: &str) -> Result<bool, PlaybackError> {
+        let op = "delete_playlist";
+        let conn = self.lock_conn(op)?;
+        let affected = conn
+            .execute("DELETE FROM playlists WHERE id = ?1", params![playlist_id])
+            .map_err(|err| storage_error(op, err.to_string()))?;
+        Ok(affected > 0)
+    }
+
+    fn add_track_to_playlist(
+        &self,
+        playlist_id: &str,
+        track: &Track,
+        now_epoch_ms: u64,
+    ) -> Result<Playlist, PlaybackError> {
+        let op = "add_track_to_playlist";
+        let now = u64_to_i64(now_epoch_ms, op)?;
+        let mut conn = self.lock_conn(op)?;
+        let tx = conn
+            .transaction()
+            .map_err(|err| storage_error(op, err.to_string()))?;
+
+        ensure_playlist_exists(&tx, playlist_id, op)?;
+        upsert_track(&tx, track, op)?;
+
+        let provider = provider_to_str(&track.id.provider);
+        let already_present: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM playlist_tracks
+                 WHERE playlist_id = ?1 AND provider = ?2 AND external_id = ?3",
+                params![playlist_id, provider, track.id.external_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|err| storage_error(op, err.to_string()))?;
+
+        if already_present.is_none() {
+            let next_pos: i64 = tx
+                .query_row(
+                    "SELECT COALESCE(MAX(position) + 1, 0)
+                     FROM playlist_tracks
+                     WHERE playlist_id = ?1",
+                    params![playlist_id],
+                    |row| row.get(0),
+                )
+                .map_err(|err| storage_error(op, err.to_string()))?;
+
+            tx.execute(
+                "INSERT INTO playlist_tracks (playlist_id, position, provider, external_id)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![playlist_id, next_pos, provider, track.id.external_id],
+            )
+            .map_err(|err| storage_error(op, err.to_string()))?;
+        }
+
+        tx.execute(
+            "UPDATE playlists SET updated_at_epoch_ms = ?1 WHERE id = ?2",
+            params![now, playlist_id],
+        )
+        .map_err(|err| storage_error(op, err.to_string()))?;
+
+        let playlist = load_playlist_tx(&tx, playlist_id, op)?;
+        tx.commit()
+            .map_err(|err| storage_error(op, err.to_string()))?;
+        Ok(playlist)
+    }
+
+    fn remove_track_from_playlist(
+        &self,
+        playlist_id: &str,
+        track_id: &TrackId,
+        now_epoch_ms: u64,
+    ) -> Result<Playlist, PlaybackError> {
+        let op = "remove_track_from_playlist";
+        let now = u64_to_i64(now_epoch_ms, op)?;
+        let mut conn = self.lock_conn(op)?;
+        let tx = conn
+            .transaction()
+            .map_err(|err| storage_error(op, err.to_string()))?;
+
+        ensure_playlist_exists(&tx, playlist_id, op)?;
+
+        let deleted = tx
+            .execute(
+                "DELETE FROM playlist_tracks
+                 WHERE playlist_id = ?1 AND provider = ?2 AND external_id = ?3",
+                params![
+                    playlist_id,
+                    provider_to_str(&track_id.provider),
+                    track_id.external_id
+                ],
+            )
+            .map_err(|err| storage_error(op, err.to_string()))?;
+
+        if deleted > 0 {
+            let remaining = load_playlist_track_ids(&tx, playlist_id, op)?;
+            rewrite_playlist_positions(&tx, playlist_id, &remaining, op)?;
+        }
+
+        tx.execute(
+            "UPDATE playlists SET updated_at_epoch_ms = ?1 WHERE id = ?2",
+            params![now, playlist_id],
+        )
+        .map_err(|err| storage_error(op, err.to_string()))?;
+
+        let playlist = load_playlist_tx(&tx, playlist_id, op)?;
+        tx.commit()
+            .map_err(|err| storage_error(op, err.to_string()))?;
+        Ok(playlist)
+    }
+
+    fn reorder_playlist_tracks(
+        &self,
+        playlist_id: &str,
+        ordered_track_ids: &[TrackId],
+        now_epoch_ms: u64,
+    ) -> Result<Playlist, PlaybackError> {
+        let op = "reorder_playlist_tracks";
+        let now = u64_to_i64(now_epoch_ms, op)?;
+        let mut conn = self.lock_conn(op)?;
+        let tx = conn
+            .transaction()
+            .map_err(|err| storage_error(op, err.to_string()))?;
+
+        ensure_playlist_exists(&tx, playlist_id, op)?;
+        let current_tracks = load_playlist_track_ids(&tx, playlist_id, op)?;
+
+        if !is_exact_permutation(&current_tracks, ordered_track_ids) {
+            return Err(storage_error(
+                op,
+                "ordered_track_ids must be an exact permutation of existing playlist tracks",
+            ));
+        }
+
+        rewrite_playlist_positions(&tx, playlist_id, ordered_track_ids, op)?;
+
+        tx.execute(
+            "UPDATE playlists SET updated_at_epoch_ms = ?1 WHERE id = ?2",
+            params![now, playlist_id],
+        )
+        .map_err(|err| storage_error(op, err.to_string()))?;
+
+        let playlist = load_playlist_tx(&tx, playlist_id, op)?;
+        tx.commit()
+            .map_err(|err| storage_error(op, err.to_string()))?;
+        Ok(playlist)
+    }
+
+    fn list_playlists(&self) -> Result<Vec<Playlist>, PlaybackError> {
+        let op = "list_playlists";
+        let conn = self.lock_conn(op)?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, name, created_at_epoch_ms, updated_at_epoch_ms
+                 FROM playlists
+                 ORDER BY created_at_epoch_ms ASC, id ASC",
+            )
+            .map_err(|err| storage_error(op, err.to_string()))?;
+
+        let rows = stmt
+            .query_map([], |row| {
+                let id: String = row.get(0)?;
+                let name: String = row.get(1)?;
+                let created: i64 = row.get(2)?;
+                let updated: i64 = row.get(3)?;
+                Ok((id, name, created, updated))
+            })
+            .map_err(|err| storage_error(op, err.to_string()))?;
+
+        let mut playlists = Vec::new();
+        for row_res in rows {
+            let (id, name, created, updated) =
+                row_res.map_err(|err| storage_error(op, err.to_string()))?;
+            let track_ids = load_playlist_track_ids(&conn, &id, op)?;
+            playlists.push(Playlist {
+                id,
+                name,
+                track_ids,
+                created_at_epoch_ms: i64_to_u64(created, op)?,
+                updated_at_epoch_ms: i64_to_u64(updated, op)?,
+            });
+        }
+
+        Ok(playlists)
+    }
+
+    fn record_playback(&self, track: &Track, played_at_epoch_ms: u64) -> Result<(), PlaybackError> {
+        let op = "record_playback";
+        let played_at = u64_to_i64(played_at_epoch_ms, op)?;
+        let mut conn = self.lock_conn(op)?;
+        let tx = conn
+            .transaction()
+            .map_err(|err| storage_error(op, err.to_string()))?;
+
+        upsert_track(&tx, track, op)?;
+        tx.execute(
+            "INSERT INTO playback_history (provider, external_id, played_at_epoch_ms)
+             VALUES (?1, ?2, ?3)",
+            params![
+                provider_to_str(&track.id.provider),
+                track.id.external_id,
+                played_at
+            ],
+        )
+        .map_err(|err| storage_error(op, err.to_string()))?;
+
+        tx.commit()
+            .map_err(|err| storage_error(op, err.to_string()))?;
+        Ok(())
+    }
+
+    fn list_recent_history(&self, limit: usize) -> Result<Vec<(Track, u64)>, PlaybackError> {
+        let op = "list_recent_history";
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+
+        let limit_i64 = i64::try_from(limit).map_err(|err| storage_error(op, err.to_string()))?;
+        let conn = self.lock_conn(op)?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT t.provider, t.external_id, t.title, t.artist, t.album,
+                        t.duration_ms, t.artwork_url, t.explicit, h.played_at_epoch_ms
+                 FROM playback_history h
+                 JOIN tracks t
+                   ON h.provider = t.provider AND h.external_id = t.external_id
+                 ORDER BY h.played_at_epoch_ms DESC, h.id DESC
+                 LIMIT ?1",
+            )
+            .map_err(|err| storage_error(op, err.to_string()))?;
+
+        let rows = stmt
+            .query_map(params![limit_i64], |row| {
+                let track_res = row_to_track(row, op);
+                let played_at: i64 = row.get(8)?;
+                Ok((track_res, played_at))
+            })
+            .map_err(|err| storage_error(op, err.to_string()))?;
+
+        let mut history = Vec::new();
+        for row_res in rows {
+            let (track_res, played_at) =
+                row_res.map_err(|err| storage_error(op, err.to_string()))?;
+            let track = track_res?;
+            history.push((track, i64_to_u64(played_at, op)?));
+        }
+        Ok(history)
+    }
+
+    fn save_lyrics_cache(
+        &self,
+        track_id: &TrackId,
+        source: LyricsSource,
+        lines: &[LyricsLine],
+        cached_at_epoch_ms: u64,
+    ) -> Result<(), PlaybackError> {
+        let op = "save_lyrics_cache";
+        let cached_at = u64_to_i64(cached_at_epoch_ms, op)?;
+        let dtos: Vec<LyricsLineDto> = lines.iter().map(LyricsLineDto::from).collect();
+        let lines_json =
+            serde_json::to_string(&dtos).map_err(|err| storage_error(op, err.to_string()))?;
+
+        let conn = self.lock_conn(op)?;
+        conn.execute(
+            "INSERT INTO lyrics_cache (provider, external_id, source, lines_json, cached_at_epoch_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(provider, external_id) DO UPDATE SET
+                source = excluded.source,
+                lines_json = excluded.lines_json,
+                cached_at_epoch_ms = excluded.cached_at_epoch_ms",
+            params![
+                provider_to_str(&track_id.provider),
+                track_id.external_id,
+                lyrics_source_to_str(source),
+                lines_json,
+                cached_at
+            ],
+        )
+        .map_err(|err| storage_error(op, err.to_string()))?;
+
+        Ok(())
+    }
+
+    fn load_lyrics_cache(
+        &self,
+        track_id: &TrackId,
+        now_epoch_ms: u64,
+    ) -> Result<Option<(Vec<LyricsLine>, LyricsSource)>, PlaybackError> {
+        let op = "load_lyrics_cache";
+        let mut conn = self.lock_conn(op)?;
+        let tx = conn
+            .transaction()
+            .map_err(|err| storage_error(op, err.to_string()))?;
+
+        let provider = provider_to_str(&track_id.provider);
+        let row_opt: Option<(String, String, i64)> = tx
+            .query_row(
+                "SELECT source, lines_json, cached_at_epoch_ms
+                 FROM lyrics_cache
+                 WHERE provider = ?1 AND external_id = ?2",
+                params![provider, track_id.external_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+            .map_err(|err| storage_error(op, err.to_string()))?;
+
+        let Some((source_str, lines_json, cached_at_i64)) = row_opt else {
+            tx.commit()
+                .map_err(|err| storage_error(op, err.to_string()))?;
+            return Ok(None);
+        };
+
+        let cached_at = i64_to_u64(cached_at_i64, op)?;
+        if now_epoch_ms.saturating_sub(cached_at) >= LYRICS_CACHE_TTL_MS {
+            tx.execute(
+                "DELETE FROM lyrics_cache WHERE provider = ?1 AND external_id = ?2",
+                params![provider, track_id.external_id],
+            )
+            .map_err(|err| storage_error(op, err.to_string()))?;
+            tx.commit()
+                .map_err(|err| storage_error(op, err.to_string()))?;
+            return Ok(None);
+        }
+
+        let source = str_to_lyrics_source(&source_str, op)?;
+        let dtos: Vec<LyricsLineDto> =
+            serde_json::from_str(&lines_json).map_err(|err| storage_error(op, err.to_string()))?;
+        let lines = dtos.into_iter().map(LyricsLine::from).collect();
+
+        tx.commit()
+            .map_err(|err| storage_error(op, err.to_string()))?;
+        Ok(Some((lines, source)))
+    }
+}
+
+impl From<&LyricsWord> for LyricsWordDto {
+    fn from(word: &LyricsWord) -> Self {
+        Self {
+            start_ms: word.start_ms,
+            end_ms: word.end_ms,
+            text: word.text.clone(),
+        }
+    }
+}
+
+impl From<LyricsWordDto> for LyricsWord {
+    fn from(dto: LyricsWordDto) -> Self {
+        Self {
+            start_ms: dto.start_ms,
+            end_ms: dto.end_ms,
+            text: dto.text,
+        }
+    }
+}
+
+impl From<&LyricsLine> for LyricsLineDto {
+    fn from(line: &LyricsLine) -> Self {
+        Self {
+            start_ms: line.start_ms,
+            end_ms: line.end_ms,
+            text: line.text.clone(),
+            words: line
+                .words
+                .as_ref()
+                .map(|words| words.iter().map(LyricsWordDto::from).collect()),
+        }
+    }
+}
+
+impl From<LyricsLineDto> for LyricsLine {
+    fn from(dto: LyricsLineDto) -> Self {
+        Self {
+            start_ms: dto.start_ms,
+            end_ms: dto.end_ms,
+            text: dto.text,
+            words: dto
+                .words
+                .map(|words| words.into_iter().map(LyricsWord::from).collect()),
+        }
+    }
+}
+
+fn configure_and_migrate(conn: &mut Connection, operation: &str) -> Result<(), PlaybackError> {
+    conn.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         PRAGMA synchronous = NORMAL;
+         PRAGMA foreign_keys = ON;",
+    )
+    .map_err(|err| storage_error(operation, err.to_string()))?;
+
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS schema_migrations (
+             version INTEGER PRIMARY KEY,
+             applied_at INTEGER NOT NULL
+         );",
+    )
+    .map_err(|err| storage_error(operation, err.to_string()))?;
+
+    for &(version, sql) in MIGRATIONS {
+        let already_applied: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM schema_migrations WHERE version = ?1",
+                params![version],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|err| storage_error(operation, err.to_string()))?;
+
+        if already_applied.is_none() {
+            let tx = conn
+                .transaction()
+                .map_err(|err| storage_error(operation, err.to_string()))?;
+            tx.execute_batch(sql)
+                .map_err(|err| storage_error(operation, err.to_string()))?;
+            let applied_at = current_epoch_ms_i64(operation)?;
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
+                params![version, applied_at],
+            )
+            .map_err(|err| storage_error(operation, err.to_string()))?;
+            tx.commit()
+                .map_err(|err| storage_error(operation, err.to_string()))?;
+        }
+    }
+
+    Ok(())
+}
+
+fn current_epoch_ms_i64(operation: &str) -> Result<i64, PlaybackError> {
+    let duration = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|err| storage_error(operation, err.to_string()))?;
+    i64::try_from(duration.as_millis()).map_err(|err| storage_error(operation, err.to_string()))
+}
+
+fn storage_error(operation: &str, detail: impl Into<String>) -> PlaybackError {
+    PlaybackError::StorageFailure {
+        operation: operation.to_string(),
+        detail: detail.into(),
+        recoverable: true,
+    }
+}
+
+fn u64_to_i64(value: u64, operation: &str) -> Result<i64, PlaybackError> {
+    i64::try_from(value).map_err(|err| storage_error(operation, err.to_string()))
+}
+
+fn i64_to_u64(value: i64, operation: &str) -> Result<u64, PlaybackError> {
+    u64::try_from(value).map_err(|err| storage_error(operation, err.to_string()))
+}
+
+fn provider_to_str(provider: &ProviderId) -> &'static str {
+    match provider {
+        ProviderId::YouTube => "youtube",
+        ProviderId::Qobuz => "qobuz",
+        ProviderId::Tidal => "tidal",
+        ProviderId::LocalFile => "local_file",
+    }
+}
+
+fn str_to_provider(value: &str, operation: &str) -> Result<ProviderId, PlaybackError> {
+    match value {
+        "youtube" => Ok(ProviderId::YouTube),
+        "qobuz" => Ok(ProviderId::Qobuz),
+        "tidal" => Ok(ProviderId::Tidal),
+        "local_file" => Ok(ProviderId::LocalFile),
+        other => Err(storage_error(
+            operation,
+            format!("unknown provider '{other}'"),
+        )),
+    }
+}
+
+fn lyrics_source_to_str(source: LyricsSource) -> &'static str {
+    match source {
+        LyricsSource::Lrclib => "lrclib",
+        LyricsSource::Embedded => "embedded",
+        LyricsSource::None => "none",
+    }
+}
+
+fn str_to_lyrics_source(value: &str, operation: &str) -> Result<LyricsSource, PlaybackError> {
+    match value {
+        "lrclib" => Ok(LyricsSource::Lrclib),
+        "embedded" => Ok(LyricsSource::Embedded),
+        "none" => Ok(LyricsSource::None),
+        other => Err(storage_error(
+            operation,
+            format!("unknown lyrics source '{other}'"),
+        )),
+    }
+}
+
+fn upsert_track(tx: &Transaction<'_>, track: &Track, operation: &str) -> Result<(), PlaybackError> {
+    let duration_ms = u64_to_i64(track.duration_ms, operation)?;
+    let explicit: i64 = if track.explicit { 1 } else { 0 };
+    tx.execute(
+        "INSERT INTO tracks (
+             provider, external_id, title, artist, album, duration_ms, artwork_url, explicit
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+         ON CONFLICT(provider, external_id) DO UPDATE SET
+             title = excluded.title,
+             artist = excluded.artist,
+             album = excluded.album,
+             duration_ms = excluded.duration_ms,
+             artwork_url = excluded.artwork_url,
+             explicit = excluded.explicit",
+        params![
+            provider_to_str(&track.id.provider),
+            track.id.external_id,
+            track.title,
+            track.artist,
+            track.album,
+            duration_ms,
+            track.artwork_url,
+            explicit,
+        ],
+    )
+    .map_err(|err| storage_error(operation, err.to_string()))?;
+    Ok(())
+}
+
+fn row_to_track(row: &Row<'_>, operation: &str) -> Result<Track, PlaybackError> {
+    let provider_str: String = row
+        .get(0)
+        .map_err(|err| storage_error(operation, err.to_string()))?;
+    let external_id: String = row
+        .get(1)
+        .map_err(|err| storage_error(operation, err.to_string()))?;
+    let title: String = row
+        .get(2)
+        .map_err(|err| storage_error(operation, err.to_string()))?;
+    let artist: String = row
+        .get(3)
+        .map_err(|err| storage_error(operation, err.to_string()))?;
+    let album: Option<String> = row
+        .get(4)
+        .map_err(|err| storage_error(operation, err.to_string()))?;
+    let duration_i64: i64 = row
+        .get(5)
+        .map_err(|err| storage_error(operation, err.to_string()))?;
+    let artwork_url: Option<String> = row
+        .get(6)
+        .map_err(|err| storage_error(operation, err.to_string()))?;
+    let explicit_i64: i64 = row
+        .get(7)
+        .map_err(|err| storage_error(operation, err.to_string()))?;
+
+    let explicit = match explicit_i64 {
+        0 => false,
+        1 => true,
+        other => {
+            return Err(storage_error(
+                operation,
+                format!("invalid explicit flag '{other}'"),
+            ));
+        }
+    };
+
+    Ok(Track {
+        id: TrackId {
+            provider: str_to_provider(&provider_str, operation)?,
+            external_id,
+        },
+        title,
+        artist,
+        album,
+        duration_ms: i64_to_u64(duration_i64, operation)?,
+        artwork_url,
+        explicit,
+    })
+}
+
+fn ensure_playlist_exists(
+    conn: &Connection,
+    playlist_id: &str,
+    operation: &str,
+) -> Result<(), PlaybackError> {
+    let exists: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM playlists WHERE id = ?1",
+            params![playlist_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|err| storage_error(operation, err.to_string()))?;
+
+    if exists.is_none() {
+        return Err(storage_error(
+            operation,
+            format!("playlist '{playlist_id}' not found"),
+        ));
+    }
+    Ok(())
+}
+
+fn load_playlist_track_ids(
+    conn: &Connection,
+    playlist_id: &str,
+    operation: &str,
+) -> Result<Vec<TrackId>, PlaybackError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT provider, external_id
+             FROM playlist_tracks
+             WHERE playlist_id = ?1
+             ORDER BY position ASC",
+        )
+        .map_err(|err| storage_error(operation, err.to_string()))?;
+
+    let rows = stmt
+        .query_map(params![playlist_id], |row| {
+            let provider: String = row.get(0)?;
+            let external_id: String = row.get(1)?;
+            Ok((provider, external_id))
+        })
+        .map_err(|err| storage_error(operation, err.to_string()))?;
+
+    let mut track_ids = Vec::new();
+    for row_res in rows {
+        let (provider_str, external_id) =
+            row_res.map_err(|err| storage_error(operation, err.to_string()))?;
+        track_ids.push(TrackId {
+            provider: str_to_provider(&provider_str, operation)?,
+            external_id,
+        });
+    }
+    Ok(track_ids)
+}
+
+fn load_playlist_tx(
+    tx: &Transaction<'_>,
+    playlist_id: &str,
+    operation: &str,
+) -> Result<Playlist, PlaybackError> {
+    let (id, name, created_i64, updated_i64): (String, String, i64, i64) = tx
+        .query_row(
+            "SELECT id, name, created_at_epoch_ms, updated_at_epoch_ms
+             FROM playlists
+             WHERE id = ?1",
+            params![playlist_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .map_err(|err| storage_error(operation, err.to_string()))?;
+
+    let track_ids = load_playlist_track_ids(tx, playlist_id, operation)?;
+    Ok(Playlist {
+        id,
+        name,
+        track_ids,
+        created_at_epoch_ms: i64_to_u64(created_i64, operation)?,
+        updated_at_epoch_ms: i64_to_u64(updated_i64, operation)?,
+    })
+}
+
+fn rewrite_playlist_positions(
+    tx: &Transaction<'_>,
+    playlist_id: &str,
+    track_ids: &[TrackId],
+    operation: &str,
+) -> Result<(), PlaybackError> {
+    tx.execute(
+        "DELETE FROM playlist_tracks WHERE playlist_id = ?1",
+        params![playlist_id],
+    )
+    .map_err(|err| storage_error(operation, err.to_string()))?;
+
+    for (pos, track_id) in track_ids.iter().enumerate() {
+        let pos_i64 =
+            i64::try_from(pos).map_err(|err| storage_error(operation, err.to_string()))?;
+        tx.execute(
+            "INSERT INTO playlist_tracks (playlist_id, position, provider, external_id)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![
+                playlist_id,
+                pos_i64,
+                provider_to_str(&track_id.provider),
+                track_id.external_id
+            ],
+        )
+        .map_err(|err| storage_error(operation, err.to_string()))?;
+    }
+
+    Ok(())
+}
+
+fn is_exact_permutation(current: &[TrackId], candidate: &[TrackId]) -> bool {
+    if current.len() != candidate.len() {
+        return false;
+    }
+
+    let mut counts: HashMap<&TrackId, usize> = HashMap::with_capacity(current.len());
+    for track_id in current {
+        *counts.entry(track_id).or_insert(0) += 1;
+    }
+
+    for track_id in candidate {
+        let Some(count) = counts.get_mut(track_id) else {
+            return false;
+        };
+        if *count == 0 {
+            return false;
+        }
+        *count -= 1;
+    }
+
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::*;
+
+    static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    struct TempDbFile {
+        path: PathBuf,
+    }
+
+    impl TempDbFile {
+        fn new(label: &str) -> Self {
+            let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let pid = std::process::id();
+            let path = std::env::temp_dir().join(format!("flumusic_test_{label}_{pid}_{seq}.db"));
+            Self { path }
+        }
+    }
+
+    impl Drop for TempDbFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.path);
+            let wal = PathBuf::from(format!("{}-wal", self.path.display()));
+            let shm = PathBuf::from(format!("{}-shm", self.path.display()));
+            let _ = std::fs::remove_file(wal);
+            let _ = std::fs::remove_file(shm);
+        }
+    }
+
+    fn make_track(provider: ProviderId, external_id: &str, title: &str) -> Track {
+        Track {
+            id: TrackId {
+                provider,
+                external_id: external_id.to_string(),
+            },
+            title: title.to_string(),
+            artist: "Artist".to_string(),
+            album: Some("Album".to_string()),
+            duration_ms: 210_000,
+            artwork_url: Some("https://example.com/cover.jpg".to_string()),
+            explicit: false,
+        }
+    }
+
+    #[test]
+    fn file_store_uses_wal_and_migrations_are_idempotent() {
+        let temp = TempDbFile::new("wal_idempotent");
+        let track = make_track(ProviderId::Qobuz, "q-1", "Track One");
+
+        {
+            let store = SqliteMetadataStore::open_file(&temp.path).expect("open file store");
+            let conn = store.lock_conn("test_pragma").expect("lock conn");
+            let mode: String = conn
+                .query_row("PRAGMA journal_mode;", [], |row| row.get(0))
+                .expect("query journal_mode");
+            assert_eq!(mode.to_lowercase(), "wal");
+
+            let fk: i64 = conn
+                .query_row("PRAGMA foreign_keys;", [], |row| row.get(0))
+                .expect("query foreign_keys");
+            assert_eq!(fk, 1);
+
+            let migration_count: i64 = conn
+                .query_row("SELECT COUNT(*) FROM schema_migrations", [], |row| {
+                    row.get(0)
+                })
+                .expect("count migrations");
+            assert_eq!(migration_count, 1);
+            drop(conn);
+
+            store.add_favorite(&track, 1000).expect("add favorite");
+        }
+
+        // Re-open the same file to verify idempotent migrations & data persistence
+        let reopened = SqliteMetadataStore::open_file(&temp.path).expect("reopen file store");
+        assert!(reopened.is_favorite(&track.id).expect("is_favorite"));
+        assert_eq!(
+            reopened.list_favorites().expect("list_favorites"),
+            vec![track]
+        );
+    }
+
+    #[test]
+    fn open_file_error_maps_to_storage_failure() {
+        let bad_path = std::env::temp_dir()
+            .join("flumusic_nonexistent_dir_xyz_999999")
+            .join("db.sqlite");
+        let err = SqliteMetadataStore::open_file(bad_path)
+            .err()
+            .expect("should fail for nonexistent parent dir");
+        assert!(matches!(
+            err,
+            PlaybackError::StorageFailure {
+                recoverable: true,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn favorites_crud_ordering_and_upsert() {
+        let store = SqliteMetadataStore::open_in_memory().expect("in-memory store");
+        let mut t1 = make_track(ProviderId::YouTube, "yt-1", "First");
+        let t2 = make_track(ProviderId::Tidal, "td-2", "Second");
+        let t3 = make_track(ProviderId::LocalFile, "lf-3", "Third");
+
+        assert!(!store.is_favorite(&t1.id).expect("not favorite yet"));
+        assert!(!store
+            .remove_favorite(&t1.id)
+            .expect("remove missing favorite returns false"));
+
+        store.add_favorite(&t1, 100).expect("add t1");
+        store.add_favorite(&t2, 300).expect("add t2");
+        store.add_favorite(&t3, 200).expect("add t3");
+
+        assert!(store.is_favorite(&t1.id).expect("t1 is favorite"));
+        let list = store.list_favorites().expect("list favorites");
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[0].id, t2.id);
+        assert_eq!(list[1].id, t3.id);
+        assert_eq!(list[2].id, t1.id);
+
+        // Duplicate add updates timestamp and metadata
+        t1.title = "First Updated".to_string();
+        t1.explicit = true;
+        store.add_favorite(&t1, 500).expect("upsert t1");
+
+        let list_after = store.list_favorites().expect("list after upsert");
+        assert_eq!(list_after.len(), 3);
+        assert_eq!(list_after[0].id, t1.id);
+        assert_eq!(list_after[0].title, "First Updated");
+        assert!(list_after[0].explicit);
+
+        assert!(store.remove_favorite(&t2.id).expect("remove t2"));
+        assert!(!store.is_favorite(&t2.id).expect("t2 no longer favorite"));
+        assert_eq!(store.list_favorites().expect("list remaining").len(), 2);
+    }
+
+    #[test]
+    fn playlists_lifecycle_and_error_cases() {
+        let store = SqliteMetadataStore::open_in_memory().expect("in-memory store");
+
+        // Reject empty id or name
+        assert!(matches!(
+            store.create_playlist("  ", "Valid", 10),
+            Err(PlaybackError::StorageFailure { .. })
+        ));
+        assert!(matches!(
+            store.create_playlist("pl-1", "", 10),
+            Err(PlaybackError::StorageFailure { .. })
+        ));
+
+        let created = store
+            .create_playlist("pl-1", "Road Trip", 100)
+            .expect("create playlist");
+        assert_eq!(created.id, "pl-1");
+        assert_eq!(created.name, "Road Trip");
+        assert!(created.track_ids.is_empty());
+        assert_eq!(created.created_at_epoch_ms, 100);
+        assert_eq!(created.updated_at_epoch_ms, 100);
+
+        // Duplicate playlist id fails
+        assert!(matches!(
+            store.create_playlist("pl-1", "Another", 110),
+            Err(PlaybackError::StorageFailure { .. })
+        ));
+
+        // Rename missing or empty name fails
+        assert!(matches!(
+            store.rename_playlist("missing", "Name", 120),
+            Err(PlaybackError::StorageFailure { .. })
+        ));
+        assert!(matches!(
+            store.rename_playlist("pl-1", "   ", 120),
+            Err(PlaybackError::StorageFailure { .. })
+        ));
+
+        let renamed = store
+            .rename_playlist("pl-1", "Chill Vibes", 150)
+            .expect("rename playlist");
+        assert_eq!(renamed.name, "Chill Vibes");
+        assert_eq!(renamed.updated_at_epoch_ms, 150);
+
+        let t1 = make_track(ProviderId::YouTube, "1", "One");
+        let t2 = make_track(ProviderId::Qobuz, "2", "Two");
+        let t3 = make_track(ProviderId::Tidal, "3", "Three");
+
+        // Add to missing playlist fails
+        assert!(matches!(
+            store.add_track_to_playlist("missing", &t1, 200),
+            Err(PlaybackError::StorageFailure { .. })
+        ));
+
+        store
+            .add_track_to_playlist("pl-1", &t1, 200)
+            .expect("add t1");
+        store
+            .add_track_to_playlist("pl-1", &t2, 210)
+            .expect("add t2");
+        let with_three = store
+            .add_track_to_playlist("pl-1", &t3, 220)
+            .expect("add t3");
+        assert_eq!(
+            with_three.track_ids,
+            vec![t1.id.clone(), t2.id.clone(), t3.id.clone()]
+        );
+
+        // Idempotent duplicate add
+        let dup_add = store
+            .add_track_to_playlist("pl-1", &t2, 230)
+            .expect("duplicate add is idempotent");
+        assert_eq!(
+            dup_add.track_ids,
+            vec![t1.id.clone(), t2.id.clone(), t3.id.clone()]
+        );
+        assert_eq!(dup_add.updated_at_epoch_ms, 230);
+
+        // Remove middle track compacts positions
+        let after_remove = store
+            .remove_track_from_playlist("pl-1", &t2.id, 240)
+            .expect("remove t2");
+        assert_eq!(after_remove.track_ids, vec![t1.id.clone(), t3.id.clone()]);
+
+        // Remove missing track from existing playlist is safe
+        let remove_absent = store
+            .remove_track_from_playlist("pl-1", &t2.id, 245)
+            .expect("remove absent track");
+        assert_eq!(remove_absent.track_ids, vec![t1.id.clone(), t3.id.clone()]);
+
+        // Remove from missing playlist fails
+        assert!(matches!(
+            store.remove_track_from_playlist("missing", &t1.id, 250),
+            Err(PlaybackError::StorageFailure { .. })
+        ));
+
+        // Reorder missing playlist fails
+        assert!(matches!(
+            store.reorder_playlist_tracks("missing", &[], 255),
+            Err(PlaybackError::StorageFailure { .. })
+        ));
+
+        // Reorder invalid length / mismatch / duplicate fails
+        assert!(matches!(
+            store.reorder_playlist_tracks("pl-1", std::slice::from_ref(&t1.id), 260),
+            Err(PlaybackError::StorageFailure { .. })
+        ));
+        assert!(matches!(
+            store.reorder_playlist_tracks("pl-1", &[t1.id.clone(), t2.id.clone()], 260),
+            Err(PlaybackError::StorageFailure { .. })
+        ));
+        assert!(matches!(
+            store.reorder_playlist_tracks("pl-1", &[t1.id.clone(), t1.id.clone()], 260),
+            Err(PlaybackError::StorageFailure { .. })
+        ));
+
+        // Valid reorder
+        let reordered = store
+            .reorder_playlist_tracks("pl-1", &[t3.id.clone(), t1.id.clone()], 270)
+            .expect("valid reorder");
+        assert_eq!(reordered.track_ids, vec![t3.id.clone(), t1.id.clone()]);
+        assert_eq!(reordered.updated_at_epoch_ms, 270);
+
+        // List playlists
+        store
+            .create_playlist("pl-2", "Second", 300)
+            .expect("create pl-2");
+        let all = store.list_playlists().expect("list playlists");
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].id, "pl-1");
+        assert_eq!(all[0].track_ids, vec![t3.id.clone(), t1.id.clone()]);
+        assert_eq!(all[1].id, "pl-2");
+
+        // Delete playlist
+        assert!(store.delete_playlist("pl-1").expect("delete pl-1"));
+        assert!(!store
+            .delete_playlist("pl-1")
+            .expect("delete missing returns false"));
+        assert_eq!(store.list_playlists().expect("list after delete").len(), 1);
+    }
+
+    #[test]
+    fn playback_history_ordering_and_limit() {
+        let store = SqliteMetadataStore::open_in_memory().expect("in-memory store");
+        let t1 = make_track(ProviderId::LocalFile, "lf-1", "Local One");
+        let t2 = make_track(ProviderId::YouTube, "yt-2", "YT Two");
+
+        assert!(store
+            .list_recent_history(0)
+            .expect("limit 0 returns empty")
+            .is_empty());
+
+        store.record_playback(&t1, 1000).expect("play t1 at 1000");
+        store.record_playback(&t2, 2000).expect("play t2 at 2000");
+        store.record_playback(&t1, 3000).expect("play t1 at 3000");
+
+        let top_two = store.list_recent_history(2).expect("list top 2");
+        assert_eq!(top_two.len(), 2);
+        assert_eq!(top_two[0], (t1.clone(), 3000));
+        assert_eq!(top_two[1], (t2.clone(), 2000));
+
+        let all = store.list_recent_history(10).expect("list all history");
+        assert_eq!(all.len(), 3);
+        assert_eq!(all[2], (t1, 1000));
+    }
+
+    #[test]
+    fn lyrics_cache_round_trip_overwrite_and_ttl_eviction() {
+        let store = SqliteMetadataStore::open_in_memory().expect("in-memory store");
+        let track_id = TrackId {
+            provider: ProviderId::Tidal,
+            external_id: "tidal-99".to_string(),
+        };
+
+        // Cache miss
+        assert!(store
+            .load_lyrics_cache(&track_id, 5000)
+            .expect("miss")
+            .is_none());
+
+        let lines_with_words = vec![
+            LyricsLine {
+                start_ms: 1000,
+                end_ms: Some(2500),
+                text: "Hello world".to_string(),
+                words: Some(vec![
+                    LyricsWord {
+                        start_ms: 1000,
+                        end_ms: 1500,
+                        text: "Hello".to_string(),
+                    },
+                    LyricsWord {
+                        start_ms: 1600,
+                        end_ms: 2500,
+                        text: "world".to_string(),
+                    },
+                ]),
+            },
+            LyricsLine {
+                start_ms: 3000,
+                end_ms: None,
+                text: "Instrumental".to_string(),
+                words: None,
+            },
+        ];
+
+        store
+            .save_lyrics_cache(&track_id, LyricsSource::Lrclib, &lines_with_words, 1_000)
+            .expect("save lrclib");
+
+        // Hit just before TTL expires
+        let loaded = store
+            .load_lyrics_cache(&track_id, 1_000 + LYRICS_CACHE_TTL_MS - 1)
+            .expect("load valid")
+            .expect("cache hit");
+        assert_eq!(loaded.0, lines_with_words);
+        assert_eq!(loaded.1, LyricsSource::Lrclib);
+
+        // Overwrite with Embedded & test None source too
+        store
+            .save_lyrics_cache(&track_id, LyricsSource::Embedded, &lines_with_words, 2_000)
+            .expect("overwrite embedded");
+        let loaded_embedded = store
+            .load_lyrics_cache(&track_id, 2_500)
+            .expect("load embedded")
+            .expect("hit embedded");
+        assert_eq!(loaded_embedded.1, LyricsSource::Embedded);
+
+        // Exact TTL boundary expires and evicts stale row
+        let expired = store
+            .load_lyrics_cache(&track_id, 2_000 + LYRICS_CACHE_TTL_MS)
+            .expect("load expired");
+        assert!(expired.is_none());
+
+        // Verify stale row was deleted from DB
+        {
+            let conn = store.lock_conn("verify_eviction").expect("lock");
+            let count: i64 = conn
+                .query_row("SELECT COUNT(*) FROM lyrics_cache", [], |row| row.get(0))
+                .expect("count lyrics_cache");
+            assert_eq!(count, 0);
+        }
+
+        // Verify LyricsSource::None round-trip
+        store
+            .save_lyrics_cache(&track_id, LyricsSource::None, &[], 5_000)
+            .expect("save none");
+        let loaded_none = store
+            .load_lyrics_cache(&track_id, 5_100)
+            .expect("load none")
+            .expect("hit none");
+        assert!(loaded_none.0.is_empty());
+        assert_eq!(loaded_none.1, LyricsSource::None);
+    }
+
+    #[test]
+    fn invalid_stored_values_return_storage_failure() {
+        let store = SqliteMetadataStore::open_in_memory().expect("in-memory store");
+        {
+            let conn = store.lock_conn("seed_bad_rows").expect("lock");
+            conn.execute(
+                "INSERT INTO tracks (provider, external_id, title, artist, album, duration_ms, artwork_url, explicit)
+                 VALUES ('bad_provider', 'x1', 'T', 'A', NULL, 100, NULL, 0)",
+                [],
+            )
+            .expect("insert bad provider");
+            conn.execute(
+                "INSERT INTO favorites (provider, external_id, added_at_epoch_ms)
+                 VALUES ('bad_provider', 'x1', 100)",
+                [],
+            )
+            .expect("insert bad fav");
+        }
+        assert!(matches!(
+            store.list_favorites(),
+            Err(PlaybackError::StorageFailure { .. })
+        ));
+
+        let store2 = SqliteMetadataStore::open_in_memory().expect("in-memory store 2");
+        {
+            let conn = store2.lock_conn("seed_bad_explicit").expect("lock");
+            conn.execute(
+                "INSERT INTO tracks (provider, external_id, title, artist, album, duration_ms, artwork_url, explicit)
+                 VALUES ('youtube', 'x2', 'T', 'A', NULL, 100, NULL, 9)",
+                [],
+            )
+            .expect("insert bad explicit");
+            conn.execute(
+                "INSERT INTO favorites (provider, external_id, added_at_epoch_ms)
+                 VALUES ('youtube', 'x2', 100)",
+                [],
+            )
+            .expect("insert bad fav 2");
+        }
+        assert!(matches!(
+            store2.list_favorites(),
+            Err(PlaybackError::StorageFailure { .. })
+        ));
+
+        let store3 = SqliteMetadataStore::open_in_memory().expect("in-memory store 3");
+        let bad_lyrics_id = TrackId {
+            provider: ProviderId::YouTube,
+            external_id: "x3".to_string(),
+        };
+        {
+            let conn = store3.lock_conn("seed_bad_lyrics").expect("lock");
+            conn.execute(
+                "INSERT INTO lyrics_cache (provider, external_id, source, lines_json, cached_at_epoch_ms)
+                 VALUES ('youtube', 'x3', 'bad_source', '[]', 1000)",
+                [],
+            )
+            .expect("insert bad lyrics source");
+        }
+        assert!(matches!(
+            store3.load_lyrics_cache(&bad_lyrics_id, 1500),
+            Err(PlaybackError::StorageFailure { .. })
+        ));
+
+        {
+            let conn = store3.lock_conn("seed_bad_json").expect("lock");
+            conn.execute(
+                "UPDATE lyrics_cache SET source = 'lrclib', lines_json = '{not json'
+                 WHERE provider = 'youtube' AND external_id = 'x3'",
+                [],
+            )
+            .expect("update bad json");
+        }
+        assert!(matches!(
+            store3.load_lyrics_cache(&bad_lyrics_id, 1500),
+            Err(PlaybackError::StorageFailure { .. })
+        ));
+    }
+}

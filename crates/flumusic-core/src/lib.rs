@@ -12,3 +12,5 @@
 
 pub mod audio;
 pub mod domain;
+pub mod providers;
+pub mod storage;
