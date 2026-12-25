@@ -51,7 +51,10 @@ Se adopta la **Opción A**: los tres proveedores viven detrás de traits asíncr
 ### 4.1 `AudioSourceProvider`
 
 - **Responsabilidad**: buscar pistas/álbumes/artistas y resolver un `TrackId` hacia un `StreamSource` reproducible (`SPEC-CONTRACT-01`).
-- **Implementación v1**: adaptador de **YouTube** (`ProviderId::YouTube`) en Rust utilizando cliente HTTP (`reqwest` con TLS `rustls` para evitar dependencias OpenSSL en Android NDK `[verificar]`) y resolución directa de metadatos/streams de audio prioritariamente en Opus/AAC `[verificar]` estabilidad del cliente InnerTube y manejo de firmas/poToken vigentes en la fecha de implementación.
+- **Implementación v1 (YouTube — `ProviderId::YouTube`)**: adaptador en Rust utilizando cliente HTTP (`reqwest` con TLS `rustls` para evitar dependencias OpenSSL en Android NDK `[verificar]`) y resolución directa de metadatos/streams de audio prioritariamente en Opus/AAC (`[verificar]` estabilidad del cliente InnerTube y manejo de firmas vigentes en la fecha de implementación):
+  - **Estrategia de identidades InnerTube en cascada**: ante rechazos, bloqueos de firma o ausencia de streams de audio reproducibles, el adaptador recorre una secuencia ordenada de clientes InnerTube, comenzando por el cliente web (con `PoToken` opcional cuando esté disponible) y aplicando *fallback* automático hacia clientes alternativos como `TVHTML5_SIMPLY` y `VISIONOS` `[verificar]` clientes activos y compatibilidad de codecs Opus/AAC al iniciar M2.
+  - **Fallback automático IPv6 -> IPv4 en redes móviles**: si YouTube rechaza, bloquea o degrada streams sobre IPv6 en redes móviles (ej. HTTP `403` o errores de conectividad por prefijo IPv6 de operador), el cliente HTTP ejecuta *fallback* automático a IPv4 `[verificar]` comportamiento en redes 4G/5G Android con NAT64/CLAT.
+  - **Hook opcional `PoTokenProvider`**: trait asíncrono opcional (`Option<Arc<dyn PoTokenProvider>>`) inyectable desde el módulo nativo Kotlin (generado vía `WebView` oculto en M3 si YouTube lo exige `[verificar]`), manteniendo `flumusic-core` 100% agnóstico a Android y permitiendo *mocks* deterministas en los tests de M2.
 - **Preparado para v2+**: Qobuz (`ProviderId::Qobuz`), Tidal (`ProviderId::Tidal`) y archivos locales FLAC/MP3 (`ProviderId::LocalFile`) implementando el mismo trait sin alterar `ADR-002` ni `ADR-001`.
 
 ### 4.2 `MetadataSyncProvider`
@@ -63,10 +66,10 @@ Se adopta la **Opción A**: los tres proveedores viven detrás de traits asíncr
 ### 4.3 `LyricsProvider`
 
 - **Responsabilidad**: obtener letras sincronizadas (`Vec<LyricsLine>`) para un `Track` dado y reportar `LyricsSource`.
-- **Implementación v1**: cliente **LRCLIB** (`https://lrclib.net/api/get` con fallback a `/api/search` `[verificar]` parámetros exactos `track_name`, `artist_name`, `album_name`, `duration`, política de `User-Agent` identificativo `Flumusic/<version> (<repo-url>)` y límites de tasa vigentes).
-  - Parsea marcas temporales `[mm:ss.xx]` a `LyricsLine { start_ms, end_ms, text, words: None }`.
-  - Almacena respuestas exitosas en caché SQLite local con TTL de `30 días` para evitar peticiones redundantes y permitir lectura sin red.
-- **Preparado para v2+**: proveedores con sincronización por palabra poblarán `words: Some(Vec<LyricsWord>)` sin cambiar el contrato (`SPEC-CONTRACT-01`).
+- **Implementación v1 (`CompositeLyricsProvider`)**: orquestador compuesto que implementa `LyricsProvider` mediante una **cadena de prioridad configurable** de proveedores concretos, devolviendo el primer resultado válido y emitiendo `PlaybackError::LyricsUnavailable` únicamente si toda la cadena falla:
+  - **Proveedor primario v1 — LRCLIB**: cliente HTTP contra `https://lrclib.net/api/get` con fallback a `/api/search` (`[verificar]` parámetros exactos `track_name`, `artist_name`, `album_name`, `duration`, política de `User-Agent` identificativo `Flumusic/<version> (<repo-url>)` y límites de tasa vigentes). Parsea marcas temporales `[mm:ss.xx]` a `LyricsLine { start_ms, end_ms, text, words: None }` y reporta `LyricsSource::Lrclib`.
+  - **Caché y límites preservados**: consulta primero el caché SQLite local con TTL de `30 días` para respuestas exitosas (evitando peticiones redundantes y permitiendo lectura sin red) y mantiene intactos los límites de concurrencia (`<= 2` solicitudes simultáneas) y *rate-limit* / `Retry-After` definidos en la Sección 5.2.
+- **Preparado para v2+ (proveedores comunitarios por palabra)**: la cadena de prioridad de `CompositeLyricsProvider` queda lista para incorporar proveedores comunitarios con sincronización por palabra (ej. `BetterLyrics` / `lrc.red` `[verificar]` disponibilidad, API y licenciamiento vigentes) que poblarán `LyricsLine.words: Some(Vec<LyricsWord>)` sin alterar el contrato (`SPEC-CONTRACT-01`).
 
 ---
 
