@@ -40,6 +40,8 @@ class LibraryScreen extends StatefulWidget {
     this.onImportPlaylist,
     this.onTrackTap,
     this.onPlaylistTap,
+    this.onRenamePlaylist,
+    this.onDeletePlaylist,
     this.onRetry,
   });
 
@@ -60,6 +62,8 @@ class LibraryScreen extends StatefulWidget {
   final VoidCallback? onImportPlaylist;
   final ValueChanged<Track>? onTrackTap;
   final ValueChanged<Playlist>? onPlaylistTap;
+  final ValueChanged<Playlist>? onRenamePlaylist;
+  final ValueChanged<Playlist>? onDeletePlaylist;
   final VoidCallback? onRetry;
 
   @override
@@ -229,6 +233,12 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 durationMs: widget.playlistDurationsMs[playlist.id],
                 isPowerSaveMode: widget.isPowerSaveMode,
                 onTap: () => widget.onPlaylistTap?.call(playlist),
+                onRename: widget.onRenamePlaylist == null
+                    ? null
+                    : () => widget.onRenamePlaylist!(playlist),
+                onDelete: widget.onDeletePlaylist == null
+                    ? null
+                    : () => widget.onDeletePlaylist!(playlist),
               ),
             ),
           ),
@@ -315,6 +325,8 @@ class _PlaylistCard extends StatelessWidget {
     required this.durationMs,
     required this.isPowerSaveMode,
     required this.onTap,
+    this.onRename,
+    this.onDelete,
   });
 
   final Playlist playlist;
@@ -322,6 +334,8 @@ class _PlaylistCard extends StatelessWidget {
   final BigInt? durationMs;
   final bool isPowerSaveMode;
   final VoidCallback onTap;
+  final VoidCallback? onRename;
+  final VoidCallback? onDelete;
 
   @override
   Widget build(BuildContext context) {
@@ -367,10 +381,39 @@ class _PlaylistCard extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: FlumusicSpacing.sm),
-                const Icon(
-                  Icons.chevron_right_rounded,
-                  color: FlumusicColors.onSurfaceVariant,
-                ),
+                if (onRename != null || onDelete != null)
+                  PopupMenuButton<String>(
+                    tooltip: 'Playlist actions',
+                    icon: const Icon(
+                      Icons.more_vert_rounded,
+                      color: FlumusicColors.onSurfaceVariant,
+                    ),
+                    color: FlumusicColors.surfaceContainer,
+                    onSelected: (String value) {
+                      if (value == 'rename') {
+                        onRename?.call();
+                      } else if (value == 'delete') {
+                        onDelete?.call();
+                      }
+                    },
+                    itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
+                      if (onRename != null)
+                        const PopupMenuItem<String>(
+                          value: 'rename',
+                          child: Text('Rename'),
+                        ),
+                      if (onDelete != null)
+                        const PopupMenuItem<String>(
+                          value: 'delete',
+                          child: Text('Delete'),
+                        ),
+                    ],
+                  )
+                else
+                  const Icon(
+                    Icons.chevron_right_rounded,
+                    color: FlumusicColors.onSurfaceVariant,
+                  ),
               ],
             ),
           ),

@@ -33,6 +33,7 @@ class SettingsScreen extends StatefulWidget {
     this.ambientColor,
     this.initialQuality = StreamingQualityOption.high,
     this.cacheSizeMb = 0,
+    this.allowClearWhenZero = false,
     this.isBatteryOptimizationExempt = true,
     this.appVersion = '0.1.0',
     this.errorTitle = 'Settings unavailable',
@@ -51,6 +52,7 @@ class SettingsScreen extends StatefulWidget {
   final Color? ambientColor;
   final StreamingQualityOption initialQuality;
   final int cacheSizeMb;
+  final bool allowClearWhenZero;
   final bool isBatteryOptimizationExempt;
   final String appVersion;
   final String errorTitle;
@@ -230,7 +232,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           const SizedBox(height: FlumusicSpacing.xs),
           const Text(
-            'Opus audio codec over Wi-Fi & cellular',
+            'AAC / Opus over Wi-Fi & cellular',
             style: FlumusicTypography.bodySm,
           ),
           const SizedBox(height: FlumusicSpacing.md),
@@ -330,7 +332,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Widget _buildStorageSection(int effectiveCacheMb) {
-    final bool canClear = effectiveCacheMb > 0;
+    final bool canClear = widget.state != FlumusicViewState.empty &&
+        (effectiveCacheMb > 0 || widget.allowClearWhenZero);
     return GlassSurface(
       borderRadius: FlumusicRadius.lg,
       isPowerSaveMode: widget.isPowerSaveMode,

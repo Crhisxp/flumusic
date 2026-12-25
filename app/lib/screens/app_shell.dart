@@ -1,16 +1,24 @@
+import 'dart:async';
+
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
 import '../src/rust/third_party/flumusic_core/domain/types.dart';
+import '../state/flumusic_controller.dart';
 import '../theme/flumusic_theme.dart';
 import '../theme/flumusic_tokens.dart';
 import '../widgets/ambient_background.dart';
 import '../widgets/glass_surface.dart';
 import '../widgets/mini_player.dart';
+import '../widgets/state_views.dart';
+import '../widgets/track_actions_sheet.dart';
 import 'home_screen.dart';
 import 'library_screen.dart';
 import 'now_playing_screen.dart';
 import 'search_screen.dart';
+import 'settings_screen.dart';
+import 'synced_lyrics_screen.dart';
+import 'up_next_queue_sheet.dart';
 
 enum AppTab { home, search, library }
 
@@ -23,6 +31,7 @@ class AppShell extends StatefulWidget {
   const AppShell({
     super.key,
     this.initialTab = AppTab.home,
+    this.controller,
     this.playbackState,
     this.onPlayPause,
     this.onMiniPlayerTap,
@@ -34,6 +43,7 @@ class AppShell extends StatefulWidget {
   });
 
   final AppTab initialTab;
+  final FlumusicController? controller;
   final PlaybackState? playbackState;
   final VoidCallback? onPlayPause;
   final VoidCallback? onMiniPlayerTap;
@@ -56,11 +66,21 @@ class _AppShellState extends State<AppShell> {
     _currentTab = widget.initialTab;
   }
 
-  void _handleOpenNowPlaying(BuildContext context, PlaybackState playbackState) {
+  void _showComingSoon(BuildContext context) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Coming soon')),
+    );
+  }
+
+  void _handleOpenNowPlaying(
+    BuildContext context,
+    PlaybackState playbackState,
+  ) {
     if (widget.onMiniPlayerTap != null) {
       widget.onMiniPlayerTap!();
       return;
     }
+    final FlumusicController? controller = widget.controller;
     final bool disableAnimations =
         MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     Navigator.of(context).push(
@@ -69,13 +89,72 @@ class _AppShellState extends State<AppShell> {
             disableAnimations ? Duration.zero : FlumusicMotion.surfaceEnter,
         reverseTransitionDuration:
             disableAnimations ? Duration.zero : FlumusicMotion.surfaceExit,
-        pageBuilder: (context, animation, secondaryAnimation) =>
-            NowPlayingScreen(
-          playbackState: playbackState,
-          ambientColor: widget.ambientColor,
-          isPowerSaveMode: widget.isPowerSaveMode,
-          onPlayPause: widget.onPlayPause,
-        ),
+        pageBuilder: (context, animation, secondaryAnimation) {
+          if (controller == null) {
+            return NowPlayingScreen(
+              playbackState: playbackState,
+              ambientColor: widget.ambientColor,
+              isPowerSaveMode: widget.isPowerSaveMode,
+              onPlayPause: widget.onPlayPause,
+            );
+          }
+          return ListenableBuilder(
+            listenable: controller,
+            builder: (BuildContext sheetContext, _) {
+              final PlaybackState liveState = controller.playbackState;
+              final Track? currentTrack = liveState.currentTrack;
+              final FlumusicViewState nowPlayingState =
+                  liveState.status == PlaybackStatus.error
+                      ? FlumusicViewState.error
+                      : currentTrack == null
+                          ? FlumusicViewState.empty
+                          : FlumusicViewState.active;
+              return NowPlayingScreen(
+                state: nowPlayingState,
+                playbackState: liveState,
+                queue: controller.queue,
+                lyrics: controller.lyricsLines,
+                lyricsSource: controller.lyricsSource,
+                lyricsState: controller.lyricsState,
+                queueState: controller.queueState,
+                isFavorite: currentTrack != null &&
+                    controller.isFavorite(currentTrack.id),
+                ambientColor: widget.ambientColor,
+                isPowerSaveMode: controller.isPowerSaveMode,
+                errorMessage: liveState.lastError?.toString() ??
+                    'Unable to play this track right now.',
+                onRetry: () => unawaited(controller.play()),
+                onPlayPause: () => unawaited(controller.togglePlayPause()),
+                onNextTrack: () => unawaited(controller.nextTrack()),
+                onPreviousTrack: () => unawaited(controller.previousTrack()),
+                onSeek: (BigInt positionMs) =>
+                    unawaited(controller.seekTo(positionMs)),
+                onToggleShuffle: () => unawaited(controller.toggleShuffle()),
+                onCycleRepeat: () => unawaited(controller.cycleRepeatMode()),
+                onToggleFavorite: currentTrack == null
+                    ? null
+                    : () => unawaited(controller.toggleFavorite(currentTrack)),
+                onOpenLyrics: () => _openWiredLyrics(sheetContext, controller),
+                onOpenQueue: () => _openWiredQueue(sheetContext, controller),
+                onPlayNext: currentTrack == null
+                    ? null
+                    : () => unawaited(controller.insertNext(currentTrack)),
+                onAddToQueue: currentTrack == null
+                    ? null
+                    : () => unawaited(controller.addToQueue(currentTrack)),
+                onAddToPlaylist: currentTrack == null
+                    ? null
+                    : () => _showPlaylistPicker(
+                          sheetContext,
+                          controller,
+                          currentTrack,
+                        ),
+                onGoToArtist: () => _showComingSoon(sheetContext),
+                onShare: () => _showComingSoon(sheetContext),
+              );
+            },
+          );
+        },
         transitionsBuilder: (context, animation, secondaryAnimation, child) {
           if (disableAnimations) {
             return child;
@@ -100,13 +179,390 @@ class _AppShellState extends State<AppShell> {
     );
   }
 
-  @override
-  Widget build(BuildContext context) {
+  void _openWiredLyrics(BuildContext context, FlumusicController controller) {
+    unawaited(controller.loadLyricsForCurrentTrack());
+    final bool disableAnimations =
+        MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    Navigator.of(context).push(
+      PageRouteBuilder<void>(
+        transitionDuration:
+            disableAnimations ? Duration.zero : FlumusicMotion.surfaceEnter,
+        reverseTransitionDuration:
+            disableAnimations ? Duration.zero : FlumusicMotion.surfaceExit,
+        pageBuilder: (context, animation, secondaryAnimation) =>
+            ListenableBuilder(
+          listenable: controller,
+          builder: (BuildContext lyricsContext, _) {
+            final PlaybackState liveState = controller.playbackState;
+            return SyncedLyricsScreen(
+              state: controller.lyricsState,
+              track: liveState.currentTrack,
+              lines: controller.lyricsLines,
+              source: controller.lyricsSource,
+              positionMs: liveState.positionMs,
+              outputLatencyMs: liveState.outputLatencyMs,
+              ambientColor: widget.ambientColor,
+              isPowerSaveMode: controller.isPowerSaveMode,
+              errorMessage: controller.lyricsErrorMessage ??
+                  'Could not load synchronized lyrics. Playback continues uninterrupted.',
+              onRetry: () => unawaited(
+                controller.loadLyricsForCurrentTrack(forceRefresh: true),
+              ),
+              onLineTap: (LyricsLine line) =>
+                  unawaited(controller.seekTo(line.startMs)),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  void _openWiredQueue(BuildContext context, FlumusicController controller) {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (BuildContext sheetContext) {
+        return ListenableBuilder(
+          listenable: controller,
+          builder: (BuildContext queueContext, _) {
+            return FractionallySizedBox(
+              heightFactor: 0.85,
+              child: UpNextQueueSheet(
+                state: controller.queueState,
+                queue: controller.queue,
+                isPlaying:
+                    controller.playbackState.status == PlaybackStatus.playing,
+                isPowerSaveMode: controller.isPowerSaveMode,
+                onToggleShuffle: () => unawaited(controller.toggleShuffle()),
+                onCycleRepeat: () => unawaited(controller.cycleRepeatMode()),
+                onReorder: (int oldIndex, int newIndex) => unawaited(
+                  controller.reorderUpcomingQueue(oldIndex, newIndex),
+                ),
+                onSelectTrack: (int index) =>
+                    unawaited(controller.selectQueueTrack(index)),
+                onRemoveTrack: (int index) =>
+                    unawaited(controller.removeFromQueue(index)),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  void _openWiredSettings(
+    BuildContext context,
+    FlumusicController controller,
+  ) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ListenableBuilder(
+          listenable: controller,
+          builder: (BuildContext settingsContext, _) {
+            return SettingsScreen(
+              isPowerSaveMode: controller.isPowerSaveMode,
+              isBatteryOptimizationExempt: !controller.isPowerSaveMode,
+              initialQuality: controller.selectedQuality,
+              ambientColor: widget.ambientColor,
+              allowClearWhenZero: true,
+              onQualityChanged: controller.setStreamingQuality,
+              onClearCache: () async {
+                final int cleared = await controller.clearExpiredCache();
+                if (!settingsContext.mounted) return;
+                ScaffoldMessenger.of(settingsContext).showSnackBar(
+                  SnackBar(
+                    content: Text('Cleared $cleared expired cache entries'),
+                  ),
+                );
+              },
+              onReviewBatteryOptimization: () async {
+                await controller.refreshPowerSaveMode();
+                if (!settingsContext.mounted) return;
+                final String statusText = controller.isPowerSaveMode
+                    ? 'Power save mode is active; visual effects reduced'
+                    : 'Battery optimization status refreshed';
+                ScaffoldMessenger.of(settingsContext).showSnackBar(
+                  SnackBar(content: Text(statusText)),
+                );
+              },
+              onOpenLicense: () => _showLicenseDialog(settingsContext),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showLicenseDialog(BuildContext context) {
+    return showDialog<void>(
+      context: context,
+      builder: (BuildContext dialogContext) {
+        return AlertDialog(
+          backgroundColor: FlumusicColors.surfaceContainer,
+          title: const Text('GPL-3.0 Open Source License'),
+          content: const SingleChildScrollView(
+            child: Text(
+              'Flumusic is free software released under the GNU General Public '
+              'License v3.0 (GPL-3.0).\n\n'
+              'You may redistribute and/or modify this software under the terms '
+              'of the GNU General Public License as published by the Free '
+              'Software Foundation, version 3 of the License.\n\n'
+              'This program is distributed in the hope that it will be useful, '
+              'but WITHOUT ANY WARRANTY; without even the implied warranty of '
+              'MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.',
+              style: FlumusicTypography.bodySm,
+            ),
+          ),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('Close'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  void _showWiredTrackActions(
+    BuildContext context,
+    FlumusicController controller,
+    Track track,
+  ) {
+    showTrackActionsSheet(
+      context,
+      track: track,
+      isPowerSaveMode: controller.isPowerSaveMode,
+      onPlayNext: () => unawaited(controller.insertNext(track)),
+      onAddToQueue: () => unawaited(controller.addToQueue(track)),
+      onAddToPlaylist: () => _showPlaylistPicker(context, controller, track),
+      onGoToArtist: () => _showComingSoon(context),
+      onShare: () => _showComingSoon(context),
+    );
+  }
+
+  Future<String?> _showPlaylistNameDialog(
+    BuildContext context, {
+    required String title,
+    required String confirmLabel,
+    String initialValue = '',
+  }) async {
+    final TextEditingController textController =
+        TextEditingController(text: initialValue);
+    try {
+      return await showDialog<String>(
+        context: context,
+        builder: (BuildContext dialogContext) {
+          return AlertDialog(
+            backgroundColor: FlumusicColors.surfaceContainer,
+            title: Text(title),
+            content: TextField(
+              controller: textController,
+              autofocus: true,
+              decoration: const InputDecoration(
+                hintText: 'Playlist name',
+              ),
+              onSubmitted: (String value) {
+                final String trimmed = value.trim();
+                if (trimmed.isNotEmpty) {
+                  Navigator.of(dialogContext).pop(trimmed);
+                }
+              },
+            ),
+            actions: <Widget>[
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: () {
+                  final String trimmed = textController.text.trim();
+                  if (trimmed.isNotEmpty) {
+                    Navigator.of(dialogContext).pop(trimmed);
+                  }
+                },
+                child: Text(confirmLabel),
+              ),
+            ],
+          );
+        },
+      );
+    } finally {
+      textController.dispose();
+    }
+  }
+
+  Future<void> _showCreatePlaylistDialog(
+    BuildContext context,
+    FlumusicController controller,
+  ) async {
+    final String? name = await _showPlaylistNameDialog(
+      context,
+      title: 'New Playlist',
+      confirmLabel: 'Create',
+    );
+    if (name != null) {
+      await controller.createPlaylist(name);
+    }
+  }
+
+  Future<void> _showRenamePlaylistDialog(
+    BuildContext context,
+    FlumusicController controller,
+    Playlist playlist,
+  ) async {
+    final String? name = await _showPlaylistNameDialog(
+      context,
+      title: 'Rename Playlist',
+      confirmLabel: 'Save',
+      initialValue: playlist.name,
+    );
+    if (name != null) {
+      await controller.renamePlaylist(playlist.id, name);
+    }
+  }
+
+  Future<void> _showDeletePlaylistDialog(
+    BuildContext context,
+    FlumusicController controller,
+    Playlist playlist,
+  ) async {
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogContext) {
+        return AlertDialog(
+          backgroundColor: FlumusicColors.surfaceContainer,
+          title: const Text('Delete Playlist'),
+          content: Text('Delete "${playlist.name}" from your local library?'),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('Delete'),
+            ),
+          ],
+        );
+      },
+    );
+    if (confirmed == true) {
+      await controller.deletePlaylist(playlist.id);
+    }
+  }
+
+  Future<void> _showPlaylistPicker(
+    BuildContext context,
+    FlumusicController controller,
+    Track track,
+  ) {
+    return showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (BuildContext sheetContext) {
+        return ListenableBuilder(
+          listenable: controller,
+          builder: (BuildContext innerContext, _) {
+            final List<Playlist> playlists = controller.playlists;
+            return SafeArea(
+              top: false,
+              child: Padding(
+                padding: const EdgeInsets.all(FlumusicSpacing.sm),
+                child: GlassSurface(
+                  borderRadius: FlumusicRadius.xl,
+                  isPowerSaveMode: controller.isPowerSaveMode,
+                  padding: const EdgeInsets.symmetric(
+                    vertical: FlumusicSpacing.md,
+                  ),
+                  child: Material(
+                    type: MaterialType.transparency,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        const Padding(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: FlumusicSpacing.md,
+                          ),
+                          child: Text(
+                            'Add to Playlist',
+                            style: FlumusicTypography.titleMd,
+                          ),
+                        ),
+                        const SizedBox(height: FlumusicSpacing.sm),
+                        ListTile(
+                          leading: const Icon(
+                            Icons.add_rounded,
+                            color: FlumusicColors.accent,
+                          ),
+                          title: const Text('+ New Playlist'),
+                          onTap: () async {
+                            Navigator.of(sheetContext).pop();
+                            final String? name = await _showPlaylistNameDialog(
+                              context,
+                              title: 'New Playlist',
+                              confirmLabel: 'Create',
+                            );
+                            if (name == null) return;
+                            await controller.createPlaylist(name);
+                            final Playlist? created =
+                                controller.playlists.cast<Playlist?>().firstWhere(
+                                      (Playlist? p) => p?.name == name,
+                                      orElse: () => null,
+                                    );
+                            if (created != null) {
+                              await controller.addTrackToPlaylist(
+                                created.id,
+                                track,
+                              );
+                            }
+                          },
+                        ),
+                        for (final Playlist playlist in playlists)
+                          ListTile(
+                            leading: const Icon(
+                              Icons.queue_music_rounded,
+                              color: FlumusicColors.onSurfaceVariant,
+                            ),
+                            title: Text(playlist.name),
+                            subtitle: Text('${playlist.trackIds.length} tracks'),
+                            onTap: () {
+                              Navigator.of(sheetContext).pop();
+                              unawaited(
+                                controller.addTrackToPlaylist(
+                                  playlist.id,
+                                  track,
+                                ),
+                              );
+                            },
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _buildShell(
+    BuildContext context, {
+    required FlumusicController? controller,
+  }) {
     final mediaPadding = MediaQuery.paddingOf(context);
     final topSafeInset = mediaPadding.top;
     final bottomSafeInset = mediaPadding.bottom;
-    final playbackState = widget.playbackState;
-    final hasMiniPlayer = playbackState?.currentTrack != null;
+
+    final PlaybackState? playbackState =
+        controller != null ? controller.playbackState : widget.playbackState;
+    final bool isPowerSaveMode =
+        controller != null ? controller.isPowerSaveMode : widget.isPowerSaveMode;
+    final bool hasMiniPlayer = playbackState?.currentTrack != null;
 
     final reservedBottomPadding = (hasMiniPlayer
             ? FlumusicLayout.bottomOverlayInsetWithMiniPlayer
@@ -120,37 +576,117 @@ class _AppShellState extends State<AppShell> {
       reservedBottomPadding,
     );
 
+    final Widget homeTab = widget.homeBuilder?.call(context, contentPadding) ??
+        (controller != null
+            ? HomeScreen(
+                state: controller.homeState,
+                contentPadding: contentPadding,
+                isPowerSaveMode: isPowerSaveMode,
+                quickResumeTrack: controller.quickResumeTrack,
+                recentlyPlayed: controller.recentHistory,
+                playlists: controller.playlists,
+                playlistArtworkUrls: controller.playlistArtworkUrls,
+                errorMessage: controller.homeErrorMessage ??
+                    'Check your connection or local storage and try again.',
+                onRetry: () => unawaited(controller.refreshLibrary()),
+                onTrackTap: (Track track) =>
+                    unawaited(controller.playTrack(track)),
+                onPlaylistTap: (_) {
+                  setState(() {
+                    _currentTab = AppTab.library;
+                  });
+                },
+                onOpenSearch: () {
+                  setState(() {
+                    _currentTab = AppTab.search;
+                  });
+                },
+                onOpenSettings: () => _openWiredSettings(context, controller),
+              )
+            : HomeScreen(
+                contentPadding: contentPadding,
+                isPowerSaveMode: isPowerSaveMode,
+                onOpenSearch: () {
+                  setState(() {
+                    _currentTab = AppTab.search;
+                  });
+                },
+              ));
+
+    final Widget searchTab =
+        widget.searchBuilder?.call(context, contentPadding) ??
+            (controller != null
+                ? SearchScreen(
+                    state: controller.searchState,
+                    contentPadding: contentPadding,
+                    isPowerSaveMode: isPowerSaveMode,
+                    initialQuery: controller.searchQuery,
+                    initialFilter: controller.searchFilter,
+                    searchResult: controller.searchResult,
+                    recentQueries: controller.recentQueries,
+                    errorMessage: controller.searchErrorMessage ??
+                        'Could not complete your search. Check your connection and retry.',
+                    onQueryChanged: controller.onSearchQueryChanged,
+                    onClearQuery: controller.clearSearch,
+                    onFilterChanged: controller.setSearchFilter,
+                    onRetry: () => unawaited(controller.retrySearch()),
+                    onRecentQueryTap: controller.onSearchQueryChanged,
+                    onTrackTap: (Track track) =>
+                        unawaited(controller.playTrack(track)),
+                    onTrackMenuTap: (Track track) =>
+                        _showWiredTrackActions(context, controller, track),
+                  )
+                : SearchScreen(
+                    contentPadding: contentPadding,
+                    isPowerSaveMode: isPowerSaveMode,
+                  ));
+
+    final Widget libraryTab =
+        widget.libraryBuilder?.call(context, contentPadding) ??
+            (controller != null
+                ? LibraryScreen(
+                    state: controller.libraryState,
+                    contentPadding: contentPadding,
+                    isPowerSaveMode: isPowerSaveMode,
+                    favorites: controller.favorites,
+                    playlists: controller.playlists,
+                    history: controller.recentHistory,
+                    playlistArtworkUrls: controller.playlistArtworkUrls,
+                    playlistDurationsMs: controller.playlistDurationsMs,
+                    errorMessage: controller.libraryErrorMessage ??
+                        'Failed to read your local library. Please retry.',
+                    onRetry: () => unawaited(controller.refreshLibrary()),
+                    onTrackTap: (Track track) =>
+                        unawaited(controller.playTrack(track)),
+                    onCreatePlaylist: () =>
+                        unawaited(_showCreatePlaylistDialog(context, controller)),
+                    onRenamePlaylist: (Playlist playlist) => unawaited(
+                      _showRenamePlaylistDialog(context, controller, playlist),
+                    ),
+                    onDeletePlaylist: (Playlist playlist) => unawaited(
+                      _showDeletePlaylistDialog(context, controller, playlist),
+                    ),
+                    onImportPlaylist: () => _showComingSoon(context),
+                  )
+                : LibraryScreen(
+                    contentPadding: contentPadding,
+                    isPowerSaveMode: isPowerSaveMode,
+                  ));
+
     return Scaffold(
       backgroundColor: FlumusicColors.obsidian,
       body: AmbientBackground(
         accentColor: widget.ambientColor,
-        isPowerSaveMode: widget.isPowerSaveMode,
+        isPowerSaveMode: isPowerSaveMode,
         child: Stack(
           fit: StackFit.expand,
           children: [
             IndexedStack(
               index: _currentTab.index,
               children: [
-                widget.homeBuilder?.call(context, contentPadding) ??
-                    HomeScreen(
-                      contentPadding: contentPadding,
-                      isPowerSaveMode: widget.isPowerSaveMode,
-                      onOpenSearch: () {
-                        setState(() {
-                          _currentTab = AppTab.search;
-                        });
-                      },
-                    ),
-                widget.searchBuilder?.call(context, contentPadding) ??
-                    SearchScreen(
-                      contentPadding: contentPadding,
-                      isPowerSaveMode: widget.isPowerSaveMode,
-                    ),
-                widget.libraryBuilder?.call(context, contentPadding) ??
-                    LibraryScreen(
-                      contentPadding: contentPadding,
-                      isPowerSaveMode: widget.isPowerSaveMode,
-                    ),
+                homeTab,
+                searchTab,
+                libraryTab,
               ],
             ),
             if (hasMiniPlayer && playbackState != null)
@@ -162,9 +698,11 @@ class _AppShellState extends State<AppShell> {
                     FlumusicLayout.miniPlayerBottomGap,
                 child: MiniPlayer(
                   playbackState: playbackState,
-                  onPlayPause: widget.onPlayPause ?? () {},
+                  onPlayPause: controller != null
+                      ? () => unawaited(controller.togglePlayPause())
+                      : (widget.onPlayPause ?? () {}),
                   onTap: () => _handleOpenNowPlaying(context, playbackState),
-                  isPowerSaveMode: widget.isPowerSaveMode,
+                  isPowerSaveMode: isPowerSaveMode,
                 ),
               ),
             Positioned(
@@ -174,7 +712,7 @@ class _AppShellState extends State<AppShell> {
               child: _BottomNavBar(
                 currentTab: _currentTab,
                 bottomSafeInset: bottomSafeInset,
-                isPowerSaveMode: widget.isPowerSaveMode,
+                isPowerSaveMode: isPowerSaveMode,
                 onTabSelected: (tab) {
                   if (_currentTab == tab) {
                     return;
@@ -188,6 +726,19 @@ class _AppShellState extends State<AppShell> {
           ],
         ),
       ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final FlumusicController? controller = widget.controller;
+    if (controller == null) {
+      return _buildShell(context, controller: null);
+    }
+    return ListenableBuilder(
+      listenable: controller,
+      builder: (BuildContext context, _) =>
+          _buildShell(context, controller: controller),
     );
   }
 }
