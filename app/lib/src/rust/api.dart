@@ -93,6 +93,38 @@ Future<BigInt> clearExpiredLyricsCache({required BigInt nowEpochMs}) =>
     RustLib.instance.api
         .crateApiClearExpiredLyricsCache(nowEpochMs: nowEpochMs);
 
+/// Replaces the queue with a single `track` and starts playback via the producer worker.
+Future<PlaybackState> playTrack({required Track track}) =>
+    RustLib.instance.api.crateApiPlayTrack(track: track);
+
+/// Replaces the queue with `tracks` starting at `start_index` and starts playback.
+Future<PlaybackState> playTracks(
+        {required List<Track> tracks, required int startIndex}) =>
+    RustLib.instance.api
+        .crateApiPlayTracks(tracks: tracks, startIndex: startIndex);
+
+/// Appends `track` to the end of the queue.
+Future<AudioQueue> addToQueue({required Track track}) =>
+    RustLib.instance.api.crateApiAddToQueue(track: track);
+
+/// Inserts `track` immediately after the current track in the queue.
+Future<AudioQueue> insertNext({required Track track}) =>
+    RustLib.instance.api.crateApiInsertNext(track: track);
+
+/// Removes the track at `index` from the queue.
+Future<AudioQueue> removeFromQueue({required int index}) =>
+    RustLib.instance.api.crateApiRemoveFromQueue(index: index);
+
+/// Moves a track from `from_index` to `to_index` in the queue.
+Future<AudioQueue> reorderQueue(
+        {required int fromIndex, required int toIndex}) =>
+    RustLib.instance.api
+        .crateApiReorderQueue(fromIndex: fromIndex, toIndex: toIndex);
+
+/// Updates the reported output pipeline latency in milliseconds.
+Future<PlaybackState> updateOutputLatencyMs({required int latencyMs}) =>
+    RustLib.instance.api.crateApiUpdateOutputLatencyMs(latencyMs: latencyMs);
+
 /// Starts or resumes playback of the current queue track.
 Future<PlaybackState> play() => RustLib.instance.api.crateApiPlay();
 

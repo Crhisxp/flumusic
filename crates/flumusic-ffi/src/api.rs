@@ -4,7 +4,9 @@ use flumusic_core::domain::{
 };
 
 use crate::frb_generated::StreamSink;
-use crate::runtime::{wall_clock_epoch_ms, with_runtime_result, FfiRuntime, FrbStateSink};
+use crate::runtime::{
+    wall_clock_epoch_ms, with_runtime_result, FfiRuntime, FrbStateSink, RuntimeHandle,
+};
 
 /// Initializes the global runtime with an on-disk SQLite database and default providers.
 pub fn init_runtime(db_path: String) -> Result<(), PlaybackError> {
@@ -115,44 +117,64 @@ pub fn clear_expired_lyrics_cache(now_epoch_ms: u64) -> Result<u64, PlaybackErro
     with_runtime_result(|rt| rt.clear_expired_lyrics_cache(now_epoch_ms))
 }
 
+/// Replaces the queue with a single `track` and starts playback via the producer worker.
+pub fn play_track(track: Track) -> Result<PlaybackState, PlaybackError> {
+    RuntimeHandle::global().play_track(track)
+}
+
+/// Replaces the queue with `tracks` starting at `start_index` and starts playback.
+pub fn play_tracks(tracks: Vec<Track>, start_index: u32) -> Result<PlaybackState, PlaybackError> {
+    RuntimeHandle::global().play_tracks(tracks, start_index)
+}
+
+/// Appends `track` to the end of the queue.
+pub fn add_to_queue(track: Track) -> Result<AudioQueue, PlaybackError> {
+    RuntimeHandle::global().add_to_queue(track)
+}
+
+/// Inserts `track` immediately after the current track in the queue.
+pub fn insert_next(track: Track) -> Result<AudioQueue, PlaybackError> {
+    RuntimeHandle::global().insert_next(track)
+}
+
+/// Removes the track at `index` from the queue.
+pub fn remove_from_queue(index: u32) -> Result<AudioQueue, PlaybackError> {
+    RuntimeHandle::global().remove_from_queue(index)
+}
+
+/// Moves a track from `from_index` to `to_index` in the queue.
+pub fn reorder_queue(from_index: u32, to_index: u32) -> Result<AudioQueue, PlaybackError> {
+    RuntimeHandle::global().reorder_queue(from_index, to_index)
+}
+
+/// Updates the reported output pipeline latency in milliseconds.
+pub fn update_output_latency_ms(latency_ms: u32) -> Result<PlaybackState, PlaybackError> {
+    RuntimeHandle::global().update_output_latency_ms(latency_ms)
+}
+
 /// Starts or resumes playback of the current queue track.
 pub fn play() -> Result<PlaybackState, PlaybackError> {
-    with_runtime_result(|rt| {
-        let now_ms = rt.now_ms();
-        rt.play(now_ms)
-    })
+    RuntimeHandle::global().play()
 }
 
 /// Pauses playback.
 pub fn pause() -> Result<PlaybackState, PlaybackError> {
-    with_runtime_result(|rt| {
-        let now_ms = rt.now_ms();
-        rt.pause(now_ms)
-    })
+    RuntimeHandle::global().pause()
 }
 
 /// Advances playback to the next track in the queue.
 pub fn next() -> Result<PlaybackState, PlaybackError> {
-    with_runtime_result(|rt| {
-        let now_ms = rt.now_ms();
-        rt.next(now_ms)
-    })
+    RuntimeHandle::global().next()
 }
 
 /// Moves playback to the previous track in the queue.
 pub fn previous() -> Result<PlaybackState, PlaybackError> {
-    with_runtime_result(|rt| {
-        let now_ms = rt.now_ms();
-        rt.previous(now_ms)
-    })
+    RuntimeHandle::global().previous()
 }
 
 /// Seeks playback to `position_ms` (clamped to current track duration).
 pub fn seek(position_ms: u64) -> Result<PlaybackState, PlaybackError> {
-    with_runtime_result(|rt| {
-        let now_ms = rt.now_ms();
-        rt.seek(position_ms, now_ms)
-    })
+    RuntimeHandle::global().seek(position_ms)
 }
 
 /// Updates the active [`RepeatMode`].

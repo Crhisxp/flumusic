@@ -1,28 +1,40 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+#[cfg(not(target_os = "android"))]
+use flumusic_core::audio::SimulatedAudioOutput;
 use flumusic_core::audio::{
-    AudioEngine, AudioFocusEvent, NoOpDspProcessor, SimulatedAudioOutput, DEFAULT_CHANNELS,
-    DEFAULT_SAMPLE_RATE_HZ, STATE_EMIT_MIN_INTERVAL_MS,
+    AudioDecoder, AudioEngine, AudioFocusEvent, NoOpDspProcessor, RangeHttpStreamReader,
+    SymphoniaAudioDecoder, DEFAULT_CHANNELS, DEFAULT_SAMPLE_RATE_HZ, STATE_EMIT_MIN_INTERVAL_MS,
 };
 use flumusic_core::domain::{
     AudioCodec, AudioQuality, AudioQueue, LyricsLine, LyricsSource, PlaybackError, PlaybackState,
     PlaybackStatus, Playlist, RepeatMode, SearchResult, StreamSource, Track, TrackId,
 };
 use flumusic_core::providers::{
-    AudioSourceProvider, CompositeLyricsProvider, LrclibProvider, LyricsProvider,
+    AudioSourceProvider, CompositeLyricsProvider, HttpClient, LrclibProvider, LyricsProvider,
     ResolutionLimiter, RustlsHttpClient, YouTubeAudioSourceProvider,
 };
 use flumusic_core::storage::{MetadataSyncProvider, SqliteMetadataStore};
 
 use crate::frb_generated::StreamSink;
 
+#[cfg(target_os = "android")]
+type PlatformAudioBackend = flumusic_core::audio::AndroidAAudioBackend;
+#[cfg(not(target_os = "android"))]
+type PlatformAudioBackend = SimulatedAudioOutput;
+
 /// Maximum concurrent search requests allowed across the FFI boundary.
 pub const MAX_CONCURRENT_SEARCHES: usize = 2;
 
 /// Maximum concurrent lyrics fetch requests allowed across the FFI boundary.
 pub const MAX_CONCURRENT_LYRICS: usize = 2;
+
+/// Maximum number of interleaved `f32` PCM samples buffered for a gapless preload (30 s stereo @ 48 kHz).
+pub const MAX_GAPLESS_PRELOAD_SAMPLES: usize =
+    (DEFAULT_SAMPLE_RATE_HZ as usize) * (DEFAULT_CHANNELS as usize) * 30;
 
 /// Returns the current wall-clock time as milliseconds since the Unix epoch without panicking.
 pub fn wall_clock_epoch_ms() -> u64 {
@@ -44,6 +56,41 @@ impl From<RuntimeLockError> for PlaybackError {
             detail: "ffi runtime mutex poisoned".to_string(),
             recoverable: false,
         }
+    }
+}
+
+/// Factory for opening an [`AudioDecoder`] for a resolved [`StreamSource`].
+pub trait DecoderFactory: Send + Sync {
+    /// Opens a decoder for `source`, optionally attaching `renewer` for one-shot `403`/`410` URL renewal.
+    fn open(
+        &self,
+        source: &StreamSource,
+        renewer: Option<Arc<dyn AudioSourceProvider>>,
+    ) -> Result<Box<dyn AudioDecoder>, PlaybackError>;
+}
+
+/// Default [`DecoderFactory`] backed by [`RangeHttpStreamReader`] and [`SymphoniaAudioDecoder`].
+pub struct SymphoniaDecoderFactory {
+    http: Arc<dyn HttpClient>,
+}
+
+impl SymphoniaDecoderFactory {
+    /// Creates a new factory using the provided HTTP client.
+    pub fn new(http: Arc<dyn HttpClient>) -> Self {
+        Self { http }
+    }
+}
+
+impl DecoderFactory for SymphoniaDecoderFactory {
+    fn open(
+        &self,
+        source: &StreamSource,
+        renewer: Option<Arc<dyn AudioSourceProvider>>,
+    ) -> Result<Box<dyn AudioDecoder>, PlaybackError> {
+        let reader = RangeHttpStreamReader::new(Arc::clone(&self.http), source.clone())
+            .with_renewer(renewer);
+        let decoder = SymphoniaAudioDecoder::open(Box::new(reader), Some(source.codec))?;
+        Ok(Box::new(decoder))
     }
 }
 
@@ -71,12 +118,9 @@ impl StateSink for FrbStateSink {
 }
 
 /// Shared FFI playback runtime owning the [`AudioEngine`], storage/provider handles,
-/// concurrency limiters, and throttled state subscribers.
-///
-/// Uses [`SimulatedAudioOutput`] and [`NoOpDspProcessor`] for M3-A until the Android Oboe
-/// backend is wired.
+/// concurrency limiters, producer worker coordination, and throttled state subscribers.
 pub struct FfiRuntime {
-    engine: AudioEngine<SimulatedAudioOutput, NoOpDspProcessor>,
+    engine: AudioEngine<PlatformAudioBackend, NoOpDspProcessor>,
     subscribers: Vec<Box<dyn StateSink>>,
     start_instant: Instant,
     last_emit_timestamp_ms: Option<u64>,
@@ -84,9 +128,18 @@ pub struct FfiRuntime {
     store: Option<Arc<dyn MetadataSyncProvider>>,
     audio_source: Option<Arc<dyn AudioSourceProvider>>,
     lyrics_provider: Option<Arc<dyn LyricsProvider>>,
+    decoder_factory: Arc<dyn DecoderFactory>,
     search_limiter: Arc<ResolutionLimiter>,
     lyrics_limiter: Arc<ResolutionLimiter>,
     playlist_seq: AtomicU64,
+    worker_epoch: Arc<AtomicU64>,
+    worker_handle: Option<JoinHandle<()>>,
+}
+
+impl Drop for FfiRuntime {
+    fn drop(&mut self) {
+        self.worker_epoch.fetch_add(1, Ordering::SeqCst);
+    }
 }
 
 impl Default for FfiRuntime {
@@ -101,9 +154,11 @@ impl FfiRuntime {
     /// Storage and providers are initialized lazily in-memory on first access unless
     /// [`Self::init_runtime`] or [`Self::configure_providers`] is called first.
     pub fn new() -> Self {
-        let engine =
-            AudioEngine::with_default_config(SimulatedAudioOutput::new(), NoOpDspProcessor {});
+        let backend = create_platform_backend();
+        let engine = AudioEngine::with_default_config(backend, NoOpDspProcessor {});
         let initial_status = engine.state().status;
+        let http: Arc<dyn HttpClient> = Arc::new(RustlsHttpClient::new());
+        let decoder_factory: Arc<dyn DecoderFactory> = Arc::new(SymphoniaDecoderFactory::new(http));
         Self {
             engine,
             subscribers: Vec::new(),
@@ -113,9 +168,12 @@ impl FfiRuntime {
             store: None,
             audio_source: None,
             lyrics_provider: None,
+            decoder_factory,
             search_limiter: Arc::new(ResolutionLimiter::new(MAX_CONCURRENT_SEARCHES)),
             lyrics_limiter: Arc::new(ResolutionLimiter::new(MAX_CONCURRENT_LYRICS)),
             playlist_seq: AtomicU64::new(1),
+            worker_epoch: Arc::new(AtomicU64::new(0)),
+            worker_handle: None,
         }
     }
 
@@ -137,11 +195,13 @@ impl FfiRuntime {
         let lyrics_provider: Arc<dyn LyricsProvider> =
             Arc::new(CompositeLyricsProvider::new(vec![lrclib], store.clone()));
         let audio_source: Arc<dyn AudioSourceProvider> =
-            Arc::new(YouTubeAudioSourceProvider::new(http));
+            Arc::new(YouTubeAudioSourceProvider::new(http.clone()));
+        let decoder_factory: Arc<dyn DecoderFactory> = Arc::new(SymphoniaDecoderFactory::new(http));
 
         self.store = Some(store);
         self.audio_source = Some(audio_source);
         self.lyrics_provider = Some(lyrics_provider);
+        self.decoder_factory = decoder_factory;
         Ok(())
     }
 
@@ -155,6 +215,18 @@ impl FfiRuntime {
         self.store = Some(store);
         self.audio_source = Some(audio_source);
         self.lyrics_provider = Some(lyrics_provider);
+    }
+
+    /// Replaces the active [`DecoderFactory`] (used by tests and custom hosts).
+    pub fn set_decoder_factory(&mut self, factory: Arc<dyn DecoderFactory>) {
+        self.decoder_factory = factory;
+    }
+
+    /// Increments the producer worker epoch and takes ownership of the active thread handle
+    /// so the caller can join it **outside** the runtime mutex.
+    pub fn cancel_worker(&mut self) -> Option<JoinHandle<()>> {
+        self.worker_epoch.fetch_add(1, Ordering::SeqCst);
+        self.worker_handle.take()
     }
 
     fn ensure_store(&mut self) -> Result<Arc<dyn MetadataSyncProvider>, PlaybackError> {
@@ -368,6 +440,23 @@ impl FfiRuntime {
         self.engine.queue().clone()
     }
 
+    /// Returns the number of times the output backend has been opened.
+    #[cfg(not(target_os = "android"))]
+    pub fn backend_open_count(&self) -> u64 {
+        self.engine.backend().open_count()
+    }
+
+    /// Returns the cumulative number of audio callback underruns.
+    pub fn underrun_count(&self) -> u64 {
+        self.engine.underrun_count()
+    }
+
+    /// Returns a cloned copy of the PCM samples captured by [`SimulatedAudioOutput`].
+    #[cfg(not(target_os = "android"))]
+    pub fn captured_pcm(&self) -> Vec<f32> {
+        self.engine.backend().captured_pcm().to_vec()
+    }
+
     /// Validates and loads a new [`AudioQueue`], emitting immediately.
     pub fn load_queue(
         &mut self,
@@ -378,6 +467,97 @@ impl FfiRuntime {
         let _ = self.engine.take_emitted_states();
         self.emit_current(now_ms, true);
         Ok(self.current_state())
+    }
+
+    /// Replaces the queue with a single `track` and loads it into the engine.
+    pub fn play_track(
+        &mut self,
+        track: Track,
+        now_ms: u64,
+    ) -> Result<PlaybackState, PlaybackError> {
+        let queue = AudioQueue::from_tracks(vec![track]);
+        self.load_queue(queue, now_ms)
+    }
+
+    /// Replaces the queue with `tracks`, selects `start_index`, and loads it into the engine.
+    pub fn play_tracks(
+        &mut self,
+        tracks: Vec<Track>,
+        start_index: u32,
+        now_ms: u64,
+    ) -> Result<PlaybackState, PlaybackError> {
+        let idx = start_index as usize;
+        if tracks.is_empty() || idx >= tracks.len() {
+            return Err(PlaybackError::InvalidQueueIndex {
+                requested: idx,
+                queue_len: tracks.len(),
+                recoverable: true,
+            });
+        }
+        let mut queue = AudioQueue::from_tracks(tracks);
+        queue.select(idx)?;
+        self.load_queue(queue, now_ms)
+    }
+
+    /// Appends `track` to the end of the queue.
+    pub fn add_to_queue(&mut self, track: Track, now_ms: u64) -> Result<AudioQueue, PlaybackError> {
+        let mut queue = self.engine.queue().clone();
+        queue.push(track);
+        let _ = self.apply_updated_queue_preserving_transport(queue, now_ms)?;
+        Ok(self.current_queue())
+    }
+
+    /// Inserts `track` immediately after the current track in the queue.
+    pub fn insert_next(&mut self, track: Track, now_ms: u64) -> Result<AudioQueue, PlaybackError> {
+        let mut queue = self.engine.queue().clone();
+        queue.insert_next(track);
+        let _ = self.apply_updated_queue_preserving_transport(queue, now_ms)?;
+        Ok(self.current_queue())
+    }
+
+    /// Removes the track at `index` from the queue.
+    pub fn remove_from_queue(
+        &mut self,
+        index: u32,
+        now_ms: u64,
+    ) -> Result<AudioQueue, PlaybackError> {
+        let mut queue = self.engine.queue().clone();
+        let _ = queue.remove(index as usize)?;
+        if queue.is_empty() {
+            let _ = self.load_queue(queue, now_ms)?;
+        } else {
+            let _ = self.apply_updated_queue_preserving_transport(queue, now_ms)?;
+        }
+        Ok(self.current_queue())
+    }
+
+    /// Moves a track from `from_index` to `to_index` in the queue.
+    pub fn reorder_queue(
+        &mut self,
+        from_index: u32,
+        to_index: u32,
+        now_ms: u64,
+    ) -> Result<AudioQueue, PlaybackError> {
+        let mut queue = self.engine.queue().clone();
+        queue.reorder(from_index as usize, to_index as usize)?;
+        let _ = self.apply_updated_queue_preserving_transport(queue, now_ms)?;
+        Ok(self.current_queue())
+    }
+
+    /// Updates the reported output pipeline latency and emits immediately.
+    pub fn update_output_latency_ms(&mut self, latency_ms: u32, now_ms: u64) -> PlaybackState {
+        self.engine.update_output_latency(latency_ms, now_ms);
+        let _ = self.engine.take_emitted_states();
+        self.emit_current(now_ms, true);
+        self.current_state()
+    }
+
+    /// Records a playback error, transitions to [`PlaybackStatus::Error`], and emits immediately.
+    pub fn report_error(&mut self, error: PlaybackError, now_ms: u64) -> PlaybackState {
+        self.engine.report_error(error, now_ms);
+        let _ = self.engine.take_emitted_states();
+        self.emit_current(now_ms, true);
+        self.current_state()
     }
 
     /// Starts or resumes playback of the current track.
@@ -596,6 +776,16 @@ impl FfiRuntime {
     }
 }
 
+#[cfg(target_os = "android")]
+fn create_platform_backend() -> PlatformAudioBackend {
+    flumusic_core::audio::AndroidAAudioBackend::new()
+}
+
+#[cfg(not(target_os = "android"))]
+fn create_platform_backend() -> PlatformAudioBackend {
+    SimulatedAudioOutput::new()
+}
+
 fn placeholder_stream_source(track: &Track) -> StreamSource {
     StreamSource {
         track_id: track.id.clone(),
@@ -614,9 +804,508 @@ fn placeholder_stream_source(track: &Track) -> StreamSource {
     }
 }
 
-fn global_runtime() -> &'static Mutex<FfiRuntime> {
-    static RUNTIME: OnceLock<Mutex<FfiRuntime>> = OnceLock::new();
-    RUNTIME.get_or_init(|| Mutex::new(FfiRuntime::new()))
+/// Thread-safe handle wrapping [`FfiRuntime`] that coordinates the dedicated gapless
+/// producer worker without ever holding the mutex across network I/O or audio decoding.
+#[derive(Clone)]
+pub struct RuntimeHandle(Arc<Mutex<FfiRuntime>>);
+
+impl RuntimeHandle {
+    /// Creates a new handle owning `runtime`.
+    pub fn new(runtime: FfiRuntime) -> Self {
+        Self(Arc::new(Mutex::new(runtime)))
+    }
+
+    /// Returns a handle to the global process-wide runtime.
+    pub fn global() -> &'static Self {
+        static RUNTIME: OnceLock<RuntimeHandle> = OnceLock::new();
+        RUNTIME.get_or_init(|| RuntimeHandle::new(FfiRuntime::new()))
+    }
+
+    /// Runs `f` with exclusive access to the inner [`FfiRuntime`].
+    pub fn with<R, F>(&self, f: F) -> Result<R, RuntimeLockError>
+    where
+        F: FnOnce(&mut FfiRuntime) -> R,
+    {
+        let mut guard = self.0.lock().map_err(|_| RuntimeLockError::Poisoned)?;
+        Ok(f(&mut guard))
+    }
+
+    /// Runs a fallible operation `f` against the inner [`FfiRuntime`].
+    pub fn with_result<R, F>(&self, f: F) -> Result<R, PlaybackError>
+    where
+        F: FnOnce(&mut FfiRuntime) -> Result<R, PlaybackError>,
+    {
+        self.with(f).map_err(PlaybackError::from)?
+    }
+
+    /// Cancels and joins any active producer worker **outside** the runtime mutex.
+    pub fn stop_producer(&self) -> Result<(), PlaybackError> {
+        let old_worker = self.with(FfiRuntime::cancel_worker)?;
+        if let Some(handle) = old_worker {
+            let _ = handle.join();
+        }
+        Ok(())
+    }
+
+    /// Cancels any previous producer worker, joins it outside the lock, and spawns a new
+    /// dedicated `"flumusic-audio-producer"` thread starting at `start_position_ms`.
+    pub fn start_producer(&self, start_position_ms: u64) -> Result<(), PlaybackError> {
+        self.stop_producer()?;
+
+        let (epoch, worker_epoch, maybe_track, audio_source, decoder_factory) =
+            self.with_result(|rt| {
+                let epoch = rt.worker_epoch.load(Ordering::SeqCst);
+                let worker_epoch = Arc::clone(&rt.worker_epoch);
+                let track = rt.engine.queue().current_track().cloned();
+                let source = rt.ensure_audio_source()?;
+                let factory = Arc::clone(&rt.decoder_factory);
+                Ok((epoch, worker_epoch, track, source, factory))
+            })?;
+
+        let Some(track) = maybe_track else {
+            return Ok(());
+        };
+
+        let handle_clone = self.clone();
+        let join_handle = thread::Builder::new()
+            .name("flumusic-audio-producer".to_string())
+            .spawn(move || {
+                run_producer_worker(
+                    handle_clone,
+                    worker_epoch,
+                    epoch,
+                    track,
+                    audio_source,
+                    decoder_factory,
+                    start_position_ms,
+                );
+            })
+            .map_err(|err| PlaybackError::InternalInvariantViolation {
+                detail: format!("failed to spawn audio producer thread: {err}"),
+                recoverable: true,
+            })?;
+
+        let stale_worker = self.with(|rt| {
+            if rt.worker_epoch.load(Ordering::SeqCst) == epoch {
+                rt.worker_handle = Some(join_handle);
+                None
+            } else {
+                Some(join_handle)
+            }
+        })?;
+
+        if let Some(stale) = stale_worker {
+            let _ = stale.join();
+        }
+
+        Ok(())
+    }
+
+    /// Replaces the queue with `track` and starts the producer worker.
+    pub fn play_track(&self, track: Track) -> Result<PlaybackState, PlaybackError> {
+        self.stop_producer()?;
+        let state = self.with_result(|rt| {
+            let now_ms = rt.now_ms();
+            rt.play_track(track, now_ms)
+        })?;
+        self.start_producer(0)?;
+        Ok(state)
+    }
+
+    /// Replaces the queue with `tracks` starting at `start_index` and starts the producer worker.
+    pub fn play_tracks(
+        &self,
+        tracks: Vec<Track>,
+        start_index: u32,
+    ) -> Result<PlaybackState, PlaybackError> {
+        self.stop_producer()?;
+        let state = self.with_result(|rt| {
+            let now_ms = rt.now_ms();
+            rt.play_tracks(tracks, start_index, now_ms)
+        })?;
+        self.start_producer(0)?;
+        Ok(state)
+    }
+
+    /// Starts or resumes playback of the current queue track via the producer worker.
+    pub fn play(&self) -> Result<PlaybackState, PlaybackError> {
+        let (state, resume_pos_ms) = self.with_result(|rt| {
+            let now_ms = rt.now_ms();
+            let prev_status = rt.engine.state().status;
+            let resume_pos_ms = if prev_status == PlaybackStatus::Paused {
+                rt.engine.state().position_ms
+            } else {
+                0
+            };
+            let state = rt.play(now_ms)?;
+            Ok((state, resume_pos_ms))
+        })?;
+        self.start_producer(resume_pos_ms)?;
+        Ok(state)
+    }
+
+    /// Stops/joins the producer worker outside the lock and pauses playback.
+    pub fn pause(&self) -> Result<PlaybackState, PlaybackError> {
+        self.stop_producer()?;
+        self.with_result(|rt| {
+            let now_ms = rt.now_ms();
+            rt.pause(now_ms)
+        })
+    }
+
+    /// Advances to the next track and restarts the producer worker if playback was active.
+    pub fn next(&self) -> Result<PlaybackState, PlaybackError> {
+        self.stop_producer()?;
+        let (state, should_start) = self.with_result(|rt| {
+            let now_ms = rt.now_ms();
+            let was_playing = rt.engine.state().status == PlaybackStatus::Playing;
+            let state = rt.next(now_ms)?;
+            let should_start = was_playing && state.current_track.is_some();
+            Ok((state, should_start))
+        })?;
+        if should_start {
+            self.start_producer(0)?;
+        }
+        Ok(state)
+    }
+
+    /// Moves to the previous track and restarts the producer worker if playback was active.
+    pub fn previous(&self) -> Result<PlaybackState, PlaybackError> {
+        self.stop_producer()?;
+        let (state, should_start) = self.with_result(|rt| {
+            let now_ms = rt.now_ms();
+            let was_playing = rt.engine.state().status == PlaybackStatus::Playing;
+            let state = rt.previous(now_ms)?;
+            let should_start = was_playing && state.current_track.is_some();
+            Ok((state, should_start))
+        })?;
+        if should_start {
+            self.start_producer(0)?;
+        }
+        Ok(state)
+    }
+
+    /// Flushes buffered audio and seeks to `position_ms`, restarting the producer worker if playing.
+    pub fn seek(&self, position_ms: u64) -> Result<PlaybackState, PlaybackError> {
+        self.stop_producer()?;
+        let (state, should_restart) = self.with_result(|rt| {
+            let now_ms = rt.now_ms();
+            let is_playing = rt.engine.state().status == PlaybackStatus::Playing;
+            let state = rt.seek(position_ms, now_ms)?;
+            Ok((state, is_playing))
+        })?;
+        if should_restart {
+            self.start_producer(state.position_ms)?;
+        }
+        Ok(state)
+    }
+
+    /// Appends `track` to the queue.
+    pub fn add_to_queue(&self, track: Track) -> Result<AudioQueue, PlaybackError> {
+        self.with_result(|rt| {
+            let now_ms = rt.now_ms();
+            rt.add_to_queue(track, now_ms)
+        })
+    }
+
+    /// Inserts `track` immediately after the current track in the queue.
+    pub fn insert_next(&self, track: Track) -> Result<AudioQueue, PlaybackError> {
+        self.with_result(|rt| {
+            let now_ms = rt.now_ms();
+            rt.insert_next(track, now_ms)
+        })
+    }
+
+    /// Removes the track at `index` from the queue.
+    pub fn remove_from_queue(&self, index: u32) -> Result<AudioQueue, PlaybackError> {
+        self.with_result(|rt| {
+            let now_ms = rt.now_ms();
+            rt.remove_from_queue(index, now_ms)
+        })
+    }
+
+    /// Moves a track from `from_index` to `to_index` in the queue.
+    pub fn reorder_queue(
+        &self,
+        from_index: u32,
+        to_index: u32,
+    ) -> Result<AudioQueue, PlaybackError> {
+        self.with_result(|rt| {
+            let now_ms = rt.now_ms();
+            rt.reorder_queue(from_index, to_index, now_ms)
+        })
+    }
+
+    /// Updates the reported output pipeline latency in milliseconds.
+    pub fn update_output_latency_ms(
+        &self,
+        latency_ms: u32,
+    ) -> Result<PlaybackState, PlaybackError> {
+        self.with_result(|rt| {
+            let now_ms = rt.now_ms();
+            Ok(rt.update_output_latency_ms(latency_ms, now_ms))
+        })
+    }
+}
+
+fn report_worker_error(
+    handle: &RuntimeHandle,
+    worker_epoch: &AtomicU64,
+    epoch: u64,
+    error: PlaybackError,
+) {
+    if worker_epoch.load(Ordering::SeqCst) != epoch {
+        return;
+    }
+    let _ = handle.with(|rt| {
+        if rt.worker_epoch.load(Ordering::SeqCst) == epoch {
+            let now_ms = rt.now_ms();
+            let _ = rt.report_error(error, now_ms);
+        }
+    });
+}
+
+fn preload_gapless_track(
+    handle: &RuntimeHandle,
+    worker_epoch: &AtomicU64,
+    epoch: u64,
+    audio_source: &Arc<dyn AudioSourceProvider>,
+    decoder_factory: &Arc<dyn DecoderFactory>,
+    next_track: &Track,
+) -> Result<(), PlaybackError> {
+    let next_source = audio_source.resolve_stream(&next_track.id)?;
+    if worker_epoch.load(Ordering::SeqCst) != epoch {
+        return Ok(());
+    }
+
+    let mut next_decoder = decoder_factory.open(&next_source, Some(Arc::clone(audio_source)))?;
+    let mut next_pcm: Vec<f32> = Vec::new();
+    let mut chunk: Vec<f32> = Vec::new();
+
+    while next_pcm.len() < MAX_GAPLESS_PRELOAD_SAMPLES {
+        if worker_epoch.load(Ordering::SeqCst) != epoch {
+            return Ok(());
+        }
+        match next_decoder.next_pcm_chunk(&mut chunk)? {
+            true => {
+                let remaining_cap = MAX_GAPLESS_PRELOAD_SAMPLES.saturating_sub(next_pcm.len());
+                let to_copy = chunk.len().min(remaining_cap);
+                if let Some(slice) = chunk.get(..to_copy) {
+                    next_pcm.extend_from_slice(slice);
+                }
+            }
+            false => break,
+        }
+    }
+
+    if worker_epoch.load(Ordering::SeqCst) != epoch {
+        return Ok(());
+    }
+
+    handle.with_result(|rt| {
+        if rt.worker_epoch.load(Ordering::SeqCst) != epoch {
+            return Ok(());
+        }
+        rt.engine.stage_gapless_next(next_source, next_pcm)
+    })
+}
+
+fn run_producer_worker(
+    handle: RuntimeHandle,
+    worker_epoch: Arc<AtomicU64>,
+    epoch: u64,
+    track: Track,
+    audio_source: Arc<dyn AudioSourceProvider>,
+    decoder_factory: Arc<dyn DecoderFactory>,
+    start_position_ms: u64,
+) {
+    let is_cancelled = || worker_epoch.load(Ordering::SeqCst) != epoch;
+
+    if is_cancelled() {
+        return;
+    }
+
+    let source = match audio_source.resolve_stream(&track.id) {
+        Ok(src) => src,
+        Err(err) => {
+            report_worker_error(&handle, &worker_epoch, epoch, err);
+            return;
+        }
+    };
+
+    if is_cancelled() {
+        return;
+    }
+
+    let mut decoder = match decoder_factory.open(&source, Some(Arc::clone(&audio_source))) {
+        Ok(dec) => dec,
+        Err(err) => {
+            report_worker_error(&handle, &worker_epoch, epoch, err);
+            return;
+        }
+    };
+
+    if start_position_ms > 0 {
+        if let Err(err) = decoder.seek_ms(start_position_ms) {
+            report_worker_error(&handle, &worker_epoch, epoch, err);
+            return;
+        }
+    }
+
+    if is_cancelled() {
+        return;
+    }
+
+    let started = handle.with(|rt| {
+        if rt.worker_epoch.load(Ordering::SeqCst) != epoch {
+            return false;
+        }
+        let now_ms = rt.now_ms();
+        if let Err(err) = rt.engine.start_playback(source, now_ms) {
+            let _ = rt.report_error(err, now_ms);
+            return false;
+        }
+        if start_position_ms > 0 {
+            let _ = rt.engine.seek(start_position_ms, now_ms);
+        }
+        let _ = rt.engine.take_emitted_states();
+        rt.emit_current(now_ms, true);
+        true
+    });
+
+    if !matches!(started, Ok(true)) {
+        return;
+    }
+
+    let mut chunk: Vec<f32> = Vec::new();
+    let mut preloaded_track_id: Option<TrackId> = None;
+    let mut eof = false;
+
+    loop {
+        if is_cancelled() {
+            return;
+        }
+
+        if !eof {
+            match decoder.next_pcm_chunk(&mut chunk) {
+                Ok(true) => {}
+                Ok(false) => {
+                    eof = true;
+                    chunk.clear();
+                }
+                Err(err) => {
+                    report_worker_error(&handle, &worker_epoch, epoch, err);
+                    return;
+                }
+            }
+        }
+
+        if !chunk.is_empty() {
+            let mut offset = 0usize;
+            while offset < chunk.len() {
+                if is_cancelled() {
+                    return;
+                }
+
+                let step = handle.with(|rt| {
+                    if rt.worker_epoch.load(Ordering::SeqCst) != epoch {
+                        return None;
+                    }
+                    let pushed = match chunk.get_mut(offset..) {
+                        Some(slice) => rt.engine.push_decoded_pcm(slice),
+                        None => 0,
+                    };
+                    #[cfg(target_os = "android")]
+                    {
+                        let now_ms = rt.now_ms();
+                        let _ = rt.pump_output(now_ms);
+                    }
+                    let next_candidate = rt.engine.should_trigger_gapless_preload().cloned();
+                    Some((pushed, next_candidate))
+                });
+
+                let Ok(Some((pushed, next_candidate))) = step else {
+                    return;
+                };
+                offset = offset.saturating_add(pushed);
+
+                if let Some(next_track) = next_candidate {
+                    if preloaded_track_id.as_ref() != Some(&next_track.id) {
+                        preloaded_track_id = Some(next_track.id.clone());
+                        if let Err(err) = preload_gapless_track(
+                            &handle,
+                            &worker_epoch,
+                            epoch,
+                            &audio_source,
+                            &decoder_factory,
+                            &next_track,
+                        ) {
+                            report_worker_error(&handle, &worker_epoch, epoch, err);
+                            return;
+                        }
+                    }
+                }
+
+                if offset < chunk.len() {
+                    thread::sleep(Duration::from_millis(5));
+                }
+            }
+            continue;
+        }
+
+        // Current track reached EOF: check gapless preload and pump output on Android.
+        let poll = handle.with(|rt| {
+            if rt.worker_epoch.load(Ordering::SeqCst) != epoch {
+                return None;
+            }
+            #[cfg(target_os = "android")]
+            {
+                let now_ms = rt.now_ms();
+                let _ = rt.pump_output(now_ms);
+            }
+            let status = rt.engine.state().status;
+            let has_next = rt.engine.queue().peek_next().is_some();
+            let next_candidate = rt.engine.should_trigger_gapless_preload().cloned();
+            Some((status, has_next, next_candidate))
+        });
+
+        let Ok(Some((status, has_next, next_candidate))) = poll else {
+            return;
+        };
+
+        if let Some(next_track) = next_candidate {
+            if preloaded_track_id.as_ref() != Some(&next_track.id) {
+                preloaded_track_id = Some(next_track.id.clone());
+                if let Err(err) = preload_gapless_track(
+                    &handle,
+                    &worker_epoch,
+                    epoch,
+                    &audio_source,
+                    &decoder_factory,
+                    &next_track,
+                ) {
+                    report_worker_error(&handle, &worker_epoch, epoch, err);
+                    return;
+                }
+            }
+        }
+
+        #[cfg(not(target_os = "android"))]
+        {
+            if status != PlaybackStatus::Playing || !has_next || preloaded_track_id.is_some() {
+                return;
+            }
+        }
+        #[cfg(target_os = "android")]
+        {
+            let _ = (has_next, &preloaded_track_id);
+            if status != PlaybackStatus::Playing {
+                return;
+            }
+        }
+
+        thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// Runs `f` with exclusive access to the global [`FfiRuntime`].
@@ -624,10 +1313,7 @@ pub fn with_runtime<R, F>(f: F) -> Result<R, RuntimeLockError>
 where
     F: FnOnce(&mut FfiRuntime) -> R,
 {
-    let mut guard = global_runtime()
-        .lock()
-        .map_err(|_| RuntimeLockError::Poisoned)?;
-    Ok(f(&mut guard))
+    RuntimeHandle::global().with(f)
 }
 
 /// Runs a fallible operation `f` against the global [`FfiRuntime`].
@@ -635,5 +1321,5 @@ pub fn with_runtime_result<R, F>(f: F) -> Result<R, PlaybackError>
 where
     F: FnOnce(&mut FfiRuntime) -> Result<R, PlaybackError>,
 {
-    with_runtime(f).map_err(PlaybackError::from)?
+    RuntimeHandle::global().with_result(f)
 }
