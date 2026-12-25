@@ -8,6 +8,91 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'third_party/flumusic_core/domain/error.dart';
 import 'third_party/flumusic_core/domain/types.dart';
 
+/// Initializes the global runtime with an on-disk SQLite database and default providers.
+Future<void> initRuntime({required String dbPath}) =>
+    RustLib.instance.api.crateApiInitRuntime(dbPath: dbPath);
+
+/// Searches for tracks using the configured audio source provider.
+///
+/// Releases the global runtime mutex before performing network I/O and enforces
+/// [`crate::runtime::MAX_CONCURRENT_SEARCHES`].
+Future<SearchResult> search({required String query}) =>
+    RustLib.instance.api.crateApiSearch(query: query);
+
+/// Fetches synchronized lyrics (cache-first with provider fallback).
+///
+/// Releases the global runtime mutex before performing network I/O and enforces
+/// [`crate::runtime::MAX_CONCURRENT_LYRICS`].
+Future<(List<LyricsLine>, LyricsSource)> getLyrics({required Track track}) =>
+    RustLib.instance.api.crateApiGetLyrics(track: track);
+
+/// Adds or updates a track in the user's favorites.
+Future<void> addFavorite({required Track track}) =>
+    RustLib.instance.api.crateApiAddFavorite(track: track);
+
+/// Removes a track from the user's favorites; returns `true` if it was present.
+Future<bool> removeFavorite({required TrackId trackId}) =>
+    RustLib.instance.api.crateApiRemoveFavorite(trackId: trackId);
+
+/// Lists all favorited tracks ordered by recency.
+Future<List<Track>> listFavorites() =>
+    RustLib.instance.api.crateApiListFavorites();
+
+/// Returns `true` if `track_id` is currently favorited.
+Future<bool> isFavorite({required TrackId trackId}) =>
+    RustLib.instance.api.crateApiIsFavorite(trackId: trackId);
+
+/// Creates a new local playlist.
+Future<Playlist> createPlaylist({required String name}) =>
+    RustLib.instance.api.crateApiCreatePlaylist(name: name);
+
+/// Renames an existing local playlist.
+Future<Playlist> renamePlaylist(
+        {required String playlistId, required String name}) =>
+    RustLib.instance.api
+        .crateApiRenamePlaylist(playlistId: playlistId, name: name);
+
+/// Deletes a local playlist by identifier; returns `true` if it existed.
+Future<bool> deletePlaylist({required String playlistId}) =>
+    RustLib.instance.api.crateApiDeletePlaylist(playlistId: playlistId);
+
+/// Appends a track to a local playlist.
+Future<Playlist> addTrackToPlaylist(
+        {required String playlistId, required Track track}) =>
+    RustLib.instance.api
+        .crateApiAddTrackToPlaylist(playlistId: playlistId, track: track);
+
+/// Removes a track from a local playlist.
+Future<Playlist> removeTrackFromPlaylist(
+        {required String playlistId, required TrackId trackId}) =>
+    RustLib.instance.api.crateApiRemoveTrackFromPlaylist(
+        playlistId: playlistId, trackId: trackId);
+
+/// Reorders all tracks in a local playlist to match `ordered_track_ids`.
+Future<Playlist> reorderPlaylistTracks(
+        {required String playlistId, required List<TrackId> orderedTrackIds}) =>
+    RustLib.instance.api.crateApiReorderPlaylistTracks(
+        playlistId: playlistId, orderedTrackIds: orderedTrackIds);
+
+/// Lists all local playlists.
+Future<List<Playlist>> listPlaylists() =>
+    RustLib.instance.api.crateApiListPlaylists();
+
+/// Records a playback history entry for `track`.
+Future<void> recordPlay(
+        {required Track track, required BigInt playedAtEpochMs}) =>
+    RustLib.instance.api
+        .crateApiRecordPlay(track: track, playedAtEpochMs: playedAtEpochMs);
+
+/// Lists up to `limit` most recently played tracks.
+Future<List<Track>> listRecentHistory({required int limit}) =>
+    RustLib.instance.api.crateApiListRecentHistory(limit: limit);
+
+/// Deletes cached lyrics entries older than the 30-day TTL relative to `now_epoch_ms`.
+Future<BigInt> clearExpiredLyricsCache({required BigInt nowEpochMs}) =>
+    RustLib.instance.api
+        .crateApiClearExpiredLyricsCache(nowEpochMs: nowEpochMs);
+
 /// Starts or resumes playback of the current queue track.
 Future<PlaybackState> play() => RustLib.instance.api.crateApiPlay();
 

@@ -8,5 +8,5 @@ license.workspace = true
 crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
-flumusic-core = { path = "../flumusic-core" }
+flumusic-core = { path = "../flumusic-core", features = ["http-client"] }
 flutter_rust_bridge = "=2.13.0"

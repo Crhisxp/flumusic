@@ -1,16 +1,36 @@
-use std::sync::{Mutex, OnceLock};
-use std::time::Instant;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use flumusic_core::audio::{
     AudioEngine, AudioFocusEvent, NoOpDspProcessor, SimulatedAudioOutput, DEFAULT_CHANNELS,
     DEFAULT_SAMPLE_RATE_HZ, STATE_EMIT_MIN_INTERVAL_MS,
 };
 use flumusic_core::domain::{
-    AudioCodec, AudioQuality, AudioQueue, PlaybackError, PlaybackState, PlaybackStatus, RepeatMode,
-    StreamSource, Track,
+    AudioCodec, AudioQuality, AudioQueue, LyricsLine, LyricsSource, PlaybackError, PlaybackState,
+    PlaybackStatus, Playlist, RepeatMode, SearchResult, StreamSource, Track, TrackId,
 };
+use flumusic_core::providers::{
+    AudioSourceProvider, CompositeLyricsProvider, LrclibProvider, LyricsProvider,
+    ResolutionLimiter, RustlsHttpClient, YouTubeAudioSourceProvider,
+};
+use flumusic_core::storage::{MetadataSyncProvider, SqliteMetadataStore};
 
 use crate::frb_generated::StreamSink;
+
+/// Maximum concurrent search requests allowed across the FFI boundary.
+pub const MAX_CONCURRENT_SEARCHES: usize = 2;
+
+/// Maximum concurrent lyrics fetch requests allowed across the FFI boundary.
+pub const MAX_CONCURRENT_LYRICS: usize = 2;
+
+/// Returns the current wall-clock time as milliseconds since the Unix epoch without panicking.
+pub fn wall_clock_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
 
 /// Error returned when acquiring the global [`FfiRuntime`] lock fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,7 +70,8 @@ impl StateSink for FrbStateSink {
     }
 }
 
-/// Shared FFI playback runtime owning the [`AudioEngine`] and throttled state subscribers.
+/// Shared FFI playback runtime owning the [`AudioEngine`], storage/provider handles,
+/// concurrency limiters, and throttled state subscribers.
 ///
 /// Uses [`SimulatedAudioOutput`] and [`NoOpDspProcessor`] for M3-A until the Android Oboe
 /// backend is wired.
@@ -60,6 +81,12 @@ pub struct FfiRuntime {
     start_instant: Instant,
     last_emit_timestamp_ms: Option<u64>,
     last_emitted_status: PlaybackStatus,
+    store: Option<Arc<dyn MetadataSyncProvider>>,
+    audio_source: Option<Arc<dyn AudioSourceProvider>>,
+    lyrics_provider: Option<Arc<dyn LyricsProvider>>,
+    search_limiter: Arc<ResolutionLimiter>,
+    lyrics_limiter: Arc<ResolutionLimiter>,
+    playlist_seq: AtomicU64,
 }
 
 impl Default for FfiRuntime {
@@ -70,6 +97,9 @@ impl Default for FfiRuntime {
 
 impl FfiRuntime {
     /// Creates a new runtime in the [`PlaybackStatus::Idle`] state.
+    ///
+    /// Storage and providers are initialized lazily in-memory on first access unless
+    /// [`Self::init_runtime`] or [`Self::configure_providers`] is called first.
     pub fn new() -> Self {
         let engine =
             AudioEngine::with_default_config(SimulatedAudioOutput::new(), NoOpDspProcessor {});
@@ -80,7 +110,237 @@ impl FfiRuntime {
             start_instant: Instant::now(),
             last_emit_timestamp_ms: None,
             last_emitted_status: initial_status,
+            store: None,
+            audio_source: None,
+            lyrics_provider: None,
+            search_limiter: Arc::new(ResolutionLimiter::new(MAX_CONCURRENT_SEARCHES)),
+            lyrics_limiter: Arc::new(ResolutionLimiter::new(MAX_CONCURRENT_LYRICS)),
+            playlist_seq: AtomicU64::new(1),
         }
+    }
+
+    /// Initializes the runtime with an on-disk SQLite metadata store and default HTTP providers.
+    pub fn init_runtime(&mut self, db_path: &str) -> Result<(), PlaybackError> {
+        let trimmed = db_path.trim();
+        if trimmed.is_empty() {
+            return Err(PlaybackError::StorageFailure {
+                operation: "init_runtime".to_string(),
+                detail: "database path must not be empty".to_string(),
+                recoverable: true,
+            });
+        }
+
+        let store: Arc<dyn MetadataSyncProvider> =
+            Arc::new(SqliteMetadataStore::open_file(trimmed)?);
+        let http = Arc::new(RustlsHttpClient::new());
+        let lrclib: Arc<dyn LyricsProvider> = Arc::new(LrclibProvider::new(http.clone()));
+        let lyrics_provider: Arc<dyn LyricsProvider> =
+            Arc::new(CompositeLyricsProvider::new(vec![lrclib], store.clone()));
+        let audio_source: Arc<dyn AudioSourceProvider> =
+            Arc::new(YouTubeAudioSourceProvider::new(http));
+
+        self.store = Some(store);
+        self.audio_source = Some(audio_source);
+        self.lyrics_provider = Some(lyrics_provider);
+        Ok(())
+    }
+
+    /// Replaces the active metadata store and network providers (used by tests and custom hosts).
+    pub fn configure_providers(
+        &mut self,
+        store: Arc<dyn MetadataSyncProvider>,
+        audio_source: Arc<dyn AudioSourceProvider>,
+        lyrics_provider: Arc<dyn LyricsProvider>,
+    ) {
+        self.store = Some(store);
+        self.audio_source = Some(audio_source);
+        self.lyrics_provider = Some(lyrics_provider);
+    }
+
+    fn ensure_store(&mut self) -> Result<Arc<dyn MetadataSyncProvider>, PlaybackError> {
+        if let Some(ref store) = self.store {
+            return Ok(store.clone());
+        }
+        let store: Arc<dyn MetadataSyncProvider> = Arc::new(SqliteMetadataStore::open_in_memory()?);
+        self.store = Some(store.clone());
+        Ok(store)
+    }
+
+    fn ensure_audio_source(&mut self) -> Result<Arc<dyn AudioSourceProvider>, PlaybackError> {
+        if let Some(ref provider) = self.audio_source {
+            return Ok(provider.clone());
+        }
+        let http = Arc::new(RustlsHttpClient::new());
+        let provider: Arc<dyn AudioSourceProvider> =
+            Arc::new(YouTubeAudioSourceProvider::new(http));
+        self.audio_source = Some(provider.clone());
+        Ok(provider)
+    }
+
+    fn ensure_lyrics_provider(&mut self) -> Result<Arc<dyn LyricsProvider>, PlaybackError> {
+        if let Some(ref provider) = self.lyrics_provider {
+            return Ok(provider.clone());
+        }
+        let store = self.ensure_store()?;
+        let http = Arc::new(RustlsHttpClient::new());
+        let lrclib: Arc<dyn LyricsProvider> = Arc::new(LrclibProvider::new(http));
+        let provider: Arc<dyn LyricsProvider> =
+            Arc::new(CompositeLyricsProvider::new(vec![lrclib], store));
+        self.lyrics_provider = Some(provider.clone());
+        Ok(provider)
+    }
+
+    /// Returns cloned handles for performing a rate-limited search outside the runtime lock.
+    pub fn search_handle(
+        &mut self,
+    ) -> Result<(Arc<dyn AudioSourceProvider>, Arc<ResolutionLimiter>), PlaybackError> {
+        let provider = self.ensure_audio_source()?;
+        Ok((provider, self.search_limiter.clone()))
+    }
+
+    /// Returns cloned handles for performing a rate-limited lyrics fetch outside the runtime lock.
+    pub fn lyrics_handle(
+        &mut self,
+    ) -> Result<(Arc<dyn LyricsProvider>, Arc<ResolutionLimiter>), PlaybackError> {
+        let provider = self.ensure_lyrics_provider()?;
+        Ok((provider, self.lyrics_limiter.clone()))
+    }
+
+    /// Searches for tracks using the configured [`AudioSourceProvider`] under the search limiter.
+    pub fn search(&mut self, query: &str) -> Result<SearchResult, PlaybackError> {
+        let (provider, limiter) = self.search_handle()?;
+        let _permit = limiter.acquire();
+        provider.search(query)
+    }
+
+    /// Fetches synchronized lyrics using the configured [`LyricsProvider`] under the lyrics limiter.
+    pub fn get_lyrics(
+        &mut self,
+        track: &Track,
+    ) -> Result<(Vec<LyricsLine>, LyricsSource), PlaybackError> {
+        let (provider, limiter) = self.lyrics_handle()?;
+        let _permit = limiter.acquire();
+        provider.fetch_lyrics(track)
+    }
+
+    /// Adds or updates a track in the user's favorites.
+    pub fn add_favorite(
+        &mut self,
+        track: &Track,
+        added_at_epoch_ms: u64,
+    ) -> Result<(), PlaybackError> {
+        let store = self.ensure_store()?;
+        store.add_favorite(track, added_at_epoch_ms)
+    }
+
+    /// Removes a track from the user's favorites; returns `true` if it was present.
+    pub fn remove_favorite(&mut self, track_id: &TrackId) -> Result<bool, PlaybackError> {
+        let store = self.ensure_store()?;
+        store.remove_favorite(track_id)
+    }
+
+    /// Lists all favorited tracks ordered by recency.
+    pub fn list_favorites(&mut self) -> Result<Vec<Track>, PlaybackError> {
+        let store = self.ensure_store()?;
+        store.list_favorites()
+    }
+
+    /// Returns `true` if `track_id` is currently favorited.
+    pub fn is_favorite(&mut self, track_id: &TrackId) -> Result<bool, PlaybackError> {
+        let store = self.ensure_store()?;
+        store.is_favorite(track_id)
+    }
+
+    /// Creates a new local playlist with a generated unique identifier.
+    pub fn create_playlist(
+        &mut self,
+        name: &str,
+        now_epoch_ms: u64,
+    ) -> Result<Playlist, PlaybackError> {
+        let store = self.ensure_store()?;
+        let seq = self.playlist_seq.fetch_add(1, Ordering::Relaxed);
+        let id = format!("pl-{now_epoch_ms}-{seq}");
+        store.create_playlist(&id, name, now_epoch_ms)
+    }
+
+    /// Renames an existing local playlist.
+    pub fn rename_playlist(
+        &mut self,
+        playlist_id: &str,
+        name: &str,
+        now_epoch_ms: u64,
+    ) -> Result<Playlist, PlaybackError> {
+        let store = self.ensure_store()?;
+        store.rename_playlist(playlist_id, name, now_epoch_ms)
+    }
+
+    /// Deletes a local playlist by identifier; returns `true` if it existed.
+    pub fn delete_playlist(&mut self, playlist_id: &str) -> Result<bool, PlaybackError> {
+        let store = self.ensure_store()?;
+        store.delete_playlist(playlist_id)
+    }
+
+    /// Appends a track to a local playlist.
+    pub fn add_track_to_playlist(
+        &mut self,
+        playlist_id: &str,
+        track: &Track,
+        now_epoch_ms: u64,
+    ) -> Result<Playlist, PlaybackError> {
+        let store = self.ensure_store()?;
+        store.add_track_to_playlist(playlist_id, track, now_epoch_ms)
+    }
+
+    /// Removes a track from a local playlist.
+    pub fn remove_track_from_playlist(
+        &mut self,
+        playlist_id: &str,
+        track_id: &TrackId,
+        now_epoch_ms: u64,
+    ) -> Result<Playlist, PlaybackError> {
+        let store = self.ensure_store()?;
+        store.remove_track_from_playlist(playlist_id, track_id, now_epoch_ms)
+    }
+
+    /// Reorders all tracks in a local playlist to match `ordered_track_ids`.
+    pub fn reorder_playlist_tracks(
+        &mut self,
+        playlist_id: &str,
+        ordered_track_ids: &[TrackId],
+        now_epoch_ms: u64,
+    ) -> Result<Playlist, PlaybackError> {
+        let store = self.ensure_store()?;
+        store.reorder_playlist_tracks(playlist_id, ordered_track_ids, now_epoch_ms)
+    }
+
+    /// Lists all local playlists.
+    pub fn list_playlists(&mut self) -> Result<Vec<Playlist>, PlaybackError> {
+        let store = self.ensure_store()?;
+        store.list_playlists()
+    }
+
+    /// Records a playback history entry for `track`.
+    pub fn record_play(
+        &mut self,
+        track: &Track,
+        played_at_epoch_ms: u64,
+    ) -> Result<(), PlaybackError> {
+        let store = self.ensure_store()?;
+        store.record_playback(track, played_at_epoch_ms)
+    }
+
+    /// Lists up to `limit` most recently played tracks.
+    pub fn list_recent_history(&mut self, limit: u32) -> Result<Vec<Track>, PlaybackError> {
+        let store = self.ensure_store()?;
+        let limit_usize = usize::try_from(limit).unwrap_or(usize::MAX);
+        let entries = store.list_recent_history(limit_usize)?;
+        Ok(entries.into_iter().map(|(track, _)| track).collect())
+    }
+
+    /// Deletes cached lyrics entries older than the 30-day TTL relative to `now_epoch_ms`.
+    pub fn clear_expired_lyrics_cache(&mut self, now_epoch_ms: u64) -> Result<u64, PlaybackError> {
+        let store = self.ensure_store()?;
+        store.clear_expired_lyrics_cache(now_epoch_ms)
     }
 
     /// Returns monotonic elapsed milliseconds since this runtime was created.

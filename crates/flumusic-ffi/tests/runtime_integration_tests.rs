@@ -1,0 +1,433 @@
+use std::fs;
+use std::net::TcpListener;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use flumusic_core::domain::{
+    LyricsLine, LyricsSource, PlaybackError, ProviderId, SearchResult, StreamSource, Track, TrackId,
+};
+use flumusic_core::providers::{
+    AudioSourceProvider, CompositeLyricsProvider, HttpClient, HttpRequest, LyricsProvider,
+    RustlsHttpClient,
+};
+use flumusic_core::storage::{MetadataSyncProvider, SqliteMetadataStore, LYRICS_CACHE_TTL_MS};
+use flumusic_ffi::runtime::{FfiRuntime, MAX_CONCURRENT_LYRICS, MAX_CONCURRENT_SEARCHES};
+
+struct TempDbPath {
+    path: PathBuf,
+}
+
+impl TempDbPath {
+    fn new(label: &str) -> Self {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let pid = std::process::id();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let path =
+            std::env::temp_dir().join(format!("flumusic_ffi_{label}_{pid}_{nanos}_{seq}.db"));
+        Self { path }
+    }
+
+    fn as_str(&self) -> &str {
+        self.path.to_str().unwrap_or("")
+    }
+}
+
+impl Drop for TempDbPath {
+    fn drop(&mut self) {
+        let base = self.path.to_string_lossy();
+        let _ = fs::remove_file(&self.path);
+        let _ = fs::remove_file(format!("{base}-wal"));
+        let _ = fs::remove_file(format!("{base}-shm"));
+    }
+}
+
+fn sample_track(external_id: &str, title: &str) -> Track {
+    Track {
+        id: TrackId {
+            provider: ProviderId::YouTube,
+            external_id: external_id.to_string(),
+        },
+        title: title.to_string(),
+        artist: "Test Artist".to_string(),
+        album: Some("Test Album".to_string()),
+        duration_ms: 180_000,
+        artwork_url: None,
+        explicit: false,
+    }
+}
+
+struct StubAudioSource {
+    in_flight: AtomicUsize,
+    max_in_flight: AtomicUsize,
+    delay: Duration,
+}
+
+impl StubAudioSource {
+    fn new(delay: Duration) -> Self {
+        Self {
+            in_flight: AtomicUsize::new(0),
+            max_in_flight: AtomicUsize::new(0),
+            delay,
+        }
+    }
+
+    fn max_observed(&self) -> usize {
+        self.max_in_flight.load(Ordering::SeqCst)
+    }
+}
+
+impl AudioSourceProvider for StubAudioSource {
+    fn provider_id(&self) -> ProviderId {
+        ProviderId::YouTube
+    }
+
+    fn search(&self, query: &str) -> Result<SearchResult, PlaybackError> {
+        let current = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+        self.max_in_flight.fetch_max(current, Ordering::SeqCst);
+        if !self.delay.is_zero() {
+            thread::sleep(self.delay);
+        }
+        self.in_flight.fetch_sub(1, Ordering::SeqCst);
+        Ok(SearchResult {
+            tracks: vec![sample_track(query, query)],
+            artists: Vec::new(),
+            albums: Vec::new(),
+        })
+    }
+
+    fn resolve_stream(&self, track_id: &TrackId) -> Result<StreamSource, PlaybackError> {
+        Err(PlaybackError::StreamExpired {
+            track_id: track_id.clone(),
+            recoverable: true,
+        })
+    }
+}
+
+struct CountingLyricsProvider {
+    calls: AtomicUsize,
+    in_flight: AtomicUsize,
+    max_in_flight: AtomicUsize,
+    delay: Duration,
+}
+
+impl CountingLyricsProvider {
+    fn new(delay: Duration) -> Self {
+        Self {
+            calls: AtomicUsize::new(0),
+            in_flight: AtomicUsize::new(0),
+            max_in_flight: AtomicUsize::new(0),
+            delay,
+        }
+    }
+
+    fn call_count(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+
+    fn max_observed(&self) -> usize {
+        self.max_in_flight.load(Ordering::SeqCst)
+    }
+}
+
+impl LyricsProvider for CountingLyricsProvider {
+    fn fetch_lyrics(
+        &self,
+        track: &Track,
+    ) -> Result<(Vec<LyricsLine>, LyricsSource), PlaybackError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let current = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+        self.max_in_flight.fetch_max(current, Ordering::SeqCst);
+        if !self.delay.is_zero() {
+            thread::sleep(self.delay);
+        }
+        self.in_flight.fetch_sub(1, Ordering::SeqCst);
+        Ok((
+            vec![LyricsLine {
+                start_ms: 0,
+                end_ms: Some(2_000),
+                text: format!("Lyrics for {}", track.title),
+                words: None,
+            }],
+            LyricsSource::Lrclib,
+        ))
+    }
+}
+
+#[test]
+fn init_runtime_rejects_empty_and_whitespace_paths() {
+    let mut rt = FfiRuntime::new();
+    for bad in ["", "   ", "\t\n"] {
+        let err = rt.init_runtime(bad).unwrap_err();
+        assert!(
+            matches!(err, PlaybackError::StorageFailure { .. }),
+            "expected StorageFailure for {bad:?}, got {err:?}"
+        );
+    }
+}
+
+#[test]
+fn full_lifecycle_persists_across_runtime_reopen() {
+    let db = TempDbPath::new("lifecycle");
+    let t1 = sample_track("vid-1", "First");
+    let t2 = sample_track("vid-2", "Second");
+    let t3 = sample_track("vid-3", "Third");
+
+    let created_id = {
+        let mut rt = FfiRuntime::new();
+        rt.init_runtime(db.as_str()).unwrap();
+
+        // Favorites
+        assert!(!rt.is_favorite(&t1.id).unwrap());
+        rt.add_favorite(&t1, 1_000).unwrap();
+        rt.add_favorite(&t2, 2_000).unwrap();
+        assert!(rt.is_favorite(&t1.id).unwrap());
+        let favs = rt.list_favorites().unwrap();
+        assert_eq!(favs.len(), 2);
+        assert_eq!(favs[0].id, t2.id);
+        assert!(rt.remove_favorite(&t2.id).unwrap());
+        assert!(!rt.remove_favorite(&t2.id).unwrap());
+        assert!(!rt.is_favorite(&t2.id).unwrap());
+
+        // Playlists CRUD + reorder
+        let pl = rt.create_playlist("Initial", 1_000).unwrap();
+        let renamed = rt.rename_playlist(&pl.id, "Renamed", 1_100).unwrap();
+        assert_eq!(renamed.name, "Renamed");
+
+        rt.add_track_to_playlist(&pl.id, &t1, 1_200).unwrap();
+        rt.add_track_to_playlist(&pl.id, &t2, 1_300).unwrap();
+        let with_three = rt.add_track_to_playlist(&pl.id, &t3, 1_400).unwrap();
+        assert_eq!(with_three.track_ids.len(), 3);
+
+        let reordered = rt
+            .reorder_playlist_tracks(
+                &pl.id,
+                &[t3.id.clone(), t1.id.clone(), t2.id.clone()],
+                1_500,
+            )
+            .unwrap();
+        let order: Vec<&str> = reordered
+            .track_ids
+            .iter()
+            .map(|id| id.external_id.as_str())
+            .collect();
+        assert_eq!(order, vec!["vid-3", "vid-1", "vid-2"]);
+
+        let after_remove = rt
+            .remove_track_from_playlist(&pl.id, &t1.id, 1_600)
+            .unwrap();
+        let order_after: Vec<&str> = after_remove
+            .track_ids
+            .iter()
+            .map(|id| id.external_id.as_str())
+            .collect();
+        assert_eq!(order_after, vec!["vid-3", "vid-2"]);
+
+        let lists = rt.list_playlists().unwrap();
+        assert_eq!(lists.len(), 1);
+
+        // History
+        rt.record_play(&t1, 10_000).unwrap();
+        rt.record_play(&t2, 20_000).unwrap();
+        rt.record_play(&t3, 30_000).unwrap();
+        let recent = rt.list_recent_history(2).unwrap();
+        assert_eq!(recent.len(), 2);
+        assert_eq!(recent[0].id, t3.id);
+        assert_eq!(recent[1].id, t2.id);
+
+        pl.id
+    };
+
+    // Reopen fresh runtime against the same SQLite file and verify persistence
+    let mut reopened = FfiRuntime::new();
+    reopened.init_runtime(db.as_str()).unwrap();
+
+    assert!(reopened.is_favorite(&t1.id).unwrap());
+    let favs = reopened.list_favorites().unwrap();
+    assert_eq!(favs.len(), 1);
+    assert_eq!(favs[0].id, t1.id);
+
+    let playlists = reopened.list_playlists().unwrap();
+    assert_eq!(playlists.len(), 1);
+    assert_eq!(playlists[0].id, created_id);
+    assert_eq!(playlists[0].name, "Renamed");
+    assert_eq!(playlists[0].track_ids.len(), 2);
+    assert_eq!(playlists[0].track_ids[0], t3.id);
+    assert_eq!(playlists[0].track_ids[1], t2.id);
+
+    let history = reopened.list_recent_history(10).unwrap();
+    assert_eq!(history.len(), 3);
+    assert_eq!(history[0].id, t3.id);
+
+    // Delete playlist and confirm removal persists
+    assert!(reopened.delete_playlist(&created_id).unwrap());
+    assert!(!reopened.delete_playlist(&created_id).unwrap());
+    assert!(reopened.list_playlists().unwrap().is_empty());
+}
+
+#[test]
+fn in_memory_fallback_works_without_init_runtime() {
+    let mut rt = FfiRuntime::new();
+    let track = sample_track("mem-1", "Memory Track");
+
+    rt.add_favorite(&track, 500).unwrap();
+    assert!(rt.is_favorite(&track.id).unwrap());
+    assert_eq!(rt.list_favorites().unwrap().len(), 1);
+
+    let pl = rt.create_playlist("Temp", 500).unwrap();
+    rt.add_track_to_playlist(&pl.id, &track, 600).unwrap();
+    assert_eq!(rt.list_playlists().unwrap().len(), 1);
+
+    rt.record_play(&track, 700).unwrap();
+    assert_eq!(rt.list_recent_history(5).unwrap().len(), 1);
+}
+
+#[test]
+fn lyrics_cache_hits_within_ttl_and_evicts_expired_entries() {
+    let db = TempDbPath::new("lyrics_cache");
+    let store: Arc<dyn MetadataSyncProvider> =
+        Arc::new(SqliteMetadataStore::open_file(db.as_str()).unwrap());
+    let now_clock = Arc::new(Mutex::new(1_000_000_u64));
+    let clock_clone = now_clock.clone();
+    let inner_provider = Arc::new(CountingLyricsProvider::new(Duration::ZERO));
+    let composite: Arc<dyn LyricsProvider> = Arc::new(CompositeLyricsProvider::with_clock(
+        vec![inner_provider.clone()],
+        store.clone(),
+        Arc::new(move || *clock_clone.lock().unwrap()),
+    ));
+    let audio: Arc<dyn AudioSourceProvider> = Arc::new(StubAudioSource::new(Duration::ZERO));
+
+    let mut rt = FfiRuntime::new();
+    rt.configure_providers(store, audio, composite);
+
+    let old_track = sample_track("lyr-old", "Old Track");
+    let fresh_track = sample_track("lyr-fresh", "Fresh Track");
+
+    // Cache old track at t = 1_000_000
+    let (lines1, src1) = rt.get_lyrics(&old_track).unwrap();
+    assert_eq!(src1, LyricsSource::Lrclib);
+    assert_eq!(lines1[0].text, "Lyrics for Old Track");
+    assert_eq!(inner_provider.call_count(), 1);
+
+    // Within 30-day TTL: cache hit -> 0 extra provider calls
+    *now_clock.lock().unwrap() = 1_000_000 + LYRICS_CACHE_TTL_MS - 1_000;
+    let (lines2, _) = rt.get_lyrics(&old_track).unwrap();
+    assert_eq!(lines2[0].text, "Lyrics for Old Track");
+    assert_eq!(inner_provider.call_count(), 1);
+
+    // Cache fresh track near the end of old track's TTL
+    let (fresh_lines, _) = rt.get_lyrics(&fresh_track).unwrap();
+    assert_eq!(fresh_lines[0].text, "Lyrics for Fresh Track");
+    assert_eq!(inner_provider.call_count(), 2);
+
+    // Advance past old track's TTL, still within fresh track's TTL
+    let cleanup_now = 1_000_000 + LYRICS_CACHE_TTL_MS + 10_000;
+    *now_clock.lock().unwrap() = cleanup_now;
+    let evicted = rt.clear_expired_lyrics_cache(cleanup_now).unwrap();
+    assert_eq!(evicted, 1);
+
+    // Fresh track is still cached (0 extra calls)
+    let _ = rt.get_lyrics(&fresh_track).unwrap();
+    assert_eq!(inner_provider.call_count(), 2);
+
+    // Old track was evicted, so fetching re-invokes provider
+    let _ = rt.get_lyrics(&old_track).unwrap();
+    assert_eq!(inner_provider.call_count(), 3);
+}
+
+#[test]
+fn rustls_http_client_redacts_sensitive_query_params_on_error() {
+    // Bind an ephemeral local port and drop immediately so connections fail fast with no internet.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+
+    let secret_sig = "SUPER_SECRET_SIG_987654";
+    let secret_token = "TOP_SECRET_PO_TOKEN_ABCXYZ";
+    let url = format!(
+        "http://127.0.0.1:{port}/videoplayback?id=test123&sig={secret_sig}&po_token={secret_token}&mime=audio"
+    );
+
+    let client = RustlsHttpClient::new();
+    let request = HttpRequest::get(url).with_timeouts(500, 500);
+    let err = client.send(&request).unwrap_err();
+
+    match err {
+        PlaybackError::NetworkUnavailable { detail, .. } => {
+            assert!(
+                !detail.contains(secret_sig),
+                "secret sig leaked in error detail: {detail}"
+            );
+            assert!(
+                !detail.contains(secret_token),
+                "secret token leaked in error detail: {detail}"
+            );
+            assert!(
+                detail.contains("[REDACTED]"),
+                "expected [REDACTED] placeholder in error detail: {detail}"
+            );
+        }
+        other => panic!("expected NetworkUnavailable, got {other:?}"),
+    }
+}
+
+#[test]
+fn concurrency_limits_cap_in_flight_searches_and_lyrics() {
+    let db = TempDbPath::new("concurrency");
+    let store: Arc<dyn MetadataSyncProvider> =
+        Arc::new(SqliteMetadataStore::open_file(db.as_str()).unwrap());
+    let audio = Arc::new(StubAudioSource::new(Duration::from_millis(40)));
+    let lyrics = Arc::new(CountingLyricsProvider::new(Duration::from_millis(40)));
+
+    let mut rt = FfiRuntime::new();
+    rt.configure_providers(store, audio.clone(), lyrics.clone());
+
+    let (search_provider, search_limiter) = rt.search_handle().unwrap();
+    let search_handles: Vec<_> = (0..6)
+        .map(|i| {
+            let provider = search_provider.clone();
+            let limiter = search_limiter.clone();
+            thread::spawn(move || {
+                let _permit = limiter.acquire();
+                provider.search(&format!("q-{i}")).unwrap()
+            })
+        })
+        .collect();
+    for handle in search_handles {
+        let _ = handle.join().unwrap();
+    }
+    assert!(
+        audio.max_observed() <= MAX_CONCURRENT_SEARCHES,
+        "observed {} concurrent searches, limit is {MAX_CONCURRENT_SEARCHES}",
+        audio.max_observed()
+    );
+    assert!(audio.max_observed() >= 1);
+
+    let (lyrics_provider, lyrics_limiter) = rt.lyrics_handle().unwrap();
+    let lyrics_handles: Vec<_> = (0..6)
+        .map(|i| {
+            let provider = lyrics_provider.clone();
+            let limiter = lyrics_limiter.clone();
+            thread::spawn(move || {
+                let _permit = limiter.acquire();
+                let track = sample_track(&format!("t-{i}"), &format!("Track {i}"));
+                provider.fetch_lyrics(&track).unwrap()
+            })
+        })
+        .collect();
+    for handle in lyrics_handles {
+        let _ = handle.join().unwrap();
+    }
+    assert!(
+        lyrics.max_observed() <= MAX_CONCURRENT_LYRICS,
+        "observed {} concurrent lyrics fetches, limit is {MAX_CONCURRENT_LYRICS}",
+        lyrics.max_observed()
+    );
+    assert!(lyrics.max_observed() >= 1);
+}

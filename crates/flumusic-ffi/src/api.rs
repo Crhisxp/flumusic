@@ -1,10 +1,119 @@
 use flumusic_core::domain::{
     AudioQueue, LyricsLine, LyricsSource, PlaybackError, PlaybackState, Playlist, RepeatMode,
-    SearchResult, StreamSource, Track,
+    SearchResult, StreamSource, Track, TrackId,
 };
 
 use crate::frb_generated::StreamSink;
-use crate::runtime::{with_runtime_result, FrbStateSink};
+use crate::runtime::{wall_clock_epoch_ms, with_runtime_result, FfiRuntime, FrbStateSink};
+
+/// Initializes the global runtime with an on-disk SQLite database and default providers.
+pub fn init_runtime(db_path: String) -> Result<(), PlaybackError> {
+    with_runtime_result(|rt| rt.init_runtime(&db_path))
+}
+
+/// Searches for tracks using the configured audio source provider.
+///
+/// Releases the global runtime mutex before performing network I/O and enforces
+/// [`crate::runtime::MAX_CONCURRENT_SEARCHES`].
+pub fn search(query: String) -> Result<SearchResult, PlaybackError> {
+    let (provider, limiter) = with_runtime_result(FfiRuntime::search_handle)?;
+    let _permit = limiter.acquire();
+    provider.search(&query)
+}
+
+/// Fetches synchronized lyrics (cache-first with provider fallback).
+///
+/// Releases the global runtime mutex before performing network I/O and enforces
+/// [`crate::runtime::MAX_CONCURRENT_LYRICS`].
+pub fn get_lyrics(track: Track) -> Result<(Vec<LyricsLine>, LyricsSource), PlaybackError> {
+    let (provider, limiter) = with_runtime_result(FfiRuntime::lyrics_handle)?;
+    let _permit = limiter.acquire();
+    provider.fetch_lyrics(&track)
+}
+
+/// Adds or updates a track in the user's favorites.
+pub fn add_favorite(track: Track) -> Result<(), PlaybackError> {
+    let now_epoch_ms = wall_clock_epoch_ms();
+    with_runtime_result(|rt| rt.add_favorite(&track, now_epoch_ms))
+}
+
+/// Removes a track from the user's favorites; returns `true` if it was present.
+pub fn remove_favorite(track_id: TrackId) -> Result<bool, PlaybackError> {
+    with_runtime_result(|rt| rt.remove_favorite(&track_id))
+}
+
+/// Lists all favorited tracks ordered by recency.
+pub fn list_favorites() -> Result<Vec<Track>, PlaybackError> {
+    with_runtime_result(FfiRuntime::list_favorites)
+}
+
+/// Returns `true` if `track_id` is currently favorited.
+pub fn is_favorite(track_id: TrackId) -> Result<bool, PlaybackError> {
+    with_runtime_result(|rt| rt.is_favorite(&track_id))
+}
+
+/// Creates a new local playlist.
+pub fn create_playlist(name: String) -> Result<Playlist, PlaybackError> {
+    let now_epoch_ms = wall_clock_epoch_ms();
+    with_runtime_result(|rt| rt.create_playlist(&name, now_epoch_ms))
+}
+
+/// Renames an existing local playlist.
+pub fn rename_playlist(playlist_id: String, name: String) -> Result<Playlist, PlaybackError> {
+    let now_epoch_ms = wall_clock_epoch_ms();
+    with_runtime_result(|rt| rt.rename_playlist(&playlist_id, &name, now_epoch_ms))
+}
+
+/// Deletes a local playlist by identifier; returns `true` if it existed.
+pub fn delete_playlist(playlist_id: String) -> Result<bool, PlaybackError> {
+    with_runtime_result(|rt| rt.delete_playlist(&playlist_id))
+}
+
+/// Appends a track to a local playlist.
+pub fn add_track_to_playlist(playlist_id: String, track: Track) -> Result<Playlist, PlaybackError> {
+    let now_epoch_ms = wall_clock_epoch_ms();
+    with_runtime_result(|rt| rt.add_track_to_playlist(&playlist_id, &track, now_epoch_ms))
+}
+
+/// Removes a track from a local playlist.
+pub fn remove_track_from_playlist(
+    playlist_id: String,
+    track_id: TrackId,
+) -> Result<Playlist, PlaybackError> {
+    let now_epoch_ms = wall_clock_epoch_ms();
+    with_runtime_result(|rt| rt.remove_track_from_playlist(&playlist_id, &track_id, now_epoch_ms))
+}
+
+/// Reorders all tracks in a local playlist to match `ordered_track_ids`.
+pub fn reorder_playlist_tracks(
+    playlist_id: String,
+    ordered_track_ids: Vec<TrackId>,
+) -> Result<Playlist, PlaybackError> {
+    let now_epoch_ms = wall_clock_epoch_ms();
+    with_runtime_result(|rt| {
+        rt.reorder_playlist_tracks(&playlist_id, &ordered_track_ids, now_epoch_ms)
+    })
+}
+
+/// Lists all local playlists.
+pub fn list_playlists() -> Result<Vec<Playlist>, PlaybackError> {
+    with_runtime_result(FfiRuntime::list_playlists)
+}
+
+/// Records a playback history entry for `track`.
+pub fn record_play(track: Track, played_at_epoch_ms: u64) -> Result<(), PlaybackError> {
+    with_runtime_result(|rt| rt.record_play(&track, played_at_epoch_ms))
+}
+
+/// Lists up to `limit` most recently played tracks.
+pub fn list_recent_history(limit: u32) -> Result<Vec<Track>, PlaybackError> {
+    with_runtime_result(|rt| rt.list_recent_history(limit))
+}
+
+/// Deletes cached lyrics entries older than the 30-day TTL relative to `now_epoch_ms`.
+pub fn clear_expired_lyrics_cache(now_epoch_ms: u64) -> Result<u64, PlaybackError> {
+    with_runtime_result(|rt| rt.clear_expired_lyrics_cache(now_epoch_ms))
+}
 
 /// Starts or resumes playback of the current queue track.
 pub fn play() -> Result<PlaybackState, PlaybackError> {
