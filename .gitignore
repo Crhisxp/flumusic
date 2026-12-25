@@ -1,0 +1,65 @@
+# Rust / Cargo
+/target/
+**/target/
+Cargo.lock.bak
+**/*.rs.bk
+*.profraw
+*.profdata
+lcov.info
+coverage/
+
+# Flutter / Dart
+app/.dart_tool/
+app/.flutter-plugins
+app/.flutter-plugins-dependencies
+app/.packages
+app/.pub-cache/
+app/.pub/
+app/build/
+app/coverage/
+**/doc/api/
+.flutter-plugins
+.flutter-plugins-dependencies
+
+# Android / Gradle / Signing secrets
+*.jks
+*.keystore
+key.properties
+local.properties
+app/android/.gradle/
+app/android/captures/
+app/android/gradlew
+app/android/gradlew.bat
+app/android/app/debug/
+app/android/app/release/
+app/android/app/profile/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.so
+
+# SQLite / local databases
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+
+# Environment / Secrets
+.env
+.env.*
+!.env.example
+secrets/
+
+# IDE / OS
+.idea/
+.vscode/
+*.iml
+*.ipr
+*.iws
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
