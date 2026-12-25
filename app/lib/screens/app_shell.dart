@@ -9,6 +9,7 @@ import '../widgets/glass_surface.dart';
 import '../widgets/mini_player.dart';
 import 'home_screen.dart';
 import 'library_screen.dart';
+import 'now_playing_screen.dart';
 import 'search_screen.dart';
 
 enum AppTab { home, search, library }
@@ -53,6 +54,50 @@ class _AppShellState extends State<AppShell> {
   void initState() {
     super.initState();
     _currentTab = widget.initialTab;
+  }
+
+  void _handleOpenNowPlaying(BuildContext context, PlaybackState playbackState) {
+    if (widget.onMiniPlayerTap != null) {
+      widget.onMiniPlayerTap!();
+      return;
+    }
+    final bool disableAnimations =
+        MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    Navigator.of(context).push(
+      PageRouteBuilder<void>(
+        transitionDuration:
+            disableAnimations ? Duration.zero : FlumusicMotion.surfaceEnter,
+        reverseTransitionDuration:
+            disableAnimations ? Duration.zero : FlumusicMotion.surfaceExit,
+        pageBuilder: (context, animation, secondaryAnimation) =>
+            NowPlayingScreen(
+          playbackState: playbackState,
+          ambientColor: widget.ambientColor,
+          isPowerSaveMode: widget.isPowerSaveMode,
+          onPlayPause: widget.onPlayPause,
+        ),
+        transitionsBuilder: (context, animation, secondaryAnimation, child) {
+          if (disableAnimations) {
+            return child;
+          }
+          final curved = CurvedAnimation(
+            parent: animation,
+            curve: FlumusicMotion.surfaceEnterCurve,
+            reverseCurve: FlumusicMotion.surfaceExitCurve,
+          );
+          return FadeTransition(
+            opacity: curved,
+            child: SlideTransition(
+              position: Tween<Offset>(
+                begin: const Offset(0.0, 0.08),
+                end: Offset.zero,
+              ).animate(curved),
+              child: child,
+            ),
+          );
+        },
+      ),
+    );
   }
 
   @override
@@ -118,7 +163,7 @@ class _AppShellState extends State<AppShell> {
                 child: MiniPlayer(
                   playbackState: playbackState,
                   onPlayPause: widget.onPlayPause ?? () {},
-                  onTap: widget.onMiniPlayerTap,
+                  onTap: () => _handleOpenNowPlaying(context, playbackState),
                   isPowerSaveMode: widget.isPowerSaveMode,
                 ),
               ),
