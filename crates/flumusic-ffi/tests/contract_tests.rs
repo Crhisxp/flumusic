@@ -7,6 +7,7 @@ use flumusic_ffi::api::{
 };
 use flumusic_ffi::c_abi::{
     dispatch_command_on_runtime, flumusic_dispatch_background_command, BackgroundCommand,
+    Java_com_flumusic_app_NativeAudioBridge_nativeDispatchBackgroundCommand,
     FFI_ERR_INVALID_COMMAND, FFI_ERR_PLAYBACK, FFI_OK,
 };
 use flumusic_ffi::runtime::{FfiRuntime, StateSink};
@@ -432,4 +433,46 @@ fn background_commands_and_c_abi_boundary() {
     ] {
         assert_eq!(flumusic_dispatch_background_command(cmd as u32), FFI_OK);
     }
+}
+
+#[test]
+fn jni_entry_point_delegates_and_rejects_invalid_commands() {
+    let null_ptr = std::ptr::null_mut();
+
+    assert_eq!(
+        Java_com_flumusic_app_NativeAudioBridge_nativeDispatchBackgroundCommand(
+            null_ptr, null_ptr, -1,
+        ),
+        FFI_ERR_INVALID_COMMAND
+    );
+    assert_eq!(
+        Java_com_flumusic_app_NativeAudioBridge_nativeDispatchBackgroundCommand(
+            null_ptr,
+            null_ptr,
+            i32::MIN,
+        ),
+        FFI_ERR_INVALID_COMMAND
+    );
+    assert_eq!(
+        Java_com_flumusic_app_NativeAudioBridge_nativeDispatchBackgroundCommand(
+            null_ptr, null_ptr, 999,
+        ),
+        FFI_ERR_INVALID_COMMAND
+    );
+    assert_eq!(
+        Java_com_flumusic_app_NativeAudioBridge_nativeDispatchBackgroundCommand(
+            null_ptr,
+            null_ptr,
+            BackgroundCommand::Pause as i32,
+        ),
+        FFI_OK
+    );
+    assert_eq!(
+        Java_com_flumusic_app_NativeAudioBridge_nativeDispatchBackgroundCommand(
+            null_ptr,
+            null_ptr,
+            BackgroundCommand::BecomingNoisy as i32,
+        ),
+        FFI_OK
+    );
 }

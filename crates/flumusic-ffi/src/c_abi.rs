@@ -106,3 +106,17 @@ pub extern "C" fn flumusic_dispatch_background_command(command: u32) -> i32 {
 
     outcome.unwrap_or(FFI_ERR_PLAYBACK)
 }
+
+/// JNI entry point delegating to [`flumusic_dispatch_background_command`].
+#[no_mangle]
+#[allow(non_snake_case)]
+pub extern "C" fn Java_com_flumusic_app_NativeAudioBridge_nativeDispatchBackgroundCommand(
+    _env: *mut core::ffi::c_void,
+    _class: *mut core::ffi::c_void,
+    command: i32,
+) -> i32 {
+    match u32::try_from(command) {
+        Ok(cmd) => flumusic_dispatch_background_command(cmd),
+        Err(_) => FFI_ERR_INVALID_COMMAND,
+    }
+}
