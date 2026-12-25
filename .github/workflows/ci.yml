@@ -81,3 +81,43 @@ jobs:
 
       - name: Run FFI contract tests
         run: cargo test --package flumusic-ffi
+
+  android-debug-build:
+    name: Android Debug Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android, armv7-linux-androideabi
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@cargo-ndk
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Build Android native libraries
+        run: cargo ndk -t arm64-v8a -t armeabi-v7a -o app/android/app/src/main/jniLibs build -p flumusic-ffi
+
+      - name: Analyze Flutter app and build debug APK
+        run: |
+          cd app
+          flutter pub get
+          flutter analyze --fatal-infos
+          flutter build apk --debug
