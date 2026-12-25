@@ -163,6 +163,8 @@ impl<B: AudioOutputBackend, D: DspProcessor> AudioEngine<B, D> {
             }
         })?;
 
+        self.backend.attach_consumer(&self.consumer);
+
         if !self.backend.is_open() {
             if let Err(err) = self.backend.open(self.config) {
                 self.transition_to_error(err.clone(), now_ms);
@@ -383,6 +385,8 @@ impl<B: AudioOutputBackend, D: DspProcessor> AudioEngine<B, D> {
 
     /// Restores the appropriate target gain, ensures the backend is running, and resumes playback.
     pub fn resume(&mut self, now_ms: u64) -> Result<(), PlaybackError> {
+        self.backend.attach_consumer(&self.consumer);
+
         if !self.backend.is_open() {
             if let Err(err) = self.backend.open(self.config) {
                 self.transition_to_error(err.clone(), now_ms);

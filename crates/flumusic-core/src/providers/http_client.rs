@@ -10,7 +10,12 @@ use ureq::Agent;
 use url::Url;
 
 use crate::domain::PlaybackError;
-use crate::providers::http::{HttpClient, HttpMethod, HttpRequest, HttpResponse, IpMode};
+use crate::providers::http::{
+    HttpBytesResponse, HttpClient, HttpMethod, HttpRequest, HttpResponse, IpMode,
+};
+
+const MAX_BYTES_RESPONSE_SIZE: u64 = 8 * 1024 * 1024;
+type RawHttpResponse = (u16, Vec<(String, String)>, ureq::http::Response<ureq::Body>);
 
 const SENSITIVE_QUERY_KEYS: &[&str] = &[
     "sig",
@@ -44,11 +49,11 @@ impl RustlsHttpClient {
         Self
     }
 
-    fn execute(
+    fn send_raw(
         &self,
         request: &HttpRequest,
         method: HttpMethod,
-    ) -> Result<HttpResponse, PlaybackError> {
+    ) -> Result<RawHttpResponse, PlaybackError> {
         install_ring_crypto_provider();
         let connect_timeout = Duration::from_millis(request.connect_timeout_ms.max(1));
         let read_timeout = Duration::from_millis(request.read_timeout_ms.max(1));
@@ -78,7 +83,7 @@ impl RustlsHttpClient {
             ),
         };
 
-        let mut response = match method {
+        let response = match method {
             HttpMethod::Get => {
                 let mut builder = agent.get(&request.url);
                 for (name, value) in &request.headers {
@@ -113,6 +118,16 @@ impl RustlsHttpClient {
             })
             .collect();
 
+        Ok((status, headers, response))
+    }
+
+    fn execute(
+        &self,
+        request: &HttpRequest,
+        method: HttpMethod,
+    ) -> Result<HttpResponse, PlaybackError> {
+        let (status, headers, mut response) = self.send_raw(request, method)?;
+
         let body = response
             .body_mut()
             .read_to_string()
@@ -129,6 +144,22 @@ impl RustlsHttpClient {
 impl HttpClient for RustlsHttpClient {
     fn get(&self, request: &HttpRequest) -> Result<HttpResponse, PlaybackError> {
         self.execute(request, HttpMethod::Get)
+    }
+
+    fn get_bytes(&self, request: &HttpRequest) -> Result<HttpBytesResponse, PlaybackError> {
+        let (status, headers, mut response) = self.send_raw(request, HttpMethod::Get)?;
+        let body = response
+            .body_mut()
+            .with_config()
+            .limit(MAX_BYTES_RESPONSE_SIZE)
+            .read_to_vec()
+            .map_err(|err| map_ureq_error(&request.url, &err))?;
+
+        Ok(HttpBytesResponse {
+            status,
+            headers,
+            body,
+        })
     }
 
     fn post(&self, request: &HttpRequest) -> Result<HttpResponse, PlaybackError> {
@@ -609,5 +640,37 @@ mod tests {
             redact_urls_in_text("plain error without urls"),
             "plain error without urls"
         );
+    }
+
+    #[test]
+    fn get_bytes_returns_raw_binary_payload_and_headers() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind local test server");
+        let addr = listener.local_addr().expect("local addr");
+        let binary_body: Vec<u8> = vec![0x00, 0xFF, 0x42, 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A];
+        let expected = binary_body.clone();
+
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept client");
+            let mut buf = [0u8; 512];
+            let _ = stream.read(&mut buf);
+            let mut resp = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-8/100\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                binary_body.len()
+            )
+            .into_bytes();
+            resp.extend_from_slice(&binary_body);
+            let _ = stream.write_all(&resp);
+            let _ = stream.flush();
+        });
+
+        let client = RustlsHttpClient::new();
+        let req =
+            HttpRequest::get(format!("http://{addr}/chunk")).with_header("Range", "bytes=0-8");
+        let resp = client.get_bytes(&req).expect("get_bytes succeeds");
+        handle.join().expect("server thread");
+
+        assert_eq!(resp.status, 206);
+        assert_eq!(resp.header("content-range"), Some("bytes 0-8/100"));
+        assert_eq!(resp.body, expected);
     }
 }

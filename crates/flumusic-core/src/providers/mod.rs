@@ -5,8 +5,8 @@ pub mod lyrics;
 pub mod youtube;
 
 pub use http::{
-    HttpClient, HttpMethod, HttpRequest, HttpResponse, IpMode, DEFAULT_CONNECT_TIMEOUT_MS,
-    DEFAULT_READ_TIMEOUT_MS,
+    HttpBytesResponse, HttpClient, HttpMethod, HttpRequest, HttpResponse, IpMode,
+    DEFAULT_CONNECT_TIMEOUT_MS, DEFAULT_READ_TIMEOUT_MS,
 };
 #[cfg(feature = "http-client")]
 pub use http_client::{

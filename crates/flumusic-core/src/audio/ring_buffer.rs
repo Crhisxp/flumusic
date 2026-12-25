@@ -194,6 +194,20 @@ impl RingProducer {
 }
 
 impl RingConsumer {
+    /// Clones the underlying shared ring handle for an Android AAudio real-time callback.
+    ///
+    /// SPSC safety: the caller must ensure only the AAudio callback invokes
+    /// `read_into_callback` on the returned handle while the original `RingConsumer`
+    /// is not concurrently reading.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub(crate) fn share_for_realtime_callback(&self) -> RingConsumer {
+        RingConsumer {
+            shared: Arc::clone(&self.shared),
+            seen_generation: self.seen_generation,
+            current_gain: self.current_gain,
+        }
+    }
+
     /// Reads interleaved PCM samples into `out` in a lock-free, allocation-free callback path.
     ///
     /// Applies a smooth 10 ms linear gain ramp per frame. If fewer than `out.len()` samples

@@ -318,10 +318,15 @@ fn select_best_audio_format(formats: &[RawFormat], allow_muxed: bool) -> Option<
     best
 }
 
+/// Ranks audio codecs for stream selection.
+///
+/// `AudioCodec::Aac` (`MP4/AAC`) is preferred over `AudioCodec::Opus` because `symphonia 0.5`
+/// decodes `MP4/AAC` in pure Rust on Android NDK (`arm64-v8a` / `armeabi-v7a`) without
+/// requiring a C `libopus` toolchain.
 fn codec_priority(codec: AudioCodec) -> u8 {
     match codec {
-        AudioCodec::Opus => 2,
-        AudioCodec::Aac => 1,
+        AudioCodec::Aac => 2,
+        AudioCodec::Opus => 1,
         _ => 0,
     }
 }
@@ -551,7 +556,7 @@ mod tests {
     }
 
     #[test]
-    fn selects_highest_bitrate_opus_over_aac_and_extracts_expire() {
+    fn selects_highest_bitrate_aac_over_opus_and_extracts_expire() {
         let json = r#"{
             "playabilityStatus": {"status": "OK"},
             "streamingData": {
@@ -562,21 +567,21 @@ mod tests {
                         "bitrate": 900000
                     },
                     {
-                        "url": "https://cdn.example/aac-high?expire=1800000001",
+                        "url": "https://cdn.example/aac-low?expire=1800000001",
+                        "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+                        "bitrate": 96000,
+                        "audioSampleRate": "44100",
+                        "audioChannels": 2
+                    },
+                    {
+                        "url": "https://cdn.example/aac-high?itag=140&expire=1800000123#frag",
                         "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
                         "bitrate": 256000,
                         "audioSampleRate": "44100",
                         "audioChannels": 2
                     },
                     {
-                        "url": "https://cdn.example/opus-low?expire=1800000002",
-                        "mimeType": "audio/webm; codecs=\"opus\"",
-                        "bitrate": 64000,
-                        "audioSampleRate": "48000",
-                        "audioChannels": 2
-                    },
-                    {
-                        "url": "https://cdn.example/opus-high?itag=251&expire=1800000123#frag",
+                        "url": "https://cdn.example/opus-high?itag=251&expire=1800000002",
                         "mimeType": "audio/webm; codecs=\"opus\"",
                         "bitrate": 160000,
                         "audioSampleRate": "48000",
@@ -587,10 +592,10 @@ mod tests {
         }"#;
 
         let source = parse_player_response(json, &sample_track_id(), InnerTubeClient::Web).unwrap();
-        assert_eq!(source.codec, AudioCodec::Opus);
+        assert_eq!(source.codec, AudioCodec::Aac);
         assert_eq!(source.quality, AudioQuality::High);
-        assert_eq!(source.bitrate_kbps, 160);
-        assert_eq!(source.sample_rate_hz, 48_000);
+        assert_eq!(source.bitrate_kbps, 256);
+        assert_eq!(source.sample_rate_hz, 44_100);
         assert_eq!(source.channels, 2);
         assert_eq!(source.expires_at_epoch_ms, Some(1_800_000_123_000));
         assert!(!source.is_local);
@@ -598,7 +603,28 @@ mod tests {
     }
 
     #[test]
-    fn falls_back_to_aac_and_standard_quality_and_muxed_formats() {
+    fn falls_back_to_opus_aac_standard_quality_and_muxed_formats() {
+        let json_opus = r#"{
+            "playabilityStatus": {"status": "OK"},
+            "streamingData": {
+                "adaptiveFormats": [
+                    {
+                        "url": "https://cdn.example/opus-high?expire=1800000000",
+                        "mimeType": "audio/webm; codecs=\"opus\"",
+                        "bitrate": 160000,
+                        "audioSampleRate": "48000",
+                        "audioChannels": 2
+                    }
+                ]
+            }
+        }"#;
+
+        let opus =
+            parse_player_response(json_opus, &sample_track_id(), InnerTubeClient::Web).unwrap();
+        assert_eq!(opus.codec, AudioCodec::Opus);
+        assert_eq!(opus.quality, AudioQuality::High);
+        assert_eq!(opus.bitrate_kbps, 160);
+        assert_eq!(opus.sample_rate_hz, 48_000);
         let json_aac = r#"{
             "playabilityStatus": {"status": "OK"},
             "streamingData": {

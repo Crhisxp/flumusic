@@ -51,6 +51,9 @@ pub trait AudioOutputBackend: Send {
     /// Updates the reported output pipeline latency in milliseconds.
     fn set_output_latency_ms(&mut self, latency_ms: u32);
 
+    /// Attaches the ring buffer consumer for backends that pull samples from an OS audio callback.
+    fn attach_consumer(&mut self, _consumer: &RingConsumer) {}
+
     /// Pulls a callback buffer from `consumer` and renders it to the output backend.
     fn render_callback(&mut self, consumer: &mut RingConsumer) -> Result<usize, PlaybackError>;
 

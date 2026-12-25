@@ -98,9 +98,36 @@ impl HttpResponse {
     }
 }
 
+/// Incoming binary HTTP response payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpBytesResponse {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl HttpBytesResponse {
+    /// Looks up the first header matching `name` case-insensitively.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+}
+
 /// Synchronous HTTP transport abstraction for providers.
 pub trait HttpClient: Send + Sync {
     fn get(&self, request: &HttpRequest) -> Result<HttpResponse, PlaybackError>;
+
+    fn get_bytes(&self, request: &HttpRequest) -> Result<HttpBytesResponse, PlaybackError> {
+        let resp = self.get(request)?;
+        Ok(HttpBytesResponse {
+            status: resp.status,
+            headers: resp.headers,
+            body: resp.body.into_bytes(),
+        })
+    }
 
     fn post(&self, _request: &HttpRequest) -> Result<HttpResponse, PlaybackError> {
         Err(PlaybackError::NetworkUnavailable {
@@ -197,5 +224,23 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn default_get_bytes_falls_back_to_get_and_supports_header_lookup() {
+        let client = GetOnlyClient;
+        let bytes_resp = client
+            .get_bytes(&HttpRequest::get("https://example.com"))
+            .unwrap();
+        assert_eq!(bytes_resp.status, 200);
+        assert_eq!(bytes_resp.body, b"ok");
+        assert_eq!(bytes_resp.header("X-Missing"), None);
+
+        let with_headers = HttpBytesResponse {
+            status: 206,
+            headers: vec![("Content-Range".to_string(), "bytes 0-1/10".to_string())],
+            body: vec![1, 2],
+        };
+        assert_eq!(with_headers.header("content-range"), Some("bytes 0-1/10"));
     }
 }
