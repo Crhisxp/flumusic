@@ -1,0 +1,315 @@
+use super::error::PlaybackError;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ProviderId {
+    YouTube,
+    Qobuz,
+    Tidal,
+    LocalFile,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TrackId {
+    pub provider: ProviderId,
+    pub external_id: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioCodec {
+    Opus,
+    Aac,
+    Flac,
+    Mp3,
+    Pcm,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioQuality {
+    Standard,
+    High,
+    Lossless,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RepeatMode {
+    Off,
+    One,
+    All,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlaybackStatus {
+    Idle,
+    Loading,
+    Buffering,
+    Playing,
+    Paused,
+    Ended,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LyricsSource {
+    Lrclib,
+    Embedded,
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Track {
+    pub id: TrackId,
+    pub title: String,
+    pub artist: String,
+    pub album: Option<String>,
+    pub duration_ms: u64,
+    pub artwork_url: Option<String>,
+    pub explicit: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamSource {
+    pub track_id: TrackId,
+    pub uri: String,
+    pub codec: AudioCodec,
+    pub quality: AudioQuality,
+    pub bitrate_kbps: u32,
+    pub sample_rate_hz: u32,
+    pub channels: u16,
+    pub headers: Vec<(String, String)>,
+    pub expires_at_epoch_ms: Option<u64>,
+    pub is_local: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LyricsWord {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LyricsLine {
+    pub start_ms: u64,
+    pub end_ms: Option<u64>,
+    pub text: String,
+    pub words: Option<Vec<LyricsWord>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlaybackState {
+    pub status: PlaybackStatus,
+    pub current_track: Option<Track>,
+    pub position_ms: u64,
+    pub buffered_ms: u64,
+    pub duration_ms: u64,
+    pub queue_index: Option<usize>,
+    pub repeat_mode: RepeatMode,
+    pub shuffle_enabled: bool,
+    pub audio_focus_ducked: bool,
+    pub output_latency_ms: u32,
+    pub active_codec: Option<AudioCodec>,
+    pub active_quality: Option<AudioQuality>,
+    pub last_error: Option<PlaybackError>,
+}
+
+impl Default for PlaybackState {
+    fn default() -> Self {
+        Self {
+            status: PlaybackStatus::Idle,
+            current_track: None,
+            position_ms: 0,
+            buffered_ms: 0,
+            duration_ms: 0,
+            queue_index: None,
+            repeat_mode: RepeatMode::Off,
+            shuffle_enabled: false,
+            audio_focus_ducked: false,
+            output_latency_ms: 0,
+            active_codec: None,
+            active_quality: None,
+            last_error: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Playlist {
+    pub id: String,
+    pub name: String,
+    pub track_ids: Vec<TrackId>,
+    pub created_at_epoch_ms: u64,
+    pub updated_at_epoch_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchResult {
+    pub tracks: Vec<Track>,
+    pub artists: Vec<String>,
+    pub albums: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+
+    fn sample_track_id(id: &str) -> TrackId {
+        TrackId {
+            provider: ProviderId::YouTube,
+            external_id: id.to_string(),
+        }
+    }
+
+    fn sample_track(id: &str) -> Track {
+        Track {
+            id: sample_track_id(id),
+            title: format!("Title {id}"),
+            artist: "Artist".to_string(),
+            album: Some("Album".to_string()),
+            duration_ms: 180_000,
+            artwork_url: Some("https://example.com/art.jpg".to_string()),
+            explicit: false,
+        }
+    }
+
+    #[test]
+    fn provider_id_and_track_id_hash_and_eq() {
+        let mut set = HashSet::new();
+        let yt = sample_track_id("abc");
+        let qobuz = TrackId {
+            provider: ProviderId::Qobuz,
+            external_id: "abc".to_string(),
+        };
+        let tidal = TrackId {
+            provider: ProviderId::Tidal,
+            external_id: "abc".to_string(),
+        };
+        let local = TrackId {
+            provider: ProviderId::LocalFile,
+            external_id: "abc".to_string(),
+        };
+
+        set.insert(yt.clone());
+        set.insert(qobuz);
+        set.insert(tidal);
+        set.insert(local);
+
+        assert_eq!(set.len(), 4);
+        assert!(set.contains(&yt));
+    }
+
+    #[test]
+    fn enums_copy_and_eq() {
+        let codecs = [
+            AudioCodec::Opus,
+            AudioCodec::Aac,
+            AudioCodec::Flac,
+            AudioCodec::Mp3,
+            AudioCodec::Pcm,
+        ];
+        assert_eq!(codecs[0], AudioCodec::Opus);
+        assert_ne!(codecs[1], codecs[2]);
+
+        let qualities = [
+            AudioQuality::Standard,
+            AudioQuality::High,
+            AudioQuality::Lossless,
+        ];
+        assert_eq!(qualities[2], AudioQuality::Lossless);
+
+        let repeats = [RepeatMode::Off, RepeatMode::One, RepeatMode::All];
+        assert_ne!(repeats[0], repeats[1]);
+
+        let statuses = [
+            PlaybackStatus::Idle,
+            PlaybackStatus::Loading,
+            PlaybackStatus::Buffering,
+            PlaybackStatus::Playing,
+            PlaybackStatus::Paused,
+            PlaybackStatus::Ended,
+            PlaybackStatus::Error,
+        ];
+        assert_eq!(statuses.len(), 7);
+
+        let lyrics_sources = [
+            LyricsSource::Lrclib,
+            LyricsSource::Embedded,
+            LyricsSource::None,
+        ];
+        assert_eq!(lyrics_sources[0], LyricsSource::Lrclib);
+    }
+
+    #[test]
+    fn stream_source_and_lyrics_structs() {
+        let track_id = sample_track_id("yt-1");
+        let stream = StreamSource {
+            track_id: track_id.clone(),
+            uri: "https://example.com/stream".to_string(),
+            codec: AudioCodec::Opus,
+            quality: AudioQuality::High,
+            bitrate_kbps: 160,
+            sample_rate_hz: 48_000,
+            channels: 2,
+            headers: vec![("User-Agent".to_string(), "Flumusic".to_string())],
+            expires_at_epoch_ms: Some(1_700_000_000_000),
+            is_local: false,
+        };
+        assert_eq!(stream.track_id, track_id);
+        assert!(!stream.is_local);
+
+        let word = LyricsWord {
+            start_ms: 1000,
+            end_ms: 1500,
+            text: "hello".to_string(),
+        };
+        let line = LyricsLine {
+            start_ms: 1000,
+            end_ms: Some(2500),
+            text: "hello world".to_string(),
+            words: Some(vec![word.clone()]),
+        };
+        assert_eq!(line.words.as_ref().map(Vec::len), Some(1));
+        assert_eq!(word.text, "hello");
+    }
+
+    #[test]
+    fn playback_state_default_matches_idle_contract() {
+        let state = PlaybackState::default();
+        assert_eq!(state.status, PlaybackStatus::Idle);
+        assert!(state.current_track.is_none());
+        assert_eq!(state.position_ms, 0);
+        assert_eq!(state.buffered_ms, 0);
+        assert_eq!(state.duration_ms, 0);
+        assert!(state.queue_index.is_none());
+        assert_eq!(state.repeat_mode, RepeatMode::Off);
+        assert!(!state.shuffle_enabled);
+        assert!(!state.audio_focus_ducked);
+        assert_eq!(state.output_latency_ms, 0);
+        assert!(state.active_codec.is_none());
+        assert!(state.active_quality.is_none());
+        assert!(state.last_error.is_none());
+    }
+
+    #[test]
+    fn playlist_and_search_result() {
+        let track = sample_track("t1");
+        let playlist = Playlist {
+            id: "pl-1".to_string(),
+            name: "Favorites".to_string(),
+            track_ids: vec![track.id.clone()],
+            created_at_epoch_ms: 100,
+            updated_at_epoch_ms: 200,
+        };
+        assert_eq!(playlist.track_ids.len(), 1);
+
+        let search = SearchResult {
+            tracks: vec![track],
+            artists: vec!["Artist".to_string()],
+            albums: vec!["Album".to_string()],
+        };
+        assert_eq!(search.tracks.len(), 1);
+        assert_eq!(search.artists.len(), 1);
+        assert_eq!(search.albums.len(), 1);
+    }
+}
