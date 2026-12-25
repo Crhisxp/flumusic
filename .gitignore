@@ -64,3 +64,4 @@ Thumbs.db
 *.swo
 *~
 app/android/app/src/main/jniLibs/
+app/android/build/
