@@ -68,4 +68,5 @@ pub trait MetadataSyncProvider: Send + Sync {
         track_id: &TrackId,
         now_epoch_ms: u64,
     ) -> Result<Option<(Vec<LyricsLine>, LyricsSource)>, PlaybackError>;
+    fn clear_expired_lyrics_cache(&self, now_epoch_ms: u64) -> Result<u64, PlaybackError>;
 }

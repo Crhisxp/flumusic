@@ -1,10 +1,16 @@
 pub mod http;
+#[cfg(feature = "http-client")]
+pub mod http_client;
 pub mod lyrics;
 pub mod youtube;
 
 pub use http::{
     HttpClient, HttpMethod, HttpRequest, HttpResponse, IpMode, DEFAULT_CONNECT_TIMEOUT_MS,
     DEFAULT_READ_TIMEOUT_MS,
+};
+#[cfg(feature = "http-client")]
+pub use http_client::{
+    filter_ipv4_addrs, redact_sensitive_url, redact_urls_in_text, RustlsHttpClient,
 };
 pub use lyrics::{
     is_duration_within_tolerance, normalize_artist, normalize_title, parse_lrc,

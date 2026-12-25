@@ -605,6 +605,24 @@ impl MetadataSyncProvider for SqliteMetadataStore {
             .map_err(|err| storage_error(op, err.to_string()))?;
         Ok(Some((lines, source)))
     }
+
+    fn clear_expired_lyrics_cache(&self, now_epoch_ms: u64) -> Result<u64, PlaybackError> {
+        let op = "clear_expired_lyrics_cache";
+        if now_epoch_ms < LYRICS_CACHE_TTL_MS {
+            return Ok(0);
+        }
+
+        let cutoff = u64_to_i64(now_epoch_ms - LYRICS_CACHE_TTL_MS, op)?;
+        let conn = self.lock_conn(op)?;
+        let deleted = conn
+            .execute(
+                "DELETE FROM lyrics_cache WHERE cached_at_epoch_ms <= ?1",
+                params![cutoff],
+            )
+            .map_err(|err| storage_error(op, err.to_string()))?;
+
+        u64::try_from(deleted).map_err(|err| storage_error(op, err.to_string()))
+    }
 }
 
 impl From<&LyricsWord> for LyricsWordDto {
@@ -1454,5 +1472,98 @@ mod tests {
             store3.load_lyrics_cache(&bad_lyrics_id, 1500),
             Err(PlaybackError::StorageFailure { .. })
         ));
+    }
+
+    #[test]
+    fn clear_expired_lyrics_cache_evicts_stale_and_preserves_fresh() {
+        let store = SqliteMetadataStore::open_in_memory().expect("in-memory store");
+        let stale_a = TrackId {
+            provider: ProviderId::YouTube,
+            external_id: "stale-a".to_string(),
+        };
+        let boundary_stale = TrackId {
+            provider: ProviderId::YouTube,
+            external_id: "boundary-stale".to_string(),
+        };
+        let fresh_boundary = TrackId {
+            provider: ProviderId::YouTube,
+            external_id: "fresh-boundary".to_string(),
+        };
+        let fresh_recent = TrackId {
+            provider: ProviderId::YouTube,
+            external_id: "fresh-recent".to_string(),
+        };
+
+        let now = LYRICS_CACHE_TTL_MS + 10_000;
+        let lines = vec![LyricsLine {
+            start_ms: 0,
+            end_ms: Some(1_000),
+            text: "Line".to_string(),
+            words: None,
+        }];
+
+        store
+            .save_lyrics_cache(&stale_a, LyricsSource::Lrclib, &lines, 1_000)
+            .expect("save stale_a");
+        store
+            .save_lyrics_cache(
+                &boundary_stale,
+                LyricsSource::Lrclib,
+                &lines,
+                now - LYRICS_CACHE_TTL_MS,
+            )
+            .expect("save boundary_stale");
+        store
+            .save_lyrics_cache(
+                &fresh_boundary,
+                LyricsSource::Embedded,
+                &lines,
+                now - LYRICS_CACHE_TTL_MS + 1,
+            )
+            .expect("save fresh_boundary");
+        store
+            .save_lyrics_cache(&fresh_recent, LyricsSource::None, &[], now - 500)
+            .expect("save fresh_recent");
+
+        // Early timestamp (< LYRICS_CACHE_TTL_MS) must return 0 and delete nothing.
+        assert_eq!(
+            store
+                .clear_expired_lyrics_cache(LYRICS_CACHE_TTL_MS - 1)
+                .expect("early timestamp"),
+            0
+        );
+        assert!(store
+            .load_lyrics_cache(&stale_a, 1_500)
+            .expect("still present")
+            .is_some());
+
+        // Evict entries with age >= LYRICS_CACHE_TTL_MS.
+        let evicted = store
+            .clear_expired_lyrics_cache(now)
+            .expect("clear expired");
+        assert_eq!(evicted, 2);
+
+        assert!(store
+            .load_lyrics_cache(&stale_a, now)
+            .expect("stale_a evicted")
+            .is_none());
+        assert!(store
+            .load_lyrics_cache(&boundary_stale, now)
+            .expect("boundary_stale evicted")
+            .is_none());
+        assert_eq!(
+            store
+                .load_lyrics_cache(&fresh_boundary, now)
+                .expect("fresh_boundary kept")
+                .map(|(_, s)| s),
+            Some(LyricsSource::Embedded)
+        );
+        assert_eq!(
+            store
+                .load_lyrics_cache(&fresh_recent, now)
+                .expect("fresh_recent kept")
+                .map(|(_, s)| s),
+            Some(LyricsSource::None)
+        );
     }
 }
