@@ -65,3 +65,4 @@ Thumbs.db
 *~
 app/android/app/src/main/jniLibs/
 app/android/build/
+docs/stitch/*/code.html
