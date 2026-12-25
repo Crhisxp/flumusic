@@ -1,0 +1,671 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
+    show Uint64List;
+
+import '../screens/search_screen.dart';
+import '../screens/settings_screen.dart';
+import '../src/rust/third_party/flumusic_core/domain/types.dart';
+import '../widgets/state_views.dart';
+import 'flumusic_gateway.dart';
+import 'platform_media_bridge.dart';
+
+/// Application state controller coordinating [FlumusicGateway] and
+/// [PlatformMediaBridge] without holding domain or playback business logic.
+class FlumusicController extends ChangeNotifier {
+  FlumusicController({
+    required FlumusicGateway gateway,
+    PlatformMediaBridge? bridge,
+    Duration searchDebounce = const Duration(milliseconds: 350),
+  })  : _gateway = gateway,
+        _bridge = bridge ?? MethodChannelPlatformMediaBridge(),
+        _searchDebounce = searchDebounce;
+
+  final FlumusicGateway _gateway;
+  final PlatformMediaBridge _bridge;
+  final Duration _searchDebounce;
+
+  StreamSubscription<PlaybackState>? _playbackSub;
+  StreamSubscription<PlatformMediaEvent>? _bridgeEventsSub;
+  Timer? _searchDebounceTimer;
+  bool _disposed = false;
+
+  PlaybackState _playbackState = PlaybackState(
+    status: PlaybackStatus.idle,
+    positionMs: BigInt.zero,
+    bufferedMs: BigInt.zero,
+    durationMs: BigInt.zero,
+    repeatMode: RepeatMode.off,
+    shuffleEnabled: false,
+    audioFocusDucked: false,
+    outputLatencyMs: 0,
+  );
+
+  AudioQueue _queue = AudioQueue(
+    items: const <Track>[],
+    repeatMode: RepeatMode.off,
+    shuffleEnabled: false,
+    shuffleOrder: Uint64List(0),
+  );
+
+  bool _isPowerSaveMode = false;
+  bool _isInitialized = false;
+
+  FlumusicViewState _homeState = FlumusicViewState.loading;
+  FlumusicViewState _libraryState = FlumusicViewState.loading;
+  FlumusicViewState _searchState = FlumusicViewState.empty;
+  FlumusicViewState _lyricsState = FlumusicViewState.empty;
+  FlumusicViewState _queueState = FlumusicViewState.empty;
+
+  String? _homeErrorMessage;
+  String? _libraryErrorMessage;
+  String? _searchErrorMessage;
+  String? _lyricsErrorMessage;
+
+  List<Track> _favorites = <Track>[];
+  Set<TrackId> _favoriteIds = <TrackId>{};
+  List<Playlist> _playlists = <Playlist>[];
+  List<Track> _recentHistory = <Track>[];
+
+  String _searchQuery = '';
+  SearchFilter _searchFilter = SearchFilter.all;
+  SearchResult? _searchResult;
+  final List<String> _recentQueries = <String>[];
+
+  List<LyricsLine> _lyricsLines = <LyricsLine>[];
+  LyricsSource _lyricsSource = LyricsSource.none;
+  final Map<TrackId, (List<LyricsLine>, LyricsSource)> _lyricsCache =
+      <TrackId, (List<LyricsLine>, LyricsSource)>{};
+
+  StreamingQualityOption _selectedQuality = StreamingQualityOption.high;
+  int _lastClearedLyricsCount = 0;
+
+  PlaybackState get playbackState => _playbackState;
+  AudioQueue get queue => _queue;
+  bool get isPowerSaveMode => _isPowerSaveMode;
+  bool get isInitialized => _isInitialized;
+
+  FlumusicViewState get homeState => _homeState;
+  FlumusicViewState get libraryState => _libraryState;
+  FlumusicViewState get searchState => _searchState;
+  FlumusicViewState get lyricsState => _lyricsState;
+  FlumusicViewState get queueState => _queueState;
+
+  String? get homeErrorMessage => _homeErrorMessage;
+  String? get libraryErrorMessage => _libraryErrorMessage;
+  String? get searchErrorMessage => _searchErrorMessage;
+  String? get lyricsErrorMessage => _lyricsErrorMessage;
+
+  List<Track> get favorites => _favorites;
+  List<Playlist> get playlists => _playlists;
+  List<Track> get recentHistory => _recentHistory;
+
+  Track? get quickResumeTrack =>
+      _playbackState.currentTrack ??
+      (_recentHistory.isNotEmpty ? _recentHistory.first : null);
+
+  bool isFavorite(TrackId id) => _favoriteIds.contains(id);
+
+  String get searchQuery => _searchQuery;
+  SearchFilter get searchFilter => _searchFilter;
+  SearchResult? get searchResult => _searchResult;
+  List<String> get recentQueries => List<String>.unmodifiable(_recentQueries);
+
+  List<LyricsLine> get lyricsLines => _lyricsLines;
+  LyricsSource get lyricsSource => _lyricsSource;
+
+  StreamingQualityOption get selectedQuality => _selectedQuality;
+  int get lastClearedLyricsCount => _lastClearedLyricsCount;
+
+  Map<TrackId, Track> _knownTracksById() {
+    final Map<TrackId, Track> tracks = <TrackId, Track>{};
+    for (final Track t in _favorites) {
+      tracks[t.id] = t;
+    }
+    for (final Track t in _recentHistory) {
+      tracks.putIfAbsent(t.id, () => t);
+    }
+    for (final Track t in _queue.items) {
+      tracks.putIfAbsent(t.id, () => t);
+    }
+    final Track? current = _playbackState.currentTrack;
+    if (current != null) {
+      tracks.putIfAbsent(current.id, () => current);
+    }
+    final SearchResult? result = _searchResult;
+    if (result != null) {
+      for (final Track t in result.tracks) {
+        tracks.putIfAbsent(t.id, () => t);
+      }
+    }
+    return tracks;
+  }
+
+  Map<String, List<String>> get playlistArtworkUrls {
+    final Map<TrackId, Track> known = _knownTracksById();
+    final Map<String, List<String>> urlsByPlaylist = <String, List<String>>{};
+    for (final Playlist playlist in _playlists) {
+      final List<String> urls = <String>[];
+      for (final TrackId id in playlist.trackIds) {
+        final String? url = known[id]?.artworkUrl;
+        if (url != null && url.isNotEmpty) {
+          urls.add(url);
+          if (urls.length == 4) {
+            break;
+          }
+        }
+      }
+      urlsByPlaylist[playlist.id] = urls;
+    }
+    return urlsByPlaylist;
+  }
+
+  Map<String, BigInt> get playlistDurationsMs {
+    final Map<TrackId, Track> known = _knownTracksById();
+    final Map<String, BigInt> durations = <String, BigInt>{};
+    for (final Playlist playlist in _playlists) {
+      BigInt total = BigInt.zero;
+      for (final TrackId id in playlist.trackIds) {
+        final Track? track = known[id];
+        if (track != null) {
+          total += track.durationMs;
+        }
+      }
+      durations[playlist.id] = total;
+    }
+    return durations;
+  }
+
+  /// Initializes the Rust runtime, subscribes to playback and platform events,
+  /// loads initial library/queue state, and triggers background cache cleanup.
+  Future<void> initialize() async {
+    _isPowerSaveMode = await _bridge.isPowerSaveMode();
+    final String? dataDir = await _bridge.getAppDataDir();
+    final String dbPath = (dataDir != null && dataDir.isNotEmpty)
+        ? '$dataDir/flumusic.db'
+        : 'flumusic.db';
+
+    await _gateway.initRuntime(dbPath: dbPath);
+
+    await _playbackSub?.cancel();
+    _playbackSub = _gateway.subscribePlaybackState().listen(
+      _handlePlaybackStateUpdate,
+      onError: (Object _) {},
+    );
+
+    await _bridgeEventsSub?.cancel();
+    _bridgeEventsSub = _bridge.events.listen(
+      _handlePlatformMediaEvent,
+      onError: (Object _) {},
+    );
+
+    await Future.wait<void>(<Future<void>>[
+      refreshLibrary(),
+      _refreshPlaybackSnapshot(),
+    ]);
+
+    unawaited(_clearExpiredLyricsInBackground());
+
+    _isInitialized = true;
+    _safeNotify();
+  }
+
+  Future<void> _clearExpiredLyricsInBackground() async {
+    try {
+      await _gateway.clearExpiredLyricsCache(
+        nowEpochMs: BigInt.from(DateTime.now().millisecondsSinceEpoch),
+      );
+    } catch (_) {
+      // Non-fatal background maintenance.
+    }
+  }
+
+  Future<void> _refreshPlaybackSnapshot() async {
+    try {
+      final PlaybackState state = await _gateway.currentPlaybackState();
+      _handlePlaybackStateUpdate(state);
+    } catch (_) {
+      // Keep default idle state if runtime snapshot is unavailable.
+    }
+    await _refreshQueue();
+  }
+
+  void _handlePlaybackStateUpdate(PlaybackState state) {
+    final TrackId? prevTrackId = _playbackState.currentTrack?.id;
+    _playbackState = state;
+
+    final Track? current = state.currentTrack;
+    if (current != null) {
+      unawaited(_bridge.updatePlaybackProjection(state));
+      if (current.id != prevTrackId) {
+        unawaited(loadLyricsForCurrentTrack());
+      }
+    } else if (prevTrackId != null) {
+      _lyricsLines = <LyricsLine>[];
+      _lyricsSource = LyricsSource.none;
+      _lyricsState = FlumusicViewState.empty;
+      _lyricsErrorMessage = null;
+    }
+
+    _safeNotify();
+  }
+
+  void _handlePlatformMediaEvent(PlatformMediaEvent event) {
+    switch (event) {
+      case PlatformPlayEvent():
+        unawaited(play());
+      case PlatformPauseEvent():
+      case PlatformBecomingNoisyEvent():
+      case PlatformFocusLostEvent():
+      case PlatformFocusLostTransientEvent():
+        unawaited(pause());
+      case PlatformNextEvent():
+        unawaited(nextTrack());
+      case PlatformPreviousEvent():
+        unawaited(previousTrack());
+      case PlatformSeekToEvent(:final positionMs):
+        unawaited(seekTo(positionMs));
+      case PlatformOutputLatencyChangedEvent(:final latencyMs):
+        unawaited(_gateway.updateOutputLatencyMs(latencyMs: latencyMs));
+      case PlatformFocusDuckEvent():
+      case PlatformFocusGainEvent():
+        break;
+    }
+  }
+
+  /// Refreshes favorites, playlists, recent history, and queue state.
+  Future<void> refreshLibrary() async {
+    try {
+      final List<Track> favs = await _gateway.listFavorites();
+      final List<Playlist> lists = await _gateway.listPlaylists();
+      final List<Track> history = await _gateway.listRecentHistory(limit: 30);
+
+      _favorites = favs;
+      _favoriteIds = favs.map((Track t) => t.id).toSet();
+      _playlists = lists;
+      _recentHistory = history;
+
+      _libraryErrorMessage = null;
+      _homeErrorMessage = null;
+
+      _libraryState = (_favorites.isEmpty && _playlists.isEmpty)
+          ? FlumusicViewState.empty
+          : FlumusicViewState.active;
+      _homeState = (_recentHistory.isEmpty && _favorites.isEmpty && _playlists.isEmpty)
+          ? FlumusicViewState.empty
+          : FlumusicViewState.active;
+    } catch (error) {
+      _libraryErrorMessage = error.toString();
+      _homeErrorMessage = error.toString();
+      _libraryState = FlumusicViewState.error;
+      _homeState = FlumusicViewState.error;
+    }
+
+    await _refreshQueue();
+    _safeNotify();
+  }
+
+  Future<void> _refreshQueue() async {
+    try {
+      _queue = await _gateway.currentQueue();
+      _queueState = _queue.items.isEmpty
+          ? FlumusicViewState.empty
+          : FlumusicViewState.active;
+    } catch (_) {
+      _queueState = FlumusicViewState.empty;
+    }
+  }
+
+  Future<void> _refreshHistory() async {
+    try {
+      _recentHistory = await _gateway.listRecentHistory(limit: 30);
+      if (_recentHistory.isNotEmpty || _favorites.isNotEmpty || _playlists.isNotEmpty) {
+        _homeState = FlumusicViewState.active;
+        _homeErrorMessage = null;
+      }
+    } catch (_) {
+      // Keep existing history if refresh fails.
+    }
+  }
+
+  Future<void> playTrack(Track track) async {
+    final PlaybackState state = await _gateway.playTrack(track: track);
+    _handlePlaybackStateUpdate(state);
+    await _gateway.recordPlay(
+      track: track,
+      playedAtEpochMs: BigInt.from(DateTime.now().millisecondsSinceEpoch),
+    );
+    await Future.wait<void>(<Future<void>>[
+      _refreshQueue(),
+      _refreshHistory(),
+    ]);
+    _safeNotify();
+  }
+
+  Future<void> playTracks(List<Track> tracks, {int startIndex = 0}) async {
+    if (tracks.isEmpty) return;
+    final int clampedIndex = startIndex.clamp(0, tracks.length - 1);
+    final PlaybackState state = await _gateway.playTracks(
+      tracks: tracks,
+      startIndex: clampedIndex,
+    );
+    _handlePlaybackStateUpdate(state);
+    await _gateway.recordPlay(
+      track: tracks[clampedIndex],
+      playedAtEpochMs: BigInt.from(DateTime.now().millisecondsSinceEpoch),
+    );
+    await Future.wait<void>(<Future<void>>[
+      _refreshQueue(),
+      _refreshHistory(),
+    ]);
+    _safeNotify();
+  }
+
+  Future<void> togglePlayPause() {
+    final PlaybackStatus status = _playbackState.status;
+    if (status == PlaybackStatus.playing ||
+        status == PlaybackStatus.loading ||
+        status == PlaybackStatus.buffering) {
+      return pause();
+    }
+    return play();
+  }
+
+  Future<void> play() async {
+    final PlaybackState state = await _gateway.play();
+    _handlePlaybackStateUpdate(state);
+  }
+
+  Future<void> pause() async {
+    final PlaybackState state = await _gateway.pause();
+    _handlePlaybackStateUpdate(state);
+  }
+
+  Future<void> nextTrack() async {
+    final PlaybackState state = await _gateway.next();
+    _handlePlaybackStateUpdate(state);
+    await _refreshQueue();
+    _safeNotify();
+  }
+
+  Future<void> previousTrack() async {
+    final PlaybackState state = await _gateway.previous();
+    _handlePlaybackStateUpdate(state);
+    await _refreshQueue();
+    _safeNotify();
+  }
+
+  Future<void> seekTo(BigInt positionMs) async {
+    final PlaybackState state = await _gateway.seek(positionMs: positionMs);
+    _handlePlaybackStateUpdate(state);
+  }
+
+  Future<void> toggleShuffle() async {
+    final PlaybackState state =
+        await _gateway.setShuffle(enabled: !_playbackState.shuffleEnabled);
+    _handlePlaybackStateUpdate(state);
+    await _refreshQueue();
+    _safeNotify();
+  }
+
+  Future<void> cycleRepeatMode() async {
+    final RepeatMode nextMode = switch (_playbackState.repeatMode) {
+      RepeatMode.off => RepeatMode.all,
+      RepeatMode.all => RepeatMode.one,
+      RepeatMode.one => RepeatMode.off,
+    };
+    final PlaybackState state = await _gateway.setRepeatMode(mode: nextMode);
+    _handlePlaybackStateUpdate(state);
+    await _refreshQueue();
+    _safeNotify();
+  }
+
+  Future<void> addToQueue(Track track) async {
+    _queue = await _gateway.addToQueue(track: track);
+    _queueState =
+        _queue.items.isEmpty ? FlumusicViewState.empty : FlumusicViewState.active;
+    _safeNotify();
+  }
+
+  Future<void> insertNext(Track track) async {
+    _queue = await _gateway.insertNext(track: track);
+    _queueState =
+        _queue.items.isEmpty ? FlumusicViewState.empty : FlumusicViewState.active;
+    _safeNotify();
+  }
+
+  Future<void> removeFromQueue(int absoluteIndex) async {
+    if (absoluteIndex < 0 || absoluteIndex >= _queue.items.length) return;
+    _queue = await _gateway.removeFromQueue(index: absoluteIndex);
+    _queueState =
+        _queue.items.isEmpty ? FlumusicViewState.empty : FlumusicViewState.active;
+    _safeNotify();
+  }
+
+  Future<void> reorderUpcomingQueue(
+    int oldUpcomingIndex,
+    int newUpcomingIndex,
+  ) async {
+    final int currentIdx = _queue.currentIndex?.toInt() ?? -1;
+    final int upcomingOffset = currentIdx >= 0 ? currentIdx + 1 : 0;
+    final int fromIndex = upcomingOffset + oldUpcomingIndex;
+    final int toIndex = upcomingOffset + newUpcomingIndex;
+    if (fromIndex < 0 ||
+        fromIndex >= _queue.items.length ||
+        toIndex < 0 ||
+        toIndex >= _queue.items.length) {
+      return;
+    }
+    _queue = await _gateway.reorderQueue(
+      fromIndex: fromIndex,
+      toIndex: toIndex,
+    );
+    _queueState =
+        _queue.items.isEmpty ? FlumusicViewState.empty : FlumusicViewState.active;
+    _safeNotify();
+  }
+
+  Future<void> selectQueueTrack(int absoluteIndex) async {
+    if (absoluteIndex < 0 || absoluteIndex >= _queue.items.length) return;
+    await playTracks(_queue.items, startIndex: absoluteIndex);
+  }
+
+  void onSearchQueryChanged(String query) {
+    _searchDebounceTimer?.cancel();
+    _searchQuery = query;
+
+    final String trimmed = query.trim();
+    if (trimmed.isEmpty) {
+      _searchResult = null;
+      _searchErrorMessage = null;
+      _searchState = FlumusicViewState.empty;
+      _safeNotify();
+      return;
+    }
+
+    _searchErrorMessage = null;
+    _searchState = FlumusicViewState.loading;
+    _safeNotify();
+
+    _searchDebounceTimer = Timer(_searchDebounce, () {
+      unawaited(_executeSearch(trimmed));
+    });
+  }
+
+  void setSearchFilter(SearchFilter filter) {
+    if (_searchFilter == filter) return;
+    _searchFilter = filter;
+    _safeNotify();
+  }
+
+  void clearSearch() {
+    _searchDebounceTimer?.cancel();
+    _searchQuery = '';
+    _searchResult = null;
+    _searchErrorMessage = null;
+    _searchState = FlumusicViewState.empty;
+    _safeNotify();
+  }
+
+  Future<void> retrySearch() async {
+    final String trimmed = _searchQuery.trim();
+    if (trimmed.isEmpty) return;
+    _searchErrorMessage = null;
+    _searchState = FlumusicViewState.loading;
+    _safeNotify();
+    await _executeSearch(trimmed);
+  }
+
+  Future<void> _executeSearch(String trimmedQuery) async {
+    if (_disposed || _searchQuery.trim() != trimmedQuery) return;
+    try {
+      final SearchResult result = await _gateway.search(query: trimmedQuery);
+      if (_disposed || _searchQuery.trim() != trimmedQuery) return;
+
+      _searchResult = result;
+      _recentQueries.remove(trimmedQuery);
+      _recentQueries.insert(0, trimmedQuery);
+      if (_recentQueries.length > 10) {
+        _recentQueries.removeRange(10, _recentQueries.length);
+      }
+
+      final bool isEmpty = result.tracks.isEmpty &&
+          result.artists.isEmpty &&
+          result.albums.isEmpty;
+      _searchState =
+          isEmpty ? FlumusicViewState.empty : FlumusicViewState.active;
+      _searchErrorMessage = null;
+    } catch (error) {
+      if (_disposed || _searchQuery.trim() != trimmedQuery) return;
+      _searchErrorMessage = error.toString();
+      _searchState = FlumusicViewState.error;
+    }
+    _safeNotify();
+  }
+
+  Future<void> toggleFavorite(Track track) async {
+    if (isFavorite(track.id)) {
+      await _gateway.removeFavorite(trackId: track.id);
+    } else {
+      await _gateway.addFavorite(track: track);
+    }
+    _favorites = await _gateway.listFavorites();
+    _favoriteIds = _favorites.map((Track t) => t.id).toSet();
+    _libraryState = (_favorites.isEmpty && _playlists.isEmpty)
+        ? FlumusicViewState.empty
+        : FlumusicViewState.active;
+    _safeNotify();
+  }
+
+  Future<void> createPlaylist(String name) async {
+    await _gateway.createPlaylist(name: name);
+    _playlists = await _gateway.listPlaylists();
+    _libraryState = (_favorites.isEmpty && _playlists.isEmpty)
+        ? FlumusicViewState.empty
+        : FlumusicViewState.active;
+    _safeNotify();
+  }
+
+  Future<void> renamePlaylist(String playlistId, String name) async {
+    await _gateway.renamePlaylist(playlistId: playlistId, name: name);
+    _playlists = await _gateway.listPlaylists();
+    _safeNotify();
+  }
+
+  Future<void> deletePlaylist(String playlistId) async {
+    await _gateway.deletePlaylist(playlistId: playlistId);
+    _playlists = await _gateway.listPlaylists();
+    _libraryState = (_favorites.isEmpty && _playlists.isEmpty)
+        ? FlumusicViewState.empty
+        : FlumusicViewState.active;
+    _safeNotify();
+  }
+
+  Future<void> addTrackToPlaylist(String playlistId, Track track) async {
+    await _gateway.addTrackToPlaylist(playlistId: playlistId, track: track);
+    _playlists = await _gateway.listPlaylists();
+    _safeNotify();
+  }
+
+  Future<void> loadLyricsForCurrentTrack({bool forceRefresh = false}) async {
+    final Track? track = _playbackState.currentTrack;
+    if (track == null) {
+      _lyricsLines = <LyricsLine>[];
+      _lyricsSource = LyricsSource.none;
+      _lyricsErrorMessage = null;
+      _lyricsState = FlumusicViewState.empty;
+      _safeNotify();
+      return;
+    }
+
+    if (!forceRefresh && _lyricsCache.containsKey(track.id)) {
+      final (List<LyricsLine> cachedLines, LyricsSource cachedSource) =
+          _lyricsCache[track.id]!;
+      _lyricsLines = cachedLines;
+      _lyricsSource = cachedSource;
+      _lyricsErrorMessage = null;
+      _lyricsState = cachedLines.isEmpty
+          ? FlumusicViewState.empty
+          : FlumusicViewState.active;
+      _safeNotify();
+      return;
+    }
+
+    _lyricsErrorMessage = null;
+    _lyricsState = FlumusicViewState.loading;
+    _safeNotify();
+
+    try {
+      final (List<LyricsLine> lines, LyricsSource source) =
+          await _gateway.getLyrics(track: track);
+      if (_disposed || _playbackState.currentTrack?.id != track.id) return;
+
+      _lyricsCache[track.id] = (lines, source);
+      _lyricsLines = lines;
+      _lyricsSource = source;
+      _lyricsState =
+          lines.isEmpty ? FlumusicViewState.empty : FlumusicViewState.active;
+    } catch (error) {
+      if (_disposed || _playbackState.currentTrack?.id != track.id) return;
+      _lyricsErrorMessage = error.toString();
+      _lyricsState = FlumusicViewState.error;
+    }
+    _safeNotify();
+  }
+
+  Future<int> clearExpiredCache() async {
+    final BigInt cleared = await _gateway.clearExpiredLyricsCache(
+      nowEpochMs: BigInt.from(DateTime.now().millisecondsSinceEpoch),
+    );
+    _lastClearedLyricsCount = cleared.toInt();
+    _safeNotify();
+    return _lastClearedLyricsCount;
+  }
+
+  void setStreamingQuality(StreamingQualityOption option) {
+    if (_selectedQuality == option) return;
+    _selectedQuality = option;
+    _safeNotify();
+  }
+
+  Future<void> refreshPowerSaveMode() async {
+    _isPowerSaveMode = await _bridge.isPowerSaveMode();
+    _safeNotify();
+  }
+
+  void _safeNotify() {
+    if (!_disposed) {
+      notifyListeners();
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _searchDebounceTimer?.cancel();
+    unawaited(_playbackSub?.cancel());
+    unawaited(_bridgeEventsSub?.cancel());
+    super.dispose();
+  }
+}

@@ -1,0 +1,261 @@
+import '../src/rust/api.dart' as rust_api;
+import '../src/rust/third_party/flumusic_core/domain/types.dart';
+
+/// Gateway abstraction over the Rust FFI domain and playback runtime.
+///
+/// All domain, queue, persistence, lyrics, and playback operations in Dart
+/// delegate through this interface so UI state can be tested with fakes.
+abstract class FlumusicGateway {
+  Future<void> initRuntime({required String dbPath});
+
+  Future<SearchResult> search({required String query});
+
+  Future<(List<LyricsLine>, LyricsSource)> getLyrics({required Track track});
+
+  Future<void> addFavorite({required Track track});
+
+  Future<bool> removeFavorite({required TrackId trackId});
+
+  Future<List<Track>> listFavorites();
+
+  Future<bool> isFavorite({required TrackId trackId});
+
+  Future<Playlist> createPlaylist({required String name});
+
+  Future<Playlist> renamePlaylist({
+    required String playlistId,
+    required String name,
+  });
+
+  Future<bool> deletePlaylist({required String playlistId});
+
+  Future<Playlist> addTrackToPlaylist({
+    required String playlistId,
+    required Track track,
+  });
+
+  Future<Playlist> removeTrackFromPlaylist({
+    required String playlistId,
+    required TrackId trackId,
+  });
+
+  Future<Playlist> reorderPlaylistTracks({
+    required String playlistId,
+    required List<TrackId> orderedTrackIds,
+  });
+
+  Future<List<Playlist>> listPlaylists();
+
+  Future<void> recordPlay({
+    required Track track,
+    required BigInt playedAtEpochMs,
+  });
+
+  Future<List<Track>> listRecentHistory({required int limit});
+
+  Future<BigInt> clearExpiredLyricsCache({required BigInt nowEpochMs});
+
+  Future<PlaybackState> playTrack({required Track track});
+
+  Future<PlaybackState> playTracks({
+    required List<Track> tracks,
+    required int startIndex,
+  });
+
+  Future<AudioQueue> addToQueue({required Track track});
+
+  Future<AudioQueue> insertNext({required Track track});
+
+  Future<AudioQueue> removeFromQueue({required int index});
+
+  Future<AudioQueue> reorderQueue({
+    required int fromIndex,
+    required int toIndex,
+  });
+
+  Future<PlaybackState> updateOutputLatencyMs({required int latencyMs});
+
+  Future<PlaybackState> play();
+
+  Future<PlaybackState> pause();
+
+  Future<PlaybackState> next();
+
+  Future<PlaybackState> previous();
+
+  Future<PlaybackState> seek({required BigInt positionMs});
+
+  Future<PlaybackState> setRepeatMode({required RepeatMode mode});
+
+  Future<PlaybackState> setShuffle({required bool enabled});
+
+  Future<PlaybackState> currentPlaybackState();
+
+  Future<AudioQueue> currentQueue();
+
+  Future<PlaybackState> loadQueue({required AudioQueue queue});
+
+  Stream<PlaybackState> subscribePlaybackState();
+}
+
+/// Production [FlumusicGateway] backed by `flutter_rust_bridge` bindings.
+class RustFlumusicGateway implements FlumusicGateway {
+  const RustFlumusicGateway();
+
+  @override
+  Future<void> initRuntime({required String dbPath}) =>
+      rust_api.initRuntime(dbPath: dbPath);
+
+  @override
+  Future<SearchResult> search({required String query}) =>
+      rust_api.search(query: query);
+
+  @override
+  Future<(List<LyricsLine>, LyricsSource)> getLyrics({required Track track}) =>
+      rust_api.getLyrics(track: track);
+
+  @override
+  Future<void> addFavorite({required Track track}) =>
+      rust_api.addFavorite(track: track);
+
+  @override
+  Future<bool> removeFavorite({required TrackId trackId}) =>
+      rust_api.removeFavorite(trackId: trackId);
+
+  @override
+  Future<List<Track>> listFavorites() => rust_api.listFavorites();
+
+  @override
+  Future<bool> isFavorite({required TrackId trackId}) =>
+      rust_api.isFavorite(trackId: trackId);
+
+  @override
+  Future<Playlist> createPlaylist({required String name}) =>
+      rust_api.createPlaylist(name: name);
+
+  @override
+  Future<Playlist> renamePlaylist({
+    required String playlistId,
+    required String name,
+  }) =>
+      rust_api.renamePlaylist(playlistId: playlistId, name: name);
+
+  @override
+  Future<bool> deletePlaylist({required String playlistId}) =>
+      rust_api.deletePlaylist(playlistId: playlistId);
+
+  @override
+  Future<Playlist> addTrackToPlaylist({
+    required String playlistId,
+    required Track track,
+  }) =>
+      rust_api.addTrackToPlaylist(playlistId: playlistId, track: track);
+
+  @override
+  Future<Playlist> removeTrackFromPlaylist({
+    required String playlistId,
+    required TrackId trackId,
+  }) =>
+      rust_api.removeTrackFromPlaylist(playlistId: playlistId, trackId: trackId);
+
+  @override
+  Future<Playlist> reorderPlaylistTracks({
+    required String playlistId,
+    required List<TrackId> orderedTrackIds,
+  }) =>
+      rust_api.reorderPlaylistTracks(
+        playlistId: playlistId,
+        orderedTrackIds: orderedTrackIds,
+      );
+
+  @override
+  Future<List<Playlist>> listPlaylists() => rust_api.listPlaylists();
+
+  @override
+  Future<void> recordPlay({
+    required Track track,
+    required BigInt playedAtEpochMs,
+  }) =>
+      rust_api.recordPlay(track: track, playedAtEpochMs: playedAtEpochMs);
+
+  @override
+  Future<List<Track>> listRecentHistory({required int limit}) =>
+      rust_api.listRecentHistory(limit: limit);
+
+  @override
+  Future<BigInt> clearExpiredLyricsCache({required BigInt nowEpochMs}) =>
+      rust_api.clearExpiredLyricsCache(nowEpochMs: nowEpochMs);
+
+  @override
+  Future<PlaybackState> playTrack({required Track track}) =>
+      rust_api.playTrack(track: track);
+
+  @override
+  Future<PlaybackState> playTracks({
+    required List<Track> tracks,
+    required int startIndex,
+  }) =>
+      rust_api.playTracks(tracks: tracks, startIndex: startIndex);
+
+  @override
+  Future<AudioQueue> addToQueue({required Track track}) =>
+      rust_api.addToQueue(track: track);
+
+  @override
+  Future<AudioQueue> insertNext({required Track track}) =>
+      rust_api.insertNext(track: track);
+
+  @override
+  Future<AudioQueue> removeFromQueue({required int index}) =>
+      rust_api.removeFromQueue(index: index);
+
+  @override
+  Future<AudioQueue> reorderQueue({
+    required int fromIndex,
+    required int toIndex,
+  }) =>
+      rust_api.reorderQueue(fromIndex: fromIndex, toIndex: toIndex);
+
+  @override
+  Future<PlaybackState> updateOutputLatencyMs({required int latencyMs}) =>
+      rust_api.updateOutputLatencyMs(latencyMs: latencyMs);
+
+  @override
+  Future<PlaybackState> play() => rust_api.play();
+
+  @override
+  Future<PlaybackState> pause() => rust_api.pause();
+
+  @override
+  Future<PlaybackState> next() => rust_api.next();
+
+  @override
+  Future<PlaybackState> previous() => rust_api.previous();
+
+  @override
+  Future<PlaybackState> seek({required BigInt positionMs}) =>
+      rust_api.seek(positionMs: positionMs);
+
+  @override
+  Future<PlaybackState> setRepeatMode({required RepeatMode mode}) =>
+      rust_api.setRepeatMode(mode: mode);
+
+  @override
+  Future<PlaybackState> setShuffle({required bool enabled}) =>
+      rust_api.setShuffle(enabled: enabled);
+
+  @override
+  Future<PlaybackState> currentPlaybackState() =>
+      rust_api.currentPlaybackState();
+
+  @override
+  Future<AudioQueue> currentQueue() => rust_api.currentQueue();
+
+  @override
+  Future<PlaybackState> loadQueue({required AudioQueue queue}) =>
+      rust_api.loadQueue(queue: queue);
+
+  @override
+  Stream<PlaybackState> subscribePlaybackState() =>
+      rust_api.subscribePlaybackState();
+}

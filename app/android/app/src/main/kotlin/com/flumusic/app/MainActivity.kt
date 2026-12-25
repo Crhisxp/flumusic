@@ -1,8 +1,12 @@
 package com.flumusic.app
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.PowerManager
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -12,6 +16,7 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     private val controlChannel = "com.flumusic.app/media_control"
     private val eventsChannel = "com.flumusic.app/media_events"
+    private var requestedNotifPermission = false
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -20,6 +25,14 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "updatePlaybackProjection" -> {
+                        val isPlaying = call.argument<Boolean>("isPlaying") ?: false
+                        if (isPlaying && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            !requestedNotifPermission &&
+                            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            requestedNotifPermission = true
+                            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1001)
+                        }
                         val intent = Intent(this, FlumusicPlaybackService::class.java).apply {
                             action = FlumusicPlaybackService.ACTION_UPDATE
                             putExtra("title", call.argument<String>("title") ?: "")
@@ -28,12 +41,13 @@ class MainActivity : FlutterActivity() {
                             putExtra("durationMs", (call.argument<Number>("durationMs") ?: 0L).toLong())
                             putExtra("positionMs", (call.argument<Number>("positionMs") ?: 0L).toLong())
                             putExtra("artworkUrl", call.argument<String>("artworkUrl") ?: "")
-                            putExtra("isPlaying", call.argument<Boolean>("isPlaying") ?: false)
+                            putExtra("isPlaying", isPlaying)
                             putExtra("status", call.argument<String>("status") ?: "Idle")
                         }
                         ContextCompat.startForegroundService(this, intent)
                         result.success(null)
                     }
+                    "getAppDataDir" -> result.success(filesDir.absolutePath)
                     "stopPlaybackService" -> {
                         stopService(Intent(this, FlumusicPlaybackService::class.java))
                         result.success(null)
