@@ -107,8 +107,13 @@ jobs:
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
 
+      - name: Install cargo-binstall
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-binstall
+
       - name: Install cargo-ndk
-        uses: taiki-e/install-action@cargo-ndk
+        run: cargo binstall --no-confirm cargo-ndk
 
       - name: Setup Java
         uses: actions/setup-java@v4
@@ -209,6 +214,13 @@ jobs:
           tag_name: ${{ steps.meta.outputs.tag_name }}
           generate_release_notes: true
           prerelease: ${{ steps.meta.outputs.is_prerelease == 'true' }}
+          body: |
+            ## Instalación rápida en Android (Android 10+ / API 29+)
+
+            Descarga directamente el APK de **Assets** (no descargues `Source code (zip)`):
+            - **`flumusic-${{ steps.meta.outputs.version }}-arm64-v8a.apk`** — Recomendado para la mayoría de teléfonos Android modernos (64-bit).
+            - **`flumusic-${{ steps.meta.outputs.version }}-armeabi-v7a.apk`** — Para dispositivos Android de 32-bit.
+            - **`SHA256SUMS.txt`** — Sumas de verificación SHA-256 para validar la integridad del APK antes de instalarlo.
           files: |
             dist/flumusic-${{ steps.meta.outputs.version }}-arm64-v8a.apk
             dist/flumusic-${{ steps.meta.outputs.version }}-armeabi-v7a.apk
