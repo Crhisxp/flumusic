@@ -9,6 +9,7 @@ import '../screens/settings_screen.dart';
 import '../src/rust/third_party/flumusic_core/domain/error.dart';
 import '../src/rust/third_party/flumusic_core/domain/types.dart';
 import '../widgets/state_views.dart';
+import 'album_palette_service.dart';
 import 'flumusic_gateway.dart';
 import 'platform_media_bridge.dart';
 import 'playback_error_formatter.dart';
@@ -19,13 +20,16 @@ class FlumusicController extends ChangeNotifier {
   FlumusicController({
     required FlumusicGateway gateway,
     PlatformMediaBridge? bridge,
+    AlbumPaletteService? paletteService,
     Duration searchDebounce = const Duration(milliseconds: 350),
   })  : _gateway = gateway,
         _bridge = bridge ?? MethodChannelPlatformMediaBridge(),
+        _paletteService = paletteService ?? AlbumPaletteService(),
         _searchDebounce = searchDebounce;
 
   final FlumusicGateway _gateway;
   final PlatformMediaBridge _bridge;
+  final AlbumPaletteService _paletteService;
   final Duration _searchDebounce;
 
   StreamSubscription<PlaybackState>? _playbackSub;
@@ -83,10 +87,13 @@ class FlumusicController extends ChangeNotifier {
   StreamingQualityOption _selectedQuality = StreamingQualityOption.high;
   int _lastClearedLyricsCount = 0;
 
+  AlbumPalette _currentPalette = AlbumPalette.fallback;
+
   final ValueNotifier<int> _positionMsNotifier = ValueNotifier<int>(0);
 
   PlaybackState get playbackState => _playbackState;
   ValueListenable<int> get positionMsListenable => _positionMsNotifier;
+  AlbumPalette get currentPalette => _currentPalette;
   AudioQueue get queue => _queue;
   bool get isPowerSaveMode => _isPowerSaveMode;
   bool get isInitialized => _isInitialized;
@@ -276,16 +283,21 @@ class FlumusicController extends ChangeNotifier {
     }
 
     final Track? current = state.currentTrack;
+    final String? prevArtworkUrl = prevState.currentTrack?.artworkUrl;
     if (current != null) {
       unawaited(_bridge.updatePlaybackProjection(state));
       if (current.id != prevTrackId) {
         unawaited(loadLyricsForCurrentTrack());
+        _updatePaletteForTrack(current);
+      } else if (current.artworkUrl != prevArtworkUrl) {
+        _updatePaletteForTrack(current);
       }
     } else if (prevTrackId != null) {
       _lyricsLines = <LyricsLine>[];
       _lyricsSource = LyricsSource.none;
       _lyricsState = FlumusicViewState.empty;
       _lyricsErrorMessage = null;
+      _currentPalette = AlbumPalette.fallback;
     }
 
     // Isolate high-frequency (<= 10 Hz) positionMs/bufferedMs ticks from full
@@ -689,6 +701,37 @@ class FlumusicController extends ChangeNotifier {
       _lyricsState = FlumusicViewState.error;
     }
     _safeNotify();
+  }
+
+  void _updatePaletteForTrack(Track? track) {
+    if (track == null) {
+      _currentPalette = AlbumPalette.fallback;
+      return;
+    }
+    final String? url = track.artworkUrl?.trim();
+    if (url == null || url.isEmpty) {
+      _currentPalette = AlbumPalette.fallback;
+      return;
+    }
+
+    final AlbumPalette? cached = _paletteService.getCached(url);
+    if (cached != null) {
+      _currentPalette = cached;
+      return;
+    }
+
+    final TrackId targetId = track.id;
+    unawaited(
+      _paletteService.extractForUrl(url).then((AlbumPalette palette) {
+        if (_disposed || _playbackState.currentTrack?.id != targetId) {
+          return;
+        }
+        if (_currentPalette != palette) {
+          _currentPalette = palette;
+          _safeNotify();
+        }
+      }),
+    );
   }
 
   Future<int> clearExpiredCache() async {

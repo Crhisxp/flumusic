@@ -27,6 +27,7 @@ pub const DEFAULT_VISITOR_DATA_TTL_MS: u64 = 30 * 60 * 1_000;
 
 /// Ordered cascade of InnerTube client identities for stream resolution.
 pub const INNERTUBE_CASCADE: [InnerTubeClient; 10] = [
+    InnerTubeClient::VisionOs,
     InnerTubeClient::AndroidVr,
     InnerTubeClient::Android,
     InnerTubeClient::TvHtml5SimplyEmbeddedPlayer,
@@ -35,7 +36,6 @@ pub const INNERTUBE_CASCADE: [InnerTubeClient; 10] = [
     InnerTubeClient::Mweb,
     InnerTubeClient::WebRemix,
     InnerTubeClient::TvHtml5Simply,
-    InnerTubeClient::VisionOs,
     InnerTubeClient::Web,
 ];
 
@@ -1338,6 +1338,7 @@ mod tests {
         assert_eq!(
             INNERTUBE_CASCADE,
             [
+                InnerTubeClient::VisionOs,
                 InnerTubeClient::AndroidVr,
                 InnerTubeClient::Android,
                 InnerTubeClient::TvHtml5SimplyEmbeddedPlayer,
@@ -1346,7 +1347,6 @@ mod tests {
                 InnerTubeClient::Mweb,
                 InnerTubeClient::WebRemix,
                 InnerTubeClient::TvHtml5Simply,
-                InnerTubeClient::VisionOs,
                 InnerTubeClient::Web,
             ]
         );

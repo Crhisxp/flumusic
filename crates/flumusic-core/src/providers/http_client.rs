@@ -1,4 +1,5 @@
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use ureq::config::{Config, IpFamily};
@@ -12,6 +13,7 @@ use url::Url;
 use crate::domain::PlaybackError;
 use crate::providers::http::{
     HttpBytesResponse, HttpClient, HttpMethod, HttpRequest, HttpResponse, IpMode,
+    DEFAULT_CONNECT_TIMEOUT_MS, DEFAULT_READ_TIMEOUT_MS,
 };
 
 const MAX_BYTES_RESPONSE_SIZE: u64 = 8 * 1024 * 1024;
@@ -43,14 +45,34 @@ const SENSITIVE_QUERY_KEYS: &[&str] = &[
 ];
 
 /// Synchronous [`HttpClient`] backed by `ureq` with pure-Rust `rustls` TLS.
-#[derive(Debug, Clone, Default)]
-pub struct RustlsHttpClient;
+#[derive(Debug, Clone)]
+pub struct RustlsHttpClient {
+    auto_agent: Arc<Agent>,
+    ipv4_agent: Arc<Agent>,
+}
+
+impl Default for RustlsHttpClient {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl RustlsHttpClient {
     /// Creates a new [`RustlsHttpClient`] and ensures the `ring` TLS crypto provider is installed.
     pub fn new() -> Self {
         install_ring_crypto_provider();
-        Self
+        Self {
+            auto_agent: Arc::new(build_agent(
+                IpMode::Auto,
+                DEFAULT_CONNECT_TIMEOUT_MS,
+                DEFAULT_READ_TIMEOUT_MS,
+            )),
+            ipv4_agent: Arc::new(build_agent(
+                IpMode::ForceIpv4,
+                DEFAULT_CONNECT_TIMEOUT_MS,
+                DEFAULT_READ_TIMEOUT_MS,
+            )),
+        }
     }
 
     fn send_raw(
@@ -58,34 +80,19 @@ impl RustlsHttpClient {
         request: &HttpRequest,
         method: HttpMethod,
     ) -> Result<RawHttpResponse, PlaybackError> {
-        install_ring_crypto_provider();
-        let connect_timeout = Duration::from_millis(request.connect_timeout_ms.max(1));
-        let read_timeout = Duration::from_millis(request.read_timeout_ms.max(1));
-        let tls_config = TlsConfig::builder()
-            .provider(TlsProvider::Rustls)
-            .root_certs(RootCerts::WebPki)
-            .build();
-
-        let mut config_builder = Agent::config_builder()
-            .http_status_as_error(false)
-            .tls_config(tls_config)
-            .timeout_connect(Some(connect_timeout))
-            .timeout_recv_response(Some(read_timeout))
-            .timeout_recv_body(Some(read_timeout));
-
-        if request.ip_mode == IpMode::ForceIpv4 {
-            config_builder = config_builder.ip_family(IpFamily::Ipv4Only);
-        }
-
-        let config = config_builder.build();
-        let agent = match request.ip_mode {
-            IpMode::Auto => Agent::new_with_config(config),
-            IpMode::ForceIpv4 => Agent::with_parts(
-                config,
-                DefaultConnector::default(),
-                Ipv4OnlyResolver::default(),
-            ),
-        };
+        let connect_ms = request.connect_timeout_ms.max(1);
+        let read_ms = request.read_timeout_ms.max(1);
+        let temp_agent;
+        let agent =
+            if connect_ms == DEFAULT_CONNECT_TIMEOUT_MS && read_ms == DEFAULT_READ_TIMEOUT_MS {
+                match request.ip_mode {
+                    IpMode::Auto => self.auto_agent.as_ref(),
+                    IpMode::ForceIpv4 => self.ipv4_agent.as_ref(),
+                }
+            } else {
+                temp_agent = build_agent(request.ip_mode, connect_ms, read_ms);
+                &temp_agent
+            };
 
         let response = match method {
             HttpMethod::Get => {
@@ -201,6 +208,36 @@ impl Resolver for Ipv4OnlyResolver {
 #[allow(deprecated)] // Intentional `ring` provider for Android NDK compatibility (no `aws-lc-sys` / `cmake`).
 fn install_ring_crypto_provider() {
     let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
+fn build_agent(ip_mode: IpMode, connect_timeout_ms: u64, read_timeout_ms: u64) -> Agent {
+    let connect_timeout = Duration::from_millis(connect_timeout_ms.max(1));
+    let read_timeout = Duration::from_millis(read_timeout_ms.max(1));
+    let tls_config = TlsConfig::builder()
+        .provider(TlsProvider::Rustls)
+        .root_certs(RootCerts::WebPki)
+        .build();
+
+    let mut config_builder = Agent::config_builder()
+        .http_status_as_error(false)
+        .tls_config(tls_config)
+        .timeout_connect(Some(connect_timeout))
+        .timeout_recv_response(Some(read_timeout))
+        .timeout_recv_body(Some(read_timeout));
+
+    if ip_mode == IpMode::ForceIpv4 {
+        config_builder = config_builder.ip_family(IpFamily::Ipv4Only);
+    }
+
+    let config = config_builder.build();
+    match ip_mode {
+        IpMode::Auto => Agent::new_with_config(config),
+        IpMode::ForceIpv4 => Agent::with_parts(
+            config,
+            DefaultConnector::default(),
+            Ipv4OnlyResolver::default(),
+        ),
+    }
 }
 
 /// Filters a collection of socket addresses to keep only IPv4 addresses.
@@ -682,5 +719,76 @@ mod tests {
         assert_eq!(resp.status, 206);
         assert_eq!(resp.header("content-range"), Some("bytes 0-8/100"));
         assert_eq!(resp.body, expected);
+    }
+
+    #[test]
+    fn reuses_keep_alive_connection_across_sequential_requests_for_auto_and_ipv4() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        fn read_one_http_request(stream: &mut std::net::TcpStream) -> Option<String> {
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 512];
+            loop {
+                let n = stream.read(&mut chunk).ok()?;
+                if n == 0 {
+                    return None;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            Some(String::from_utf8_lossy(&buf).into_owned())
+        }
+
+        for ip_mode in [IpMode::Auto, IpMode::ForceIpv4] {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind 127.0.0.1:0");
+            let addr = listener.local_addr().expect("local addr");
+            let accept_count = Arc::new(AtomicUsize::new(0));
+            let accept_count_srv = Arc::clone(&accept_count);
+
+            let handle = thread::spawn(move || {
+                let (mut stream, _) = listener.accept().expect("accept first keep-alive conn");
+                accept_count_srv.fetch_add(1, Ordering::SeqCst);
+
+                let req1 = read_one_http_request(&mut stream).expect("read req1");
+                let resp1 = "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-3/8\r\nContent-Length: 4\r\n\r\nabcd";
+                stream.write_all(resp1.as_bytes()).expect("write resp1");
+                stream.flush().expect("flush resp1");
+
+                let req2 = read_one_http_request(&mut stream).expect("read req2 on same socket");
+                let resp2 = "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 4-7/8\r\nContent-Length: 4\r\nConnection: close\r\n\r\nefgh";
+                stream.write_all(resp2.as_bytes()).expect("write resp2");
+                stream.flush().expect("flush resp2");
+
+                (req1, req2)
+            });
+
+            let client = RustlsHttpClient::default().clone();
+            let _debug = format!("{client:?}");
+
+            let r1 = client
+                .get_bytes(
+                    &HttpRequest::get(format!("http://{addr}/part1"))
+                        .with_ip_mode(ip_mode)
+                        .with_header("Range", "bytes=0-3"),
+                )
+                .expect("first keep-alive request succeeds");
+            let r2 = client
+                .get_bytes(
+                    &HttpRequest::get(format!("http://{addr}/part2"))
+                        .with_ip_mode(ip_mode)
+                        .with_header("Range", "bytes=4-7"),
+                )
+                .expect("second keep-alive request reuses same TCP connection");
+
+            let (req1, req2) = handle.join().expect("server thread");
+            assert_eq!(accept_count.load(Ordering::SeqCst), 1);
+            assert_eq!(r1.body, b"abcd");
+            assert_eq!(r2.body, b"efgh");
+            assert!(req1.starts_with("GET /part1 HTTP/1.1"));
+            assert!(req2.starts_with("GET /part2 HTTP/1.1"));
+        }
     }
 }

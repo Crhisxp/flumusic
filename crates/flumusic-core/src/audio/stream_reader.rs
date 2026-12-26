@@ -11,8 +11,8 @@ use crate::providers::http::{
 };
 use crate::providers::youtube::AudioSourceProvider;
 
-/// Default HTTP Range chunk size (64 KiB) for streaming audio playback.
-pub const DEFAULT_RANGE_CHUNK_BYTES: usize = 65_536;
+/// Default HTTP Range chunk size (256 KiB) for streaming audio playback.
+pub const DEFAULT_RANGE_CHUNK_BYTES: usize = 262_144;
 
 /// Maximum number of client-exclusion renewals allowed on repeated HTTP `403` responses.
 pub const MAX_CLIENT_FALLBACK_RENEWALS: usize = 4;
@@ -50,6 +50,7 @@ pub struct RangeHttpStreamReader {
     total_len: Option<u64>,
     unseekable_stream: bool,
     logged_open: bool,
+    head_buf: Option<Vec<u8>>,
     buf: Vec<u8>,
     buf_start: u64,
     buf_cursor: usize,
@@ -63,12 +64,13 @@ impl RangeHttpStreamReader {
     pub fn new(http: Arc<dyn HttpClient>, source: StreamSource) -> Self {
         let ip_mode = stream_ip_mode(&source);
         let winning_client = stream_winning_client(&source).map(ToString::to_string);
+        let total_len = extract_clen_from_url(&source.uri);
         let has_ua = source
             .headers
             .iter()
             .any(|(k, v)| k.eq_ignore_ascii_case("user-agent") && !v.trim().is_empty());
         logging::info(&format!(
-            "stream_reader init codec={:?} sample_rate={} ch={} winning_client={} ip_mode={ip_mode:?} has_user_agent={} target={}",
+            "stream_reader init codec={:?} sample_rate={} ch={} winning_client={} ip_mode={ip_mode:?} has_user_agent={} initial_total_len={total_len:?} target={}",
             source.codec,
             source.sample_rate_hz,
             source.channels,
@@ -87,9 +89,10 @@ impl RangeHttpStreamReader {
             excluded_clients: Vec::new(),
             chunk_size: DEFAULT_RANGE_CHUNK_BYTES,
             offset: 0,
-            total_len: None,
+            total_len,
             unseekable_stream: false,
             logged_open: false,
+            head_buf: None,
             buf: Vec::new(),
             buf_start: 0,
             buf_cursor: 0,
@@ -170,12 +173,13 @@ impl RangeHttpStreamReader {
     fn apply_renewed_source(&mut self, new_source: StreamSource, next_client: Option<String>) {
         self.ip_mode = stream_ip_mode(&new_source);
         self.winning_client = next_client;
+        self.total_len = extract_clen_from_url(&new_source.uri);
         self.source = new_source;
         self.range_mode = RangeMode::Header;
         self.tried_query_range = false;
-        self.total_len = None;
         self.unseekable_stream = false;
         self.logged_open = false;
+        self.head_buf = None;
     }
 
     fn try_renew_stream(&mut self, status: u16) -> Result<bool, PlaybackError> {
@@ -286,6 +290,15 @@ impl RangeHttpStreamReader {
                 self.buf_start = self.offset;
                 self.buf_cursor = 0;
                 return Ok(false);
+            }
+        }
+
+        if let Some(ref head) = self.head_buf {
+            if self.offset < head.len() as u64 {
+                self.buf = head.clone();
+                self.buf_start = 0;
+                self.buf_cursor = usize::try_from(self.offset).unwrap_or(0);
+                return Ok(!self.buf.is_empty());
             }
         }
 
@@ -466,6 +479,13 @@ impl RangeHttpStreamReader {
                 self.buf.len(),
                 logging::summarize_url_for_log(&self.source.uri),
             ));
+        }
+
+        if self.offset == 0 && self.head_buf.is_none() && !self.buf.is_empty() {
+            let cache_len = self.buf.len().min(self.chunk_size);
+            if let Some(head_slice) = self.buf.get(..cache_len) {
+                self.head_buf = Some(head_slice.to_vec());
+            }
         }
 
         self.buf_start = self.offset;
@@ -840,7 +860,7 @@ mod tests {
             Ok(partial_resp(0, 3, 10, &payload[0..4])),
             Ok(partial_resp(4, 7, 10, &payload[4..8])),
             Ok(partial_resp(8, 9, 10, &payload[8..10])),
-            Ok(partial_resp(2, 5, 10, &payload[2..6])),
+            Ok(partial_resp(4, 7, 10, &payload[4..8])),
         ]));
 
         let mut reader =
@@ -855,14 +875,14 @@ mod tests {
         assert_eq!(reader.byte_len(), Some(10));
         assert_eq!(reader.total_len(), Some(10));
 
-        // Seek from end (-8 => offset 2) and read 4 bytes.
+        // Seek from end (-8 => offset 2): [2, 3] come from cached head_buf, [4, 5] from bytes=4-7.
         let pos = reader.seek(SeekFrom::End(-8)).unwrap();
         assert_eq!(pos, 2);
         let mut slice = [0u8; 4];
         reader.read_exact(&mut slice).unwrap();
         assert_eq!(slice, [2, 3, 4, 5]);
 
-        // Seeking backwards inside the active chunk [2..6) does not issue another HTTP request.
+        // Seeking backwards inside the active chunk [4..8) does not issue another HTTP request.
         assert_eq!(reader.seek(SeekFrom::Current(-2)).unwrap(), 4);
         let mut two = [0u8; 2];
         reader.read_exact(&mut two).unwrap();
@@ -873,7 +893,7 @@ mod tests {
         assert_eq!(recorded[0].header_value("Range"), Some("bytes=0-3"));
         assert_eq!(recorded[1].header_value("Range"), Some("bytes=4-7"));
         assert_eq!(recorded[2].header_value("Range"), Some("bytes=8-9"));
-        assert_eq!(recorded[3].header_value("Range"), Some("bytes=2-5"));
+        assert_eq!(recorded[3].header_value("Range"), Some("bytes=4-7"));
     }
 
     trait ReqHeaderExt {
@@ -1728,5 +1748,97 @@ mod tests {
         assert!(!captured[1].to_ascii_lowercase().contains("\r\nrange:"));
         assert!(captured[2].contains("range=6-11"));
         assert!(!captured[2].to_ascii_lowercase().contains("\r\nrange:"));
+    }
+
+    #[test]
+    fn default_chunk_is_256kib_prepopulates_clen_and_caches_head_buf_without_refetch() {
+        assert_eq!(DEFAULT_RANGE_CHUNK_BYTES, 262_144);
+
+        let payload: Vec<u8> = (0..16u8).collect();
+        let http = Arc::new(ScriptedHttpClient::new(vec![
+            Ok(partial_resp(0, 3, 16, &payload[0..4])),
+            Ok(partial_resp(12, 15, 16, &payload[12..16])),
+            // After seeking back to offset 0 and reading past head_buf[0..4], offset 4 is fetched.
+            Ok(partial_resp(4, 7, 16, &payload[4..8])),
+        ]));
+
+        let mut reader = RangeHttpStreamReader::new(
+            http.clone(),
+            sample_source("https://cdn.test/videoplayback?itag=140&clen=16"),
+        )
+        .with_chunk_size(4);
+
+        // Pre-populated total_len from clen= avoids extra HTTP request on SeekFrom::End before any read.
+        assert_eq!(reader.byte_len(), Some(16));
+        assert_eq!(reader.total_len(), Some(16));
+
+        let mut head = [0u8; 4];
+        reader.read_exact(&mut head).unwrap();
+        assert_eq!(head, [0, 1, 2, 3]);
+
+        // Seek near end (uses pre-populated clen=16 without extra offset-0 request).
+        assert_eq!(reader.seek(SeekFrom::End(-4)).unwrap(), 12);
+        let mut tail = [0u8; 4];
+        reader.read_exact(&mut tail).unwrap();
+        assert_eq!(tail, [12, 13, 14, 15]);
+
+        // Seek back to offset 0 and offset 2 during probe: served from head_buf with ZERO HTTP requests!
+        assert_eq!(reader.seek(SeekFrom::Start(0)).unwrap(), 0);
+        let mut head_again = [0u8; 4];
+        reader.read_exact(&mut head_again).unwrap();
+        assert_eq!(head_again, [0, 1, 2, 3]);
+
+        assert_eq!(reader.seek(SeekFrom::Start(2)).unwrap(), 2);
+        let mut sub_head = [0u8; 2];
+        reader.read_exact(&mut sub_head).unwrap();
+        assert_eq!(sub_head, [2, 3]);
+
+        // Advancing past head_buf into offset 4 triggers the next chunk fetch.
+        let mut next_chunk = [0u8; 4];
+        reader.read_exact(&mut next_chunk).unwrap();
+        assert_eq!(next_chunk, [4, 5, 6, 7]);
+
+        let reqs = http.recorded();
+        assert_eq!(reqs.len(), 3);
+        assert_eq!(reqs[0].header_value("Range"), Some("bytes=0-3"));
+        assert_eq!(reqs[1].header_value("Range"), Some("bytes=12-15"));
+        assert_eq!(reqs[2].header_value("Range"), Some("bytes=4-7"));
+    }
+
+    #[test]
+    fn renewal_clears_head_buf_and_updates_clen_from_new_source() {
+        let http = Arc::new(ScriptedHttpClient::new(vec![
+            Ok(partial_resp(0, 3, 12, b"old0")),
+            Ok(HttpBytesResponse {
+                status: 410,
+                headers: Vec::new(),
+                body: Vec::new(),
+            }),
+            Ok(partial_resp(4, 7, 20, b"new1")),
+            Ok(partial_resp(0, 3, 20, b"new0")),
+        ]));
+        let renewer = Arc::new(MockRenewer::new(Ok(sample_source(
+            "https://cdn.test/fresh?clen=20",
+        ))));
+
+        let mut reader =
+            RangeHttpStreamReader::new(http.clone(), sample_source("https://cdn.test/old?clen=12"))
+                .with_renewer(Some(renewer))
+                .with_chunk_size(4);
+
+        assert_eq!(reader.total_len(), Some(12));
+        let mut buf = [0u8; 4];
+        reader.read_exact(&mut buf).unwrap();
+        assert_eq!(&buf, b"old0");
+
+        // Next read at offset 4 gets 410 -> renews source -> clears head_buf & updates total_len to 20.
+        reader.read_exact(&mut buf).unwrap();
+        assert_eq!(&buf, b"new1");
+        assert_eq!(reader.total_len(), Some(20));
+
+        // Seeking back to 0 must NOT return stale "old0" from old head_buf; it fetches "new0".
+        reader.seek(SeekFrom::Start(0)).unwrap();
+        reader.read_exact(&mut buf).unwrap();
+        assert_eq!(&buf, b"new0");
     }
 }

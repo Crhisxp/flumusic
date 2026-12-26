@@ -4,6 +4,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../src/rust/third_party/flumusic_core/domain/types.dart';
+import '../state/album_palette_service.dart';
 import '../state/flumusic_controller.dart';
 import '../state/playback_error_formatter.dart';
 import '../theme/flumusic_theme.dart';
@@ -38,6 +39,7 @@ class AppShell extends StatefulWidget {
     this.onMiniPlayerTap,
     this.isPowerSaveMode = false,
     this.ambientColor,
+    this.ambientPalette,
     this.homeBuilder,
     this.searchBuilder,
     this.libraryBuilder,
@@ -50,6 +52,7 @@ class AppShell extends StatefulWidget {
   final VoidCallback? onMiniPlayerTap;
   final bool isPowerSaveMode;
   final Color? ambientColor;
+  final AlbumPalette? ambientPalette;
   final TabContentBuilder? homeBuilder;
   final TabContentBuilder? searchBuilder;
   final TabContentBuilder? libraryBuilder;
@@ -95,6 +98,7 @@ class _AppShellState extends State<AppShell> {
             return NowPlayingScreen(
               playbackState: playbackState,
               ambientColor: widget.ambientColor,
+              ambientPalette: widget.ambientPalette,
               isPowerSaveMode: widget.isPowerSaveMode,
               onPlayPause: widget.onPlayPause,
             );
@@ -122,6 +126,7 @@ class _AppShellState extends State<AppShell> {
                 isFavorite: currentTrack != null &&
                     controller.isFavorite(currentTrack.id),
                 ambientColor: widget.ambientColor,
+                ambientPalette: controller.currentPalette,
                 isPowerSaveMode: controller.isPowerSaveMode,
                 errorMessage: formatPlaybackError(liveState.lastError),
                 onRetry: () => unawaited(controller.play()),
@@ -195,27 +200,25 @@ class _AppShellState extends State<AppShell> {
           listenable: controller,
           builder: (BuildContext lyricsContext, _) {
             final PlaybackState liveState = controller.playbackState;
-            return ValueListenableBuilder<int>(
-              valueListenable: controller.positionMsListenable,
-              builder: (BuildContext context, int livePositionMs, _) {
-                return SyncedLyricsScreen(
-                  state: controller.lyricsState,
-                  track: liveState.currentTrack,
-                  lines: controller.lyricsLines,
-                  source: controller.lyricsSource,
-                  positionMs: BigInt.from(livePositionMs),
-                  outputLatencyMs: liveState.outputLatencyMs,
-                  ambientColor: widget.ambientColor,
-                  isPowerSaveMode: controller.isPowerSaveMode,
-                  errorMessage: controller.lyricsErrorMessage ??
-                      defaultLyricsErrorMessage,
-                  onRetry: () => unawaited(
-                    controller.loadLyricsForCurrentTrack(forceRefresh: true),
-                  ),
-                  onLineTap: (LyricsLine line) =>
-                      unawaited(controller.seekTo(line.startMs)),
-                );
-              },
+            return SyncedLyricsScreen(
+              state: controller.lyricsState,
+              track: liveState.currentTrack,
+              lines: controller.lyricsLines,
+              source: controller.lyricsSource,
+              positionMs: liveState.positionMs,
+              positionMsListenable: controller.positionMsListenable,
+              playbackStatus: liveState.status,
+              outputLatencyMs: liveState.outputLatencyMs,
+              ambientColor: widget.ambientColor,
+              ambientPalette: controller.currentPalette,
+              isPowerSaveMode: controller.isPowerSaveMode,
+              errorMessage:
+                  controller.lyricsErrorMessage ?? defaultLyricsErrorMessage,
+              onRetry: () => unawaited(
+                controller.loadLyricsForCurrentTrack(forceRefresh: true),
+              ),
+              onLineTap: (LyricsLine line) =>
+                  unawaited(controller.seekTo(line.startMs)),
             );
           },
         ),
@@ -570,6 +573,8 @@ class _AppShellState extends State<AppShell> {
     final bool isPowerSaveMode =
         controller != null ? controller.isPowerSaveMode : widget.isPowerSaveMode;
     final bool hasMiniPlayer = playbackState?.currentTrack != null;
+    final AlbumPalette? activePalette =
+        controller?.currentPalette ?? widget.ambientPalette;
 
     final reservedBottomPadding = (hasMiniPlayer
             ? FlumusicLayout.bottomOverlayInsetWithMiniPlayer
@@ -684,6 +689,7 @@ class _AppShellState extends State<AppShell> {
       backgroundColor: FlumusicColors.obsidian,
       body: AmbientBackground(
         accentColor: widget.ambientColor,
+        palette: activePalette,
         isPowerSaveMode: isPowerSaveMode,
         child: Stack(
           fit: StackFit.expand,
@@ -706,6 +712,7 @@ class _AppShellState extends State<AppShell> {
                 child: MiniPlayer(
                   playbackState: playbackState,
                   positionMsListenable: controller?.positionMsListenable,
+                  ambientPalette: activePalette,
                   onPlayPause: controller != null
                       ? () => unawaited(controller.togglePlayPause())
                       : (widget.onPlayPause ?? () {}),

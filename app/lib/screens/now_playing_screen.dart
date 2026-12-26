@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart' hide RepeatMode;
 
 import '../src/rust/third_party/flumusic_core/domain/types.dart';
+import '../state/album_palette_service.dart';
 import '../theme/flumusic_theme.dart';
 import '../theme/flumusic_tokens.dart';
 import '../widgets/ambient_background.dart';
@@ -31,6 +32,7 @@ class NowPlayingScreen extends StatefulWidget {
     this.isFavorite = false,
     this.qualityBadgeOverride,
     this.ambientColor,
+    this.ambientPalette,
     this.isPowerSaveMode = false,
     this.errorTitle = 'Playback error',
     this.errorMessage = 'Unable to play this track right now.',
@@ -65,6 +67,7 @@ class NowPlayingScreen extends StatefulWidget {
   final bool isFavorite;
   final String? qualityBadgeOverride;
   final Color? ambientColor;
+  final AlbumPalette? ambientPalette;
   final bool isPowerSaveMode;
   final String errorTitle;
   final String errorMessage;
@@ -132,8 +135,11 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
             lines: widget.lyrics,
             source: widget.lyricsSource,
             positionMs: playback?.positionMs,
+            positionMsListenable: widget.positionMsListenable,
+            playbackStatus: playback?.status ?? PlaybackStatus.paused,
             outputLatencyMs: playback?.outputLatencyMs ?? 0,
             ambientColor: widget.ambientColor,
+            ambientPalette: widget.ambientPalette,
             isPowerSaveMode: widget.isPowerSaveMode,
             onRetry: widget.onRetry,
             onClose: () => Navigator.of(routeContext).maybePop(),
@@ -236,6 +242,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
       backgroundColor: FlumusicColors.obsidian,
       body: AmbientBackground(
         accentColor: widget.ambientColor,
+        palette: widget.ambientPalette,
         isPowerSaveMode: widget.isPowerSaveMode,
         child: SafeArea(
           child: Column(

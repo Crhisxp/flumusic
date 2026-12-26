@@ -1,50 +1,100 @@
 import 'package:flutter/widgets.dart';
 
+import '../state/album_palette_service.dart';
 import '../theme/flumusic_tokens.dart';
 
-/// Deep obsidian backdrop with a restrained radial chromatic wash derived from
-/// [accentColor] so foreground text preserves high contrast.
+/// Deep obsidian backdrop with restrained layered radial washes derived from
+/// [palette] (or legacy [accentColor]) so foreground text preserves high
+/// contrast without using any GPU-heavy `BackdropFilter`.
 class AmbientBackground extends StatelessWidget {
   const AmbientBackground({
     super.key,
     required this.child,
     this.accentColor,
+    this.palette,
     this.isPowerSaveMode = false,
   });
 
+  static const Duration _transitionDuration = Duration(milliseconds: 550);
+  static const Curve _transitionCurve = Curves.easeOutCubic;
+
   final Widget child;
   final Color? accentColor;
+  final AlbumPalette? palette;
   final bool isPowerSaveMode;
 
   @override
   Widget build(BuildContext context) {
-    final Color resolvedAccent = accentColor ?? FlumusicColors.accent;
+    final bool hasPalette = palette != null;
+    final Color primaryColor =
+        palette?.primary ?? accentColor ?? FlumusicColors.accent;
+    final Color secondaryColor =
+        palette?.secondary ?? accentColor ?? FlumusicColors.accent;
+    final Color accentMutedColor =
+        palette?.accentMuted ?? accentColor ?? FlumusicColors.accent;
+
     final bool disableAnimations =
         MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     final bool staticMode = isPowerSaveMode || disableAnimations;
 
     final BoxDecoration primaryGlow = BoxDecoration(
       gradient: RadialGradient(
-        center: const Alignment(-0.4, -0.7),
-        radius: 1.1,
+        center: const Alignment(-0.45, -0.72),
+        radius: 1.15,
         colors: <Color>[
-          resolvedAccent.withValues(alpha: 0.18),
-          resolvedAccent.withValues(alpha: 0.04),
+          primaryColor.withValues(alpha: hasPalette ? 0.34 : 0.18),
+          primaryColor.withValues(alpha: hasPalette ? 0.10 : 0.04),
           const Color(0x00000000),
         ],
-        stops: const <double>[0.0, 0.45, 1.0],
+        stops: const <double>[0.0, 0.48, 1.0],
       ),
     );
 
     final BoxDecoration secondaryGlow = BoxDecoration(
       gradient: RadialGradient(
         center: const Alignment(0.75, 0.65),
-        radius: 0.9,
+        radius: 1.0,
         colors: <Color>[
-          resolvedAccent.withValues(alpha: 0.08),
+          secondaryColor.withValues(alpha: hasPalette ? 0.24 : 0.08),
           const Color(0x00000000),
         ],
         stops: const <double>[0.0, 1.0],
+      ),
+    );
+
+    final BoxDecoration mutedGlow = BoxDecoration(
+      gradient: RadialGradient(
+        center: const Alignment(0.15, 0.05),
+        radius: 0.95,
+        colors: <Color>[
+          accentMutedColor.withValues(alpha: hasPalette ? 0.16 : 0.0),
+          const Color(0x00000000),
+        ],
+        stops: const <double>[0.0, 1.0],
+      ),
+    );
+
+    final Widget staticGlow = DecoratedBox(
+      decoration: primaryGlow,
+      child: DecoratedBox(
+        decoration: secondaryGlow,
+        child: DecoratedBox(decoration: mutedGlow),
+      ),
+    );
+
+    final Widget animatedGlow = AnimatedContainer(
+      duration: _transitionDuration,
+      curve: _transitionCurve,
+      decoration: primaryGlow,
+      child: AnimatedContainer(
+        duration: _transitionDuration,
+        curve: _transitionCurve,
+        decoration: secondaryGlow,
+        child: AnimatedContainer(
+          duration: _transitionDuration,
+          curve: _transitionCurve,
+          decoration: mutedGlow,
+        ),
       ),
     );
 
@@ -55,18 +105,7 @@ class AmbientBackground extends StatelessWidget {
           Positioned.fill(
             child: IgnorePointer(
               child: RepaintBoundary(
-                child: staticMode
-                    ? DecoratedBox(decoration: primaryGlow)
-                    : AnimatedContainer(
-                        duration: FlumusicMotion.ambient,
-                        curve: FlumusicMotion.surfaceEnterCurve,
-                        decoration: primaryGlow,
-                        child: AnimatedContainer(
-                          duration: FlumusicMotion.ambient,
-                          curve: FlumusicMotion.surfaceEnterCurve,
-                          decoration: secondaryGlow,
-                        ),
-                      ),
+                child: staticMode ? staticGlow : animatedGlow,
               ),
             ),
           ),

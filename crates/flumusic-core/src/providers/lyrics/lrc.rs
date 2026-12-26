@@ -1,14 +1,26 @@
-use crate::domain::LyricsLine;
+use crate::domain::{LyricsLine, LyricsWord};
+
+struct WordSegment {
+    start_ms: u64,
+    text: String,
+}
+
+struct ParsedLrcEntry {
+    start_ms: u64,
+    text: String,
+    raw_words: Option<Vec<WordSegment>>,
+}
 
 /// Parses synchronized LRC text into sorted `LyricsLine` entries.
 ///
 /// Supports `[mm:ss.xx]` (centiseconds), `[mm:ss.xxx]` (milliseconds),
-/// `[mm:ss]` timestamps, and multiple timestamps per line.
+/// `[mm:ss]` timestamps, multiple timestamps per line, and Enhanced LRC
+/// inline word timestamps (`<mm:ss.xx>` or `<mm:ss.xxx>`).
 /// Metadata tags (e.g. `[ar:...]`, `[ti:...]`, `[al:...]`, `[offset:...]`)
 /// and blank lines are ignored. Each line's `end_ms` is set to the next line's
-/// `start_ms` (`None` for the last line). `words` is always `None` in v1.
+/// `start_ms` (`None` for the last line). Standard lines keep `words: None`.
 pub fn parse_lrc(input: &str) -> Vec<LyricsLine> {
-    let mut entries: Vec<(u64, String)> = Vec::new();
+    let mut entries: Vec<ParsedLrcEntry> = Vec::new();
 
     for raw_line in input.lines() {
         let mut rest = raw_line.trim();
@@ -31,31 +43,137 @@ pub fn parse_lrc(input: &str) -> Vec<LyricsLine> {
             rest = after_tag;
         }
 
-        let text = rest.trim();
-        if timestamps.is_empty() || text.is_empty() {
+        if timestamps.is_empty() {
             continue;
         }
 
         for start_ms in timestamps {
-            entries.push((start_ms, text.to_string()));
+            let (clean_text, raw_words) = parse_enhanced_lrc_segments(rest, start_ms);
+            if clean_text.is_empty() {
+                continue;
+            }
+            entries.push(ParsedLrcEntry {
+                start_ms,
+                text: clean_text,
+                raw_words,
+            });
         }
     }
 
-    entries.sort_by_key(|(start_ms, _)| *start_ms);
+    entries.sort_by_key(|entry| entry.start_ms);
 
     let mut iter = entries.into_iter().peekable();
     let mut lines = Vec::new();
-    while let Some((start_ms, text)) = iter.next() {
-        let end_ms = iter.peek().map(|(next_start_ms, _)| *next_start_ms);
+    while let Some(entry) = iter.next() {
+        let end_ms = iter.peek().map(|next_entry| next_entry.start_ms);
+        let words = entry
+            .raw_words
+            .map(|segments| finalize_words(&segments, end_ms));
         lines.push(LyricsLine {
-            start_ms,
+            start_ms: entry.start_ms,
             end_ms,
-            text,
-            words: None,
+            text: entry.text,
+            words,
         });
     }
 
     lines
+}
+
+fn parse_enhanced_lrc_segments(
+    rest: &str,
+    line_start_ms: u64,
+) -> (String, Option<Vec<WordSegment>>) {
+    let mut clean_text = String::with_capacity(rest.len());
+    let mut segments: Vec<WordSegment> = Vec::new();
+    let mut current_start_ms: Option<u64> = None;
+    let mut current_buf = String::new();
+    let mut has_enhanced_tags = false;
+    let mut cursor = 0usize;
+
+    while let Some(tail) = rest.get(cursor..) {
+        if tail.is_empty() {
+            break;
+        }
+        let Some(rel_open) = tail.find('<') else {
+            clean_text.push_str(tail);
+            current_buf.push_str(tail);
+            break;
+        };
+
+        if let Some(before_open) = tail.get(..rel_open) {
+            clean_text.push_str(before_open);
+            current_buf.push_str(before_open);
+        }
+
+        let tag_start = cursor + rel_open + 1;
+        let after_open = rest.get(tag_start..).unwrap_or("");
+        if let Some(rel_close) = after_open.find('>') {
+            if let Some(tag) = after_open.get(..rel_close) {
+                if let Some(ts_ms) = parse_timestamp_ms(tag.trim()) {
+                    has_enhanced_tags = true;
+                    let word_text = current_buf.trim();
+                    if let Some(prev_start) = current_start_ms {
+                        segments.push(WordSegment {
+                            start_ms: prev_start,
+                            text: word_text.to_string(),
+                        });
+                    } else if !word_text.is_empty() {
+                        segments.push(WordSegment {
+                            start_ms: line_start_ms,
+                            text: word_text.to_string(),
+                        });
+                    }
+                    current_buf.clear();
+                    current_start_ms = Some(ts_ms);
+                    cursor = tag_start + rel_close + 1;
+                    continue;
+                }
+            }
+        }
+
+        clean_text.push('<');
+        current_buf.push('<');
+        cursor = tag_start;
+    }
+
+    if !has_enhanced_tags {
+        return (clean_text.trim().to_string(), None);
+    }
+
+    if let Some(last_start) = current_start_ms {
+        segments.push(WordSegment {
+            start_ms: last_start,
+            text: current_buf.trim().to_string(),
+        });
+    }
+
+    let cleaned = clean_text.trim().to_string();
+    if cleaned.is_empty() {
+        return (String::new(), None);
+    }
+
+    (cleaned, Some(segments))
+}
+
+fn finalize_words(segments: &[WordSegment], line_end_ms: Option<u64>) -> Vec<LyricsWord> {
+    let mut words = Vec::with_capacity(segments.len());
+    for (idx, seg) in segments.iter().enumerate() {
+        if seg.text.is_empty() {
+            continue;
+        }
+        let next_ts = segments.get(idx + 1).map(|next_seg| next_seg.start_ms);
+        let end_ms = next_ts
+            .or(line_end_ms)
+            .unwrap_or(seg.start_ms)
+            .max(seg.start_ms);
+        words.push(LyricsWord {
+            start_ms: seg.start_ms,
+            end_ms,
+            text: seg.text.clone(),
+        });
+    }
+    words
 }
 
 fn parse_timestamp_ms(tag: &str) -> Option<u64> {
@@ -173,5 +291,85 @@ plain text without tag
     fn empty_input_returns_empty_vec() {
         assert!(parse_lrc("").is_empty());
         assert!(parse_lrc("   \n\n\t").is_empty());
+    }
+
+    #[test]
+    fn parses_enhanced_lrc_words_and_strips_inline_markers() {
+        let input = "\
+[00:10.00]<00:10.00>Hello <00:10.50>world <00:11.20>today
+[00:13.00]<00:13.00>Closing <00:13.450>marker <00:14.00>
+[00:15.00]Standard line without inline tags
+[00:18.00]Lead <00:18.30>trailing
+[00:20.00]Angle <tag> stays literal
+[00:21.00]<00:21.00><00:21.50>
+";
+        let lines = parse_lrc(input);
+        assert_eq!(lines.len(), 5);
+
+        assert_eq!(lines[0].start_ms, 10_000);
+        assert_eq!(lines[0].end_ms, Some(13_000));
+        assert_eq!(lines[0].text, "Hello world today");
+        assert_eq!(
+            lines[0].words,
+            Some(vec![
+                LyricsWord {
+                    start_ms: 10_000,
+                    end_ms: 10_500,
+                    text: "Hello".to_string(),
+                },
+                LyricsWord {
+                    start_ms: 10_500,
+                    end_ms: 11_200,
+                    text: "world".to_string(),
+                },
+                LyricsWord {
+                    start_ms: 11_200,
+                    end_ms: 13_000,
+                    text: "today".to_string(),
+                },
+            ])
+        );
+
+        assert_eq!(lines[1].start_ms, 13_000);
+        assert_eq!(lines[1].end_ms, Some(15_000));
+        assert_eq!(lines[1].text, "Closing marker");
+        assert_eq!(
+            lines[1].words,
+            Some(vec![
+                LyricsWord {
+                    start_ms: 13_000,
+                    end_ms: 13_450,
+                    text: "Closing".to_string(),
+                },
+                LyricsWord {
+                    start_ms: 13_450,
+                    end_ms: 14_000,
+                    text: "marker".to_string(),
+                },
+            ])
+        );
+
+        assert_eq!(lines[2].text, "Standard line without inline tags");
+        assert_eq!(lines[2].words, None);
+
+        assert_eq!(lines[3].text, "Lead trailing");
+        assert_eq!(
+            lines[3].words,
+            Some(vec![
+                LyricsWord {
+                    start_ms: 18_000,
+                    end_ms: 18_300,
+                    text: "Lead".to_string(),
+                },
+                LyricsWord {
+                    start_ms: 18_300,
+                    end_ms: 20_000,
+                    text: "trailing".to_string(),
+                },
+            ])
+        );
+
+        assert_eq!(lines[4].text, "Angle <tag> stays literal");
+        assert_eq!(lines[4].words, None);
     }
 }

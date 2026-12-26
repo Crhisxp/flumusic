@@ -1,10 +1,11 @@
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::{Decoder, DecoderOptions, CODEC_TYPE_NULL};
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
-use symphonia::core::io::{MediaSource, MediaSourceStream};
+use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 use symphonia::core::units::Time;
@@ -56,8 +57,14 @@ impl SymphoniaAudioDecoder {
         codec_hint: Option<AudioCodec>,
         error_sink: Option<Arc<Mutex<Option<PlaybackError>>>>,
     ) -> Result<Self, PlaybackError> {
+        let open_started = Instant::now();
         let byte_len = source.byte_len();
-        let mss = MediaSourceStream::new(source, Default::default());
+        let mss = MediaSourceStream::new(
+            source,
+            MediaSourceStreamOptions {
+                buffer_len: 262_144,
+            },
+        );
         let mut hint = Hint::new();
         let ext = codec_hint.and_then(codec_to_extension);
         let mime = codec_hint.map(codec_to_mime);
@@ -130,8 +137,9 @@ impl SymphoniaAudioDecoder {
                 }
             })?;
 
+        let elapsed_ms = open_started.elapsed().as_millis();
         logging::info(&format!(
-            "decoder opened codec_hint={codec_hint:?} track_id={track_id} track_codec={track_codec:?} sample_rate={track_rate:?} ch={track_channels:?}"
+            "decoder opened codec_hint={codec_hint:?} track_id={track_id} track_codec={track_codec:?} sample_rate={track_rate:?} ch={track_channels:?} elapsed_ms={elapsed_ms}"
         ));
 
         Ok(Self {
@@ -894,5 +902,91 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn open_logs_elapsed_ms_and_probe_avoids_refetching_offset_zero() {
+        let fmp4_bytes = build_fmp4_aac_stream();
+        let total = fmp4_bytes.len();
+        let requested_ranges = Arc::new(Mutex::new(Vec::<String>::new()));
+
+        struct TrackingRangeHttp {
+            bytes: Vec<u8>,
+            ranges: Arc<Mutex<Vec<String>>>,
+        }
+
+        impl HttpClient for TrackingRangeHttp {
+            fn get(&self, _request: &HttpRequest) -> Result<HttpResponse, PlaybackError> {
+                unreachable!()
+            }
+
+            fn get_bytes(&self, request: &HttpRequest) -> Result<HttpBytesResponse, PlaybackError> {
+                let total = self.bytes.len();
+                let range_val = request
+                    .headers
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case("range"))
+                    .map(|(_, v)| v.as_str())
+                    .unwrap_or("bytes=0-");
+                self.ranges.lock().unwrap().push(range_val.to_string());
+                let (_, spec) = range_val.split_once('=').unwrap();
+                let (s, e) = spec.split_once('-').unwrap();
+                let start: usize = s.parse().unwrap();
+                let end: usize = e
+                    .parse::<usize>()
+                    .unwrap_or(total.saturating_sub(1))
+                    .min(total.saturating_sub(1));
+                Ok(HttpBytesResponse {
+                    status: 206,
+                    headers: vec![
+                        ("Content-Type".to_string(), "audio/mp4".to_string()),
+                        (
+                            "Content-Range".to_string(),
+                            format!("bytes {start}-{end}/{total}"),
+                        ),
+                    ],
+                    body: self.bytes[start..=end].to_vec(),
+                })
+            }
+        }
+
+        let http = Arc::new(TrackingRangeHttp {
+            bytes: fmp4_bytes,
+            ranges: Arc::clone(&requested_ranges),
+        });
+        let source = StreamSource {
+            track_id: TrackId {
+                provider: ProviderId::YouTube,
+                external_id: "itag140-probe-fast".to_string(),
+            },
+            uri: format!("https://cdn.test/videoplayback?itag=140&clen={total}"),
+            codec: AudioCodec::Aac,
+            quality: AudioQuality::High,
+            bitrate_kbps: 128,
+            sample_rate_hz: 44_100,
+            channels: 2,
+            headers: Vec::new(),
+            expires_at_epoch_ms: None,
+            is_local: false,
+        };
+
+        let reader = RangeHttpStreamReader::new(http, source);
+        let (res, logs) = logging::capture_logs(|| {
+            SymphoniaAudioDecoder::open(Box::new(reader), Some(AudioCodec::Aac))
+        });
+        let mut decoder = res.unwrap();
+        let mut pcm = Vec::new();
+        assert!(decoder.next_pcm_chunk(&mut pcm).unwrap());
+
+        let opened_line = logs
+            .iter()
+            .map(|(_, msg)| msg.as_str())
+            .find(|msg| msg.contains("decoder opened "))
+            .expect("expected decoder opened log");
+        assert!(opened_line.contains("elapsed_ms="));
+
+        let ranges = requested_ranges.lock().unwrap();
+        assert_eq!(ranges.len(), 1);
+        assert!(ranges[0].starts_with("bytes=0-"));
     }
 }

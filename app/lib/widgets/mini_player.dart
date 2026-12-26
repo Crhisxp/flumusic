@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 
 import '../src/rust/third_party/flumusic_core/domain/types.dart';
+import '../state/album_palette_service.dart';
 import '../theme/flumusic_theme.dart';
 import '../theme/flumusic_tokens.dart';
 import 'glass_surface.dart';
@@ -14,6 +15,7 @@ class MiniPlayer extends StatelessWidget {
     required this.playbackState,
     required this.onPlayPause,
     this.positionMsListenable,
+    this.ambientPalette,
     this.onTap,
     this.isPowerSaveMode = false,
   });
@@ -21,6 +23,7 @@ class MiniPlayer extends StatelessWidget {
   final PlaybackState playbackState;
   final VoidCallback onPlayPause;
   final ValueListenable<int>? positionMsListenable;
+  final AlbumPalette? ambientPalette;
   final VoidCallback? onTap;
   final bool isPowerSaveMode;
 
@@ -48,6 +51,10 @@ class MiniPlayer extends StatelessWidget {
     }
 
     final isPlaying = playbackState.status == PlaybackStatus.playing;
+    final AlbumPalette? palette = ambientPalette;
+    final Color progressColor = palette != null
+        ? Color.lerp(palette.primary, Colors.white, 0.35)!
+        : FlumusicColors.accent;
 
     return Semantics(
       container: true,
@@ -70,6 +77,22 @@ class MiniPlayer extends StatelessWidget {
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
+                    if (palette != null)
+                      IgnorePointer(
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.centerLeft,
+                              end: Alignment.centerRight,
+                              colors: <Color>[
+                                palette.primary.withValues(alpha: 0.16),
+                                palette.accentMuted.withValues(alpha: 0.18),
+                                palette.secondary.withValues(alpha: 0.12),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
                     Padding(
                       padding: const EdgeInsets.symmetric(
                         horizontal: FlumusicSpacing.sm + 4,
@@ -111,14 +134,14 @@ class MiniPlayer extends StatelessWidget {
                               child: Center(
                                 child: Semantics(
                                   label: 'Buffering',
-                                  child: const SizedBox(
+                                  child: SizedBox(
                                     width: 20,
                                     height: 20,
                                     child: CircularProgressIndicator(
                                       strokeWidth: 2.2,
                                       valueColor:
                                           AlwaysStoppedAnimation<Color>(
-                                        FlumusicColors.accent,
+                                        progressColor,
                                       ),
                                     ),
                                   ),
@@ -151,9 +174,8 @@ class MiniPlayer extends StatelessWidget {
                                 return LinearProgressIndicator(
                                   value: _progressValueFor(positionMs),
                                   minHeight: 2,
-                                  valueColor:
-                                      const AlwaysStoppedAnimation<Color>(
-                                    FlumusicColors.accent,
+                                  valueColor: AlwaysStoppedAnimation<Color>(
+                                    progressColor,
                                   ),
                                   backgroundColor:
                                       FlumusicColors.onSurface.withValues(
@@ -167,8 +189,8 @@ class MiniPlayer extends StatelessWidget {
                                 playbackState.positionMs.toInt(),
                               ),
                               minHeight: 2,
-                              valueColor: const AlwaysStoppedAnimation<Color>(
-                                FlumusicColors.accent,
+                              valueColor: AlwaysStoppedAnimation<Color>(
+                                progressColor,
                               ),
                               backgroundColor:
                                   FlumusicColors.onSurface.withValues(

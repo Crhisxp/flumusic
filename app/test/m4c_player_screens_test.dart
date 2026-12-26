@@ -383,15 +383,16 @@ void main() {
         expect(find.text('Dancing through the quiet dark'), findsOneWidget);
         expect(find.text('Lyrics by LRCLIB'), findsOneWidget);
 
-        // Active line (index 1) has displayLgMobile style and is not blurred.
+        // Active line (index 1) has displayLgMobile style; no ImageFiltered blur is used.
         final Text activeText =
             tester.widget<Text>(find.text('Echoes calling out your name'));
         expect(
           activeText.style?.fontSize,
           FlumusicTypography.displayLgMobile.fontSize,
         );
-        // Inactive lines use ImageFiltered blur when effects are enabled.
-        expect(find.byType(ImageFiltered), findsNWidgets(2));
+        // GPU-friendly ShaderMask replaces expensive ImageFiltered blur.
+        expect(find.byType(ImageFiltered), findsNothing);
+        expect(find.byType(ShaderMask), findsOneWidget);
 
         await tester.tap(find.text('Dancing through the quiet dark'));
         await tester.pump();
