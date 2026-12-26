@@ -12,6 +12,7 @@ class GlassSurface extends StatelessWidget {
     required this.child,
     this.borderRadius = FlumusicRadius.base,
     this.blurSigma = 16.0,
+    this.useBlur = true,
     this.isPowerSaveMode = false,
     this.backgroundColor,
     this.borderColor = FlumusicColors.glassBorder,
@@ -22,6 +23,7 @@ class GlassSurface extends StatelessWidget {
   final Widget child;
   final double borderRadius;
   final double blurSigma;
+  final bool useBlur;
   final bool isPowerSaveMode;
   final Color? backgroundColor;
   final Color borderColor;
@@ -34,7 +36,7 @@ class GlassSurface extends StatelessWidget {
     final bool disableAnimations =
         MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     final bool useFallback =
-        isPowerSaveMode || disableAnimations || effectiveSigma <= 0.0;
+        !useBlur || isPowerSaveMode || disableAnimations || effectiveSigma <= 0.0;
     final BorderRadius resolvedRadius = BorderRadius.circular(borderRadius);
 
     if (useFallback) {

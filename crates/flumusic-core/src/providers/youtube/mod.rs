@@ -4,11 +4,17 @@ pub mod resilience;
 
 use crate::domain::{PlaybackError, ProviderId, SearchResult, StreamSource, TrackId};
 
-pub use client::YouTubeAudioSourceProvider;
+pub use client::{
+    YouTubeAudioSourceProvider, YouTubeSessionConfig, DEFAULT_CLIENT_BLACKLIST_TTL_MS,
+};
 pub use innertube::{
-    build_innertube_request, build_player_payload, build_search_payload, extract_expire_epoch_ms,
-    parse_player_response, parse_search_response, InnerTubeClient, INNERTUBE_BASE_URL,
-    INNERTUBE_CASCADE, INNERTUBE_PLAYER_PATH, INNERTUBE_SEARCH_PATH,
+    build_innertube_request, build_innertube_request_with_options, build_player_payload,
+    build_player_payload_with_context, build_search_payload, build_visitor_id_payload,
+    extract_expire_epoch_ms, parse_player_response, parse_player_response_with_diagnostics,
+    parse_search_response, parse_sw_js_data_visitor_data, parse_visitor_id_response,
+    InnerTubeClient, PlayerResponseDiagnostics, DEFAULT_VISITOR_DATA_TTL_MS, INNERTUBE_BASE_URL,
+    INNERTUBE_CASCADE, INNERTUBE_PLAYER_PATH, INNERTUBE_SEARCH_PATH, INNERTUBE_VISITOR_ID_PATH,
+    YOUTUBE_SW_JS_DATA_PATH,
 };
 pub use resilience::{
     backoff_delay_ms, clamp_jitter, is_stream_usable, is_transient_status, parse_retry_after_ms,
@@ -23,9 +29,67 @@ pub trait AudioSourceProvider: Send + Sync {
     fn provider_id(&self) -> ProviderId;
     fn search(&self, query: &str) -> Result<SearchResult, PlaybackError>;
     fn resolve_stream(&self, track_id: &TrackId) -> Result<StreamSource, PlaybackError>;
+    fn resolve_stream_excluding(
+        &self,
+        track_id: &TrackId,
+        excluded_clients: &[&str],
+    ) -> Result<StreamSource, PlaybackError> {
+        let _ = excluded_clients;
+        self.resolve_stream(track_id)
+    }
 }
 
 /// Optional proof-of-origin token provider injected into InnerTube Web requests.
 pub trait PoTokenProvider: Send + Sync {
     fn fetch_po_token(&self, video_id: &str) -> Result<Option<String>, PlaybackError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::{AudioCodec, AudioQuality};
+
+    struct DefaultExcludingProvider;
+
+    impl AudioSourceProvider for DefaultExcludingProvider {
+        fn provider_id(&self) -> ProviderId {
+            ProviderId::YouTube
+        }
+
+        fn search(&self, _query: &str) -> Result<SearchResult, PlaybackError> {
+            Ok(SearchResult {
+                tracks: Vec::new(),
+                artists: Vec::new(),
+                albums: Vec::new(),
+            })
+        }
+
+        fn resolve_stream(&self, track_id: &TrackId) -> Result<StreamSource, PlaybackError> {
+            Ok(StreamSource {
+                track_id: track_id.clone(),
+                uri: "https://cdn.test/default".to_string(),
+                codec: AudioCodec::Aac,
+                quality: AudioQuality::High,
+                bitrate_kbps: 128,
+                sample_rate_hz: 44_100,
+                channels: 2,
+                headers: Vec::new(),
+                expires_at_epoch_ms: None,
+                is_local: false,
+            })
+        }
+    }
+
+    #[test]
+    fn default_resolve_stream_excluding_delegates_to_resolve_stream() {
+        let provider = DefaultExcludingProvider;
+        let track_id = TrackId {
+            provider: ProviderId::YouTube,
+            external_id: "vid-default".to_string(),
+        };
+        let src = provider
+            .resolve_stream_excluding(&track_id, &["ANDROID_VR"])
+            .unwrap();
+        assert_eq!(src.uri, "https://cdn.test/default");
+    }
 }

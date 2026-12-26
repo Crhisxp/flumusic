@@ -1,4 +1,6 @@
 // ignore: deprecated_member_use
+import 'package:flutter/foundation.dart' show ValueListenable;
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
 import '../src/rust/third_party/flumusic_core/domain/types.dart';
@@ -11,12 +13,14 @@ class MiniPlayer extends StatelessWidget {
     super.key,
     required this.playbackState,
     required this.onPlayPause,
+    this.positionMsListenable,
     this.onTap,
     this.isPowerSaveMode = false,
   });
 
   final PlaybackState playbackState;
   final VoidCallback onPlayPause;
+  final ValueListenable<int>? positionMsListenable;
   final VoidCallback? onTap;
   final bool isPowerSaveMode;
 
@@ -24,16 +28,15 @@ class MiniPlayer extends StatelessWidget {
       playbackState.status == PlaybackStatus.buffering ||
       playbackState.status == PlaybackStatus.loading;
 
-  double? get _progressValue {
+  double? _progressValueFor(int positionMs) {
     if (_isBuffering) {
       return null;
     }
     if (playbackState.durationMs <= BigInt.zero) {
       return 0.0;
     }
-    final ratio =
-        playbackState.positionMs.toDouble() /
-        playbackState.durationMs.toDouble();
+    final double ratio =
+        positionMs.toDouble() / playbackState.durationMs.toDouble();
     return ratio.clamp(0.0, 1.0);
   }
 
@@ -52,6 +55,7 @@ class MiniPlayer extends StatelessWidget {
       button: onTap != null,
       child: GlassSurface(
         borderRadius: FlumusicRadius.lg,
+        useBlur: false,
         isPowerSaveMode: isPowerSaveMode,
         padding: EdgeInsets.zero,
         child: SizedBox(
@@ -140,16 +144,37 @@ class MiniPlayer extends StatelessWidget {
                       left: 0,
                       right: 0,
                       bottom: 0,
-                      child: LinearProgressIndicator(
-                        value: _progressValue,
-                        minHeight: 2,
-                        valueColor: const AlwaysStoppedAnimation<Color>(
-                          FlumusicColors.accent,
-                        ),
-                        backgroundColor: FlumusicColors.onSurface.withValues(
-                          alpha: 0.12,
-                        ),
-                      ),
+                      child: positionMsListenable != null
+                          ? ValueListenableBuilder<int>(
+                              valueListenable: positionMsListenable!,
+                              builder: (BuildContext context, int positionMs, _) {
+                                return LinearProgressIndicator(
+                                  value: _progressValueFor(positionMs),
+                                  minHeight: 2,
+                                  valueColor:
+                                      const AlwaysStoppedAnimation<Color>(
+                                    FlumusicColors.accent,
+                                  ),
+                                  backgroundColor:
+                                      FlumusicColors.onSurface.withValues(
+                                    alpha: 0.12,
+                                  ),
+                                );
+                              },
+                            )
+                          : LinearProgressIndicator(
+                              value: _progressValueFor(
+                                playbackState.positionMs.toInt(),
+                              ),
+                              minHeight: 2,
+                              valueColor: const AlwaysStoppedAnimation<Color>(
+                                FlumusicColors.accent,
+                              ),
+                              backgroundColor:
+                                  FlumusicColors.onSurface.withValues(
+                                alpha: 0.12,
+                              ),
+                            ),
                     ),
                   ],
                 ),

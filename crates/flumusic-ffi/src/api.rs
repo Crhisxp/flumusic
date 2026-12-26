@@ -2,15 +2,31 @@ use flumusic_core::domain::{
     AudioQueue, LyricsLine, LyricsSource, PlaybackError, PlaybackState, Playlist, RepeatMode,
     SearchResult, StreamSource, Track, TrackId,
 };
+use flumusic_core::logging;
 
 use crate::frb_generated::StreamSink;
 use crate::runtime::{
     wall_clock_epoch_ms, with_runtime_result, FfiRuntime, FrbStateSink, RuntimeHandle,
 };
 
+fn observe_api<T>(op: &str, res: Result<T, PlaybackError>) -> Result<T, PlaybackError> {
+    crate::logger::ensure_initialized();
+    if let Err(ref err) = res {
+        logging::error(&format!(
+            "api::{op} PlaybackError variant={} detail={}",
+            logging::playback_error_variant(err),
+            logging::redact_sensitive_text(&err.to_string()),
+        ));
+    }
+    res
+}
+
 /// Initializes the global runtime with an on-disk SQLite database and default providers.
 pub fn init_runtime(db_path: String) -> Result<(), PlaybackError> {
-    with_runtime_result(|rt| rt.init_runtime(&db_path))
+    observe_api(
+        "init_runtime",
+        with_runtime_result(|rt| rt.init_runtime(&db_path)),
+    )
 }
 
 /// Searches for tracks using the configured audio source provider.
@@ -18,9 +34,11 @@ pub fn init_runtime(db_path: String) -> Result<(), PlaybackError> {
 /// Releases the global runtime mutex before performing network I/O and enforces
 /// [`crate::runtime::MAX_CONCURRENT_SEARCHES`].
 pub fn search(query: String) -> Result<SearchResult, PlaybackError> {
-    let (provider, limiter) = with_runtime_result(FfiRuntime::search_handle)?;
+    crate::logger::ensure_initialized();
+    let (provider, limiter) =
+        observe_api("search", with_runtime_result(FfiRuntime::search_handle))?;
     let _permit = limiter.acquire();
-    provider.search(&query)
+    observe_api("search", provider.search(&query))
 }
 
 /// Fetches synchronized lyrics (cache-first with provider fallback).
@@ -28,9 +46,11 @@ pub fn search(query: String) -> Result<SearchResult, PlaybackError> {
 /// Releases the global runtime mutex before performing network I/O and enforces
 /// [`crate::runtime::MAX_CONCURRENT_LYRICS`].
 pub fn get_lyrics(track: Track) -> Result<(Vec<LyricsLine>, LyricsSource), PlaybackError> {
-    let (provider, limiter) = with_runtime_result(FfiRuntime::lyrics_handle)?;
+    crate::logger::ensure_initialized();
+    let (provider, limiter) =
+        observe_api("get_lyrics", with_runtime_result(FfiRuntime::lyrics_handle))?;
     let _permit = limiter.acquire();
-    provider.fetch_lyrics(&track)
+    observe_api("get_lyrics", provider.fetch_lyrics(&track))
 }
 
 /// Adds or updates a track in the user's favorites.
@@ -119,79 +139,97 @@ pub fn clear_expired_lyrics_cache(now_epoch_ms: u64) -> Result<u64, PlaybackErro
 
 /// Replaces the queue with a single `track` and starts playback via the producer worker.
 pub fn play_track(track: Track) -> Result<PlaybackState, PlaybackError> {
-    RuntimeHandle::global().play_track(track)
+    observe_api("play_track", RuntimeHandle::global().play_track(track))
 }
 
 /// Replaces the queue with `tracks` starting at `start_index` and starts playback.
 pub fn play_tracks(tracks: Vec<Track>, start_index: u32) -> Result<PlaybackState, PlaybackError> {
-    RuntimeHandle::global().play_tracks(tracks, start_index)
+    observe_api(
+        "play_tracks",
+        RuntimeHandle::global().play_tracks(tracks, start_index),
+    )
 }
 
 /// Appends `track` to the end of the queue.
 pub fn add_to_queue(track: Track) -> Result<AudioQueue, PlaybackError> {
-    RuntimeHandle::global().add_to_queue(track)
+    observe_api("add_to_queue", RuntimeHandle::global().add_to_queue(track))
 }
 
 /// Inserts `track` immediately after the current track in the queue.
 pub fn insert_next(track: Track) -> Result<AudioQueue, PlaybackError> {
-    RuntimeHandle::global().insert_next(track)
+    observe_api("insert_next", RuntimeHandle::global().insert_next(track))
 }
 
 /// Removes the track at `index` from the queue.
 pub fn remove_from_queue(index: u32) -> Result<AudioQueue, PlaybackError> {
-    RuntimeHandle::global().remove_from_queue(index)
+    observe_api(
+        "remove_from_queue",
+        RuntimeHandle::global().remove_from_queue(index),
+    )
 }
 
 /// Moves a track from `from_index` to `to_index` in the queue.
 pub fn reorder_queue(from_index: u32, to_index: u32) -> Result<AudioQueue, PlaybackError> {
-    RuntimeHandle::global().reorder_queue(from_index, to_index)
+    observe_api(
+        "reorder_queue",
+        RuntimeHandle::global().reorder_queue(from_index, to_index),
+    )
 }
 
 /// Updates the reported output pipeline latency in milliseconds.
 pub fn update_output_latency_ms(latency_ms: u32) -> Result<PlaybackState, PlaybackError> {
-    RuntimeHandle::global().update_output_latency_ms(latency_ms)
+    observe_api(
+        "update_output_latency_ms",
+        RuntimeHandle::global().update_output_latency_ms(latency_ms),
+    )
 }
 
 /// Starts or resumes playback of the current queue track.
 pub fn play() -> Result<PlaybackState, PlaybackError> {
-    RuntimeHandle::global().play()
+    observe_api("play", RuntimeHandle::global().play())
 }
 
 /// Pauses playback.
 pub fn pause() -> Result<PlaybackState, PlaybackError> {
-    RuntimeHandle::global().pause()
+    observe_api("pause", RuntimeHandle::global().pause())
 }
 
 /// Advances playback to the next track in the queue.
 pub fn next() -> Result<PlaybackState, PlaybackError> {
-    RuntimeHandle::global().next()
+    observe_api("next", RuntimeHandle::global().next())
 }
 
 /// Moves playback to the previous track in the queue.
 pub fn previous() -> Result<PlaybackState, PlaybackError> {
-    RuntimeHandle::global().previous()
+    observe_api("previous", RuntimeHandle::global().previous())
 }
 
 /// Seeks playback to `position_ms` (clamped to current track duration).
 pub fn seek(position_ms: u64) -> Result<PlaybackState, PlaybackError> {
-    RuntimeHandle::global().seek(position_ms)
+    observe_api("seek", RuntimeHandle::global().seek(position_ms))
 }
 
 /// Updates the active [`RepeatMode`].
 pub fn set_repeat_mode(mode: RepeatMode) -> Result<PlaybackState, PlaybackError> {
-    with_runtime_result(|rt| {
-        let now_ms = rt.now_ms();
-        rt.set_repeat_mode(mode, now_ms)
-    })
+    observe_api(
+        "set_repeat_mode",
+        with_runtime_result(|rt| {
+            let now_ms = rt.now_ms();
+            rt.set_repeat_mode(mode, now_ms)
+        }),
+    )
 }
 
 /// Enables or disables shuffle playback.
 pub fn set_shuffle(enabled: bool) -> Result<PlaybackState, PlaybackError> {
-    with_runtime_result(|rt| {
-        let now_ms = rt.now_ms();
-        let seed = now_ms.wrapping_add(u64::try_from(rt.current_queue().len()).unwrap_or(0));
-        rt.set_shuffle(enabled, seed, now_ms)
-    })
+    observe_api(
+        "set_shuffle",
+        with_runtime_result(|rt| {
+            let now_ms = rt.now_ms();
+            let seed = now_ms.wrapping_add(u64::try_from(rt.current_queue().len()).unwrap_or(0));
+            rt.set_shuffle(enabled, seed, now_ms)
+        }),
+    )
 }
 
 /// Returns the current [`PlaybackState`] snapshot.

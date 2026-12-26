@@ -244,6 +244,7 @@ class FlumusicErrorCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return GlassSurface(
+      useBlur: false,
       isPowerSaveMode: isPowerSaveMode,
       padding: const EdgeInsets.all(FlumusicSpacing.lg),
       child: Column(

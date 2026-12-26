@@ -1,3 +1,5 @@
+use std::sync::{Arc, Mutex};
+
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::{Decoder, DecoderOptions, CODEC_TYPE_NULL};
 use symphonia::core::errors::Error as SymphoniaError;
@@ -8,6 +10,7 @@ use symphonia::core::probe::Hint;
 use symphonia::core::units::Time;
 
 use crate::domain::{AudioCodec, PlaybackError};
+use crate::logging;
 
 use super::ring_buffer::{DEFAULT_CHANNELS, DEFAULT_SAMPLE_RATE_HZ};
 
@@ -35,6 +38,7 @@ pub struct SymphoniaAudioDecoder {
     track_id: u32,
     codec_hint: Option<AudioCodec>,
     sample_buf: Option<SampleBuffer<f32>>,
+    error_sink: Option<Arc<Mutex<Option<PlaybackError>>>>,
 }
 
 impl SymphoniaAudioDecoder {
@@ -43,23 +47,51 @@ impl SymphoniaAudioDecoder {
         source: Box<dyn MediaSource>,
         codec_hint: Option<AudioCodec>,
     ) -> Result<Self, PlaybackError> {
+        Self::open_with_error_sink(source, codec_hint, None)
+    }
+
+    /// Probes and opens `source` with an optional container/codec hint and shared I/O error sink.
+    pub fn open_with_error_sink(
+        source: Box<dyn MediaSource>,
+        codec_hint: Option<AudioCodec>,
+        error_sink: Option<Arc<Mutex<Option<PlaybackError>>>>,
+    ) -> Result<Self, PlaybackError> {
+        let byte_len = source.byte_len();
         let mss = MediaSourceStream::new(source, Default::default());
         let mut hint = Hint::new();
-        if let Some(ext) = codec_hint.and_then(codec_to_extension) {
+        let ext = codec_hint.and_then(codec_to_extension);
+        let mime = codec_hint.map(codec_to_mime);
+        if let Some(ext) = ext {
             hint.with_extension(ext);
         }
+        if let Some(mime) = mime {
+            hint.mime_type(mime);
+        }
+
+        logging::info(&format!(
+            "decoder open codec_hint={codec_hint:?} ext={ext:?} mime={mime:?} initial_byte_len={byte_len:?}"
+        ));
+
+        let format_opts = FormatOptions {
+            enable_gapless: true,
+            ..Default::default()
+        };
 
         let probed = symphonia::default::get_probe()
-            .format(
-                &hint,
-                mss,
-                &FormatOptions::default(),
-                &MetadataOptions::default(),
-            )
-            .map_err(|err| PlaybackError::DecodeFailed {
-                codec: codec_hint,
-                detail: format!("failed to probe audio container: {err}"),
-                recoverable: false,
+            .format(&hint, mss, &format_opts, &MetadataOptions::default())
+            .map_err(|err| {
+                let err_str = logging::redact_sensitive_text(&err.to_string());
+                logging::error(&format!(
+                    "decoder probe_failed codec_hint={codec_hint:?} reason={err_str}"
+                ));
+                if let Some(underlying) = take_error_from_sink(&error_sink) {
+                    return underlying;
+                }
+                PlaybackError::DecodeFailed {
+                    codec: codec_hint,
+                    detail: format!("failed to probe audio container: {err_str}"),
+                    recoverable: false,
+                }
             })?;
 
         let format = probed.format;
@@ -67,20 +99,40 @@ impl SymphoniaAudioDecoder {
             .tracks()
             .iter()
             .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
-            .ok_or_else(|| PlaybackError::DecodeFailed {
-                codec: codec_hint,
-                detail: "no supported audio track found in container".to_string(),
-                recoverable: false,
+            .ok_or_else(|| {
+                logging::error(&format!(
+                    "decoder no_audio_track codec_hint={codec_hint:?} track_count={}",
+                    format.tracks().len()
+                ));
+                PlaybackError::DecodeFailed {
+                    codec: codec_hint,
+                    detail: "no supported audio track found in container".to_string(),
+                    recoverable: false,
+                }
             })?;
 
         let track_id = track.id;
+        let track_codec = track.codec_params.codec;
+        let track_rate = track.codec_params.sample_rate;
+        let track_channels = track.codec_params.channels.map(|c| c.count());
+
         let decoder = symphonia::default::get_codecs()
             .make(&track.codec_params, &DecoderOptions::default())
-            .map_err(|err| PlaybackError::DecodeFailed {
-                codec: codec_hint,
-                detail: format!("failed to initialize decoder: {err}"),
-                recoverable: false,
+            .map_err(|err| {
+                let err_str = logging::redact_sensitive_text(&err.to_string());
+                logging::error(&format!(
+                    "decoder codec_init_failed codec_hint={codec_hint:?} track_codec={track_codec:?} sample_rate={track_rate:?} ch={track_channels:?} reason={err_str}"
+                ));
+                PlaybackError::DecodeFailed {
+                    codec: codec_hint,
+                    detail: format!("failed to initialize decoder: {err_str}"),
+                    recoverable: false,
+                }
             })?;
+
+        logging::info(&format!(
+            "decoder opened codec_hint={codec_hint:?} track_id={track_id} track_codec={track_codec:?} sample_rate={track_rate:?} ch={track_channels:?}"
+        ));
 
         Ok(Self {
             format,
@@ -88,6 +140,7 @@ impl SymphoniaAudioDecoder {
             track_id,
             codec_hint,
             sample_buf: None,
+            error_sink,
         })
     }
 }
@@ -109,9 +162,17 @@ impl AudioDecoder for SymphoniaAudioDecoder {
                     continue;
                 }
                 Err(err) => {
+                    let err_str = logging::redact_sensitive_text(&err.to_string());
+                    logging::error(&format!(
+                        "decoder demux_packet_failed codec_hint={:?} reason={err_str}",
+                        self.codec_hint
+                    ));
+                    if let Some(underlying) = take_error_from_sink(&self.error_sink) {
+                        return Err(underlying);
+                    }
                     return Err(PlaybackError::DecodeFailed {
                         codec: self.codec_hint,
-                        detail: format!("demuxer packet error: {err}"),
+                        detail: format!("demuxer packet error: {err_str}"),
                         recoverable: false,
                     });
                 }
@@ -133,9 +194,14 @@ impl AudioDecoder for SymphoniaAudioDecoder {
                     continue;
                 }
                 Err(err) => {
+                    let err_str = logging::redact_sensitive_text(&err.to_string());
+                    logging::error(&format!(
+                        "decoder decode_packet_failed codec_hint={:?} reason={err_str}",
+                        self.codec_hint
+                    ));
                     return Err(PlaybackError::DecodeFailed {
                         codec: self.codec_hint,
-                        detail: format!("decoder error: {err}"),
+                        detail: format!("decoder error: {err_str}"),
                         recoverable: false,
                     });
                 }
@@ -176,10 +242,20 @@ impl AudioDecoder for SymphoniaAudioDecoder {
                     track_id: Some(self.track_id),
                 },
             )
-            .map_err(|err| PlaybackError::DecodeFailed {
-                codec: self.codec_hint,
-                detail: format!("seek failed at {position_ms} ms: {err}"),
-                recoverable: true,
+            .map_err(|err| {
+                let err_str = logging::redact_sensitive_text(&err.to_string());
+                logging::warn(&format!(
+                    "decoder seek_failed codec_hint={:?} position_ms={position_ms} reason={err_str}",
+                    self.codec_hint
+                ));
+                if let Some(underlying) = take_error_from_sink(&self.error_sink) {
+                    return underlying;
+                }
+                PlaybackError::DecodeFailed {
+                    codec: self.codec_hint,
+                    detail: format!("seek failed at {position_ms} ms: {err_str}"),
+                    recoverable: true,
+                }
             })?;
         self.decoder.reset();
         Ok(())
@@ -267,6 +343,22 @@ fn codec_to_extension(codec: AudioCodec) -> Option<&'static str> {
         AudioCodec::Pcm => Some("wav"),
         AudioCodec::Opus => Some("webm"),
     }
+}
+
+fn codec_to_mime(codec: AudioCodec) -> &'static str {
+    match codec {
+        AudioCodec::Aac => "audio/mp4",
+        AudioCodec::Mp3 => "audio/mpeg",
+        AudioCodec::Flac => "audio/flac",
+        AudioCodec::Pcm => "audio/wav",
+        AudioCodec::Opus => "audio/webm",
+    }
+}
+
+fn take_error_from_sink(sink: &Option<Arc<Mutex<Option<PlaybackError>>>>) -> Option<PlaybackError> {
+    let sink = sink.as_ref()?;
+    let mut guard = sink.lock().unwrap_or_else(|e| e.into_inner());
+    guard.take()
 }
 
 #[cfg(test)]
@@ -463,5 +555,344 @@ mod tests {
         assert!(out.is_empty());
         convert_to_stereo_48k(&[0.5], 2, 48_000, &mut out);
         assert!(out.is_empty());
+    }
+
+    fn mp4_box(box_type: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let len = u32::try_from(8 + payload.len()).unwrap();
+        let mut out = Vec::with_capacity(len as usize);
+        out.extend_from_slice(&len.to_be_bytes());
+        out.extend_from_slice(box_type);
+        out.extend_from_slice(payload);
+        out
+    }
+
+    fn mp4_full_box(box_type: &[u8; 4], version: u8, flags: u32, payload: &[u8]) -> Vec<u8> {
+        let mut full = Vec::with_capacity(4 + payload.len());
+        let vf = (u32::from(version) << 24) | (flags & 0x00FF_FFFF);
+        full.extend_from_slice(&vf.to_be_bytes());
+        full.extend_from_slice(payload);
+        mp4_box(box_type, &full)
+    }
+
+    /// Builds a minimal valid fragmented MP4 (fMP4 / `itag 140`-style `ftyp` + `moov`/`mvex` +
+    /// `moof`/`mdat`) containing silent stereo 44.1 kHz AAC-LC (`mp4a.40.2`) frames.
+    fn build_fmp4_aac_stream() -> Vec<u8> {
+        // Minimal valid silent stereo AAC-LC raw_data_block (CPE + END).
+        const SILENT_AAC_FRAME: [u8; 6] = [0x21, 0x10, 0x04, 0x60, 0x8c, 0x1c];
+
+        // ftyp: major_brand="dash", minor=0, compat=["iso6", "mp41"]
+        let mut ftyp_payload = Vec::new();
+        ftyp_payload.extend_from_slice(b"dash");
+        ftyp_payload.extend_from_slice(&0u32.to_be_bytes());
+        ftyp_payload.extend_from_slice(b"iso6mp41");
+        let ftyp = mp4_box(b"ftyp", &ftyp_payload);
+
+        // mvhd (v0): 96 bytes payload
+        let mut mvhd_payload = vec![0u8; 96];
+        mvhd_payload[8..12].copy_from_slice(&44_100u32.to_be_bytes());
+        mvhd_payload[12..16].copy_from_slice(&2_048u32.to_be_bytes());
+        mvhd_payload[16..20].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+        mvhd_payload[20..22].copy_from_slice(&0x0100u16.to_be_bytes());
+        mvhd_payload[32..36].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+        mvhd_payload[48..52].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+        mvhd_payload[64..68].copy_from_slice(&0x4000_0000u32.to_be_bytes());
+        mvhd_payload[92..96].copy_from_slice(&2u32.to_be_bytes());
+        let mvhd = mp4_full_box(b"mvhd", 0, 0, &mvhd_payload);
+
+        // tkhd (v0): 80 bytes payload
+        let mut tkhd_payload = vec![0u8; 80];
+        tkhd_payload[8..12].copy_from_slice(&1u32.to_be_bytes()); // track_id = 1
+        tkhd_payload[16..20].copy_from_slice(&2_048u32.to_be_bytes());
+        tkhd_payload[32..34].copy_from_slice(&0x0100u16.to_be_bytes());
+        tkhd_payload[36..40].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+        tkhd_payload[52..56].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+        tkhd_payload[68..72].copy_from_slice(&0x4000_0000u32.to_be_bytes());
+        let tkhd = mp4_full_box(b"tkhd", 0, 1, &tkhd_payload);
+
+        // mdhd (v0): 20 bytes payload
+        let mut mdhd_payload = vec![0u8; 20];
+        mdhd_payload[8..12].copy_from_slice(&44_100u32.to_be_bytes());
+        mdhd_payload[12..16].copy_from_slice(&2_048u32.to_be_bytes());
+        mdhd_payload[16..18].copy_from_slice(&0x55C4u16.to_be_bytes());
+        let mdhd = mp4_full_box(b"mdhd", 0, 0, &mdhd_payload);
+
+        // hdlr (v0): sound handler
+        let mut hdlr_payload = vec![0u8; 21];
+        hdlr_payload[4..8].copy_from_slice(b"soun");
+        let hdlr = mp4_full_box(b"hdlr", 0, 0, &hdlr_payload);
+
+        // smhd (v0): 4 bytes
+        let smhd = mp4_full_box(b"smhd", 0, 0, &[0u8; 4]);
+
+        // dinf -> dref -> url
+        let url_box = mp4_full_box(b"url ", 0, 1, &[]);
+        let mut dref_payload = Vec::new();
+        dref_payload.extend_from_slice(&1u32.to_be_bytes());
+        dref_payload.extend_from_slice(&url_box);
+        let dref = mp4_full_box(b"dref", 0, 0, &dref_payload);
+        let dinf = mp4_box(b"dinf", &dref);
+
+        // esds with AudioSpecificConfig = [0x12, 0x10] (AAC-LC, 44100 Hz, Stereo)
+        let esds_payload: Vec<u8> = vec![
+            0x03, 25, 0x00, 0x01, 0x00, // ES_Descriptor
+            0x04, 17, 0x40, 0x15, 0x00, 0x00, 0x00, // DecoderConfigDescriptor
+            0x00, 0x01, 0xF4, 0x00, // maxBitrate
+            0x00, 0x01, 0xF4, 0x00, // avgBitrate
+            0x05, 0x02, 0x12, 0x10, // DecoderSpecificInfo (AAC-LC 44.1kHz 2ch)
+            0x06, 0x01, 0x02, // SLConfigDescriptor
+        ];
+        let esds = mp4_full_box(b"esds", 0, 0, &esds_payload);
+
+        // mp4a sample entry (28 bytes + esds)
+        let mut mp4a_payload = vec![0u8; 28];
+        mp4a_payload[6..8].copy_from_slice(&1u16.to_be_bytes()); // data_ref_index = 1
+        mp4a_payload[16..18].copy_from_slice(&2u16.to_be_bytes()); // channels = 2
+        mp4a_payload[18..20].copy_from_slice(&16u16.to_be_bytes()); // sample_size = 16
+        mp4a_payload[24..28].copy_from_slice(&(44_100u32 << 16).to_be_bytes());
+        mp4a_payload.extend_from_slice(&esds);
+        let mp4a = mp4_box(b"mp4a", &mp4a_payload);
+
+        let mut stsd_payload = Vec::new();
+        stsd_payload.extend_from_slice(&1u32.to_be_bytes());
+        stsd_payload.extend_from_slice(&mp4a);
+        let stsd = mp4_full_box(b"stsd", 0, 0, &stsd_payload);
+        let stts = mp4_full_box(b"stts", 0, 0, &0u32.to_be_bytes());
+        let stsc = mp4_full_box(b"stsc", 0, 0, &0u32.to_be_bytes());
+        let stsz = mp4_full_box(b"stsz", 0, 0, &[0u8; 8]);
+        let stco = mp4_full_box(b"stco", 0, 0, &0u32.to_be_bytes());
+
+        let mut stbl_payload = Vec::new();
+        stbl_payload.extend_from_slice(&stsd);
+        stbl_payload.extend_from_slice(&stts);
+        stbl_payload.extend_from_slice(&stsc);
+        stbl_payload.extend_from_slice(&stsz);
+        stbl_payload.extend_from_slice(&stco);
+        let stbl = mp4_box(b"stbl", &stbl_payload);
+
+        let mut minf_payload = Vec::new();
+        minf_payload.extend_from_slice(&smhd);
+        minf_payload.extend_from_slice(&dinf);
+        minf_payload.extend_from_slice(&stbl);
+        let minf = mp4_box(b"minf", &minf_payload);
+
+        let mut mdia_payload = Vec::new();
+        mdia_payload.extend_from_slice(&mdhd);
+        mdia_payload.extend_from_slice(&hdlr);
+        mdia_payload.extend_from_slice(&minf);
+        let mdia = mp4_box(b"mdia", &mdia_payload);
+
+        let mut trak_payload = Vec::new();
+        trak_payload.extend_from_slice(&tkhd);
+        trak_payload.extend_from_slice(&mdia);
+        let trak = mp4_box(b"trak", &trak_payload);
+
+        // mvex -> trex
+        let mut trex_payload = Vec::new();
+        trex_payload.extend_from_slice(&1u32.to_be_bytes()); // track_id = 1
+        trex_payload.extend_from_slice(&1u32.to_be_bytes()); // default_sample_description_index
+        trex_payload.extend_from_slice(&1_024u32.to_be_bytes()); // default_sample_duration
+        trex_payload.extend_from_slice(&0u32.to_be_bytes()); // default_sample_size
+        trex_payload.extend_from_slice(&0u32.to_be_bytes()); // default_sample_flags
+        let trex = mp4_full_box(b"trex", 0, 0, &trex_payload);
+        let mvex = mp4_box(b"mvex", &trex);
+
+        let mut moov_payload = Vec::new();
+        moov_payload.extend_from_slice(&mvhd);
+        moov_payload.extend_from_slice(&trak);
+        moov_payload.extend_from_slice(&mvex);
+        let moov = mp4_box(b"moov", &moov_payload);
+
+        // moof: mfhd + traf(tfhd + trun)
+        let mfhd = mp4_full_box(b"mfhd", 0, 0, &1u32.to_be_bytes());
+        // tfhd flags = 0x020000 (default-base-is-moof)
+        let tfhd = mp4_full_box(b"tfhd", 0, 0x02_0000, &1u32.to_be_bytes());
+        // First build trun with placeholder data_offset to know exact moof size.
+        let sample_size = u32::try_from(SILENT_AAC_FRAME.len()).unwrap();
+        let make_moof = |data_offset: i32| {
+            let mut trun_payload = Vec::new();
+            trun_payload.extend_from_slice(&2u32.to_be_bytes()); // sample_count = 2
+            trun_payload.extend_from_slice(&data_offset.to_be_bytes());
+            trun_payload.extend_from_slice(&sample_size.to_be_bytes());
+            trun_payload.extend_from_slice(&sample_size.to_be_bytes());
+            // flags = 0x000201 (data_offset_present | sample_size_present)
+            let trun = mp4_full_box(b"trun", 0, 0x00_0201, &trun_payload);
+            let mut traf_payload = Vec::new();
+            traf_payload.extend_from_slice(&tfhd);
+            traf_payload.extend_from_slice(&trun);
+            let traf = mp4_box(b"traf", &traf_payload);
+            let mut moof_payload = Vec::new();
+            moof_payload.extend_from_slice(&mfhd);
+            moof_payload.extend_from_slice(&traf);
+            mp4_box(b"moof", &moof_payload)
+        };
+
+        let moof_len = i32::try_from(make_moof(0).len()).unwrap();
+        let moof = make_moof(moof_len + 8); // right after mdat header (8 bytes)
+
+        let mut mdat_payload = Vec::new();
+        mdat_payload.extend_from_slice(&SILENT_AAC_FRAME);
+        mdat_payload.extend_from_slice(&SILENT_AAC_FRAME);
+        let mdat = mp4_box(b"mdat", &mdat_payload);
+
+        let mut out = Vec::new();
+        out.extend_from_slice(&ftyp);
+        out.extend_from_slice(&moov);
+        out.extend_from_slice(&moof);
+        out.extend_from_slice(&mdat);
+        out
+    }
+
+    #[test]
+    fn decodes_fmp4_aac_itag140_through_range_reader_with_user_agent() {
+        let fmp4_bytes = build_fmp4_aac_stream();
+        let recorded_user_agents = Arc::new(std::sync::Mutex::new(Vec::<Option<String>>::new()));
+
+        struct RecordingRangeHttp {
+            bytes: Vec<u8>,
+            user_agents: Arc<std::sync::Mutex<Vec<Option<String>>>>,
+        }
+
+        impl HttpClient for RecordingRangeHttp {
+            fn get(&self, _request: &HttpRequest) -> Result<HttpResponse, PlaybackError> {
+                unreachable!()
+            }
+
+            fn get_bytes(&self, request: &HttpRequest) -> Result<HttpBytesResponse, PlaybackError> {
+                let ua = request
+                    .headers
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case("user-agent"))
+                    .map(|(_, v)| v.clone());
+                self.user_agents.lock().unwrap().push(ua);
+
+                let total = self.bytes.len();
+                let range_val = request
+                    .headers
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case("range"))
+                    .map(|(_, v)| v.as_str())
+                    .unwrap_or("bytes=0-");
+                let (_, spec) = range_val.split_once('=').unwrap();
+                let (s, e) = spec.split_once('-').unwrap();
+                let start: usize = s.parse().unwrap();
+                let end: usize = e
+                    .parse::<usize>()
+                    .unwrap_or(total.saturating_sub(1))
+                    .min(total.saturating_sub(1));
+                Ok(HttpBytesResponse {
+                    status: 206,
+                    headers: vec![
+                        ("Content-Type".to_string(), "audio/mp4".to_string()),
+                        (
+                            "Content-Range".to_string(),
+                            format!("bytes {start}-{end}/{total}"),
+                        ),
+                    ],
+                    body: self.bytes[start..=end].to_vec(),
+                })
+            }
+        }
+
+        let http = Arc::new(RecordingRangeHttp {
+            bytes: fmp4_bytes,
+            user_agents: Arc::clone(&recorded_user_agents),
+        });
+        let source = StreamSource {
+            track_id: TrackId {
+                provider: ProviderId::YouTube,
+                external_id: "itag140-test".to_string(),
+            },
+            uri: "https://cdn.test/videoplayback?itag=140".to_string(),
+            codec: AudioCodec::Aac,
+            quality: AudioQuality::High,
+            bitrate_kbps: 128,
+            sample_rate_hz: 44_100,
+            channels: 2,
+            headers: vec![("User-Agent".to_string(), "TestInnerTubeUA/1.0".to_string())],
+            expires_at_epoch_ms: None,
+            is_local: false,
+        };
+
+        let error_sink = Arc::new(Mutex::new(None));
+        let reader = RangeHttpStreamReader::new(http, source)
+            .with_chunk_size(128)
+            .with_error_sink(Some(Arc::clone(&error_sink)));
+        let mut decoder = SymphoniaAudioDecoder::open_with_error_sink(
+            Box::new(reader),
+            Some(AudioCodec::Aac),
+            Some(error_sink),
+        )
+        .unwrap();
+
+        let mut total_samples = 0usize;
+        let mut pcm = Vec::new();
+        while decoder.next_pcm_chunk(&mut pcm).unwrap() {
+            assert_eq!(pcm.len() % 2, 0);
+            total_samples += pcm.len();
+        }
+        assert!(total_samples > 0);
+        decoder.seek_ms(0).unwrap();
+        assert!(decoder.next_pcm_chunk(&mut pcm).unwrap());
+
+        let uas = recorded_user_agents.lock().unwrap();
+        assert!(!uas.is_empty());
+        assert!(uas
+            .iter()
+            .all(|ua| ua.as_deref() == Some("TestInnerTubeUA/1.0")));
+    }
+
+    #[test]
+    fn open_with_error_sink_preserves_underlying_stream_expired_error() {
+        struct Always403Http;
+        impl HttpClient for Always403Http {
+            fn get(&self, _request: &HttpRequest) -> Result<HttpResponse, PlaybackError> {
+                unreachable!()
+            }
+            fn get_bytes(
+                &self,
+                _request: &HttpRequest,
+            ) -> Result<HttpBytesResponse, PlaybackError> {
+                Ok(HttpBytesResponse {
+                    status: 403,
+                    headers: Vec::new(),
+                    body: Vec::new(),
+                })
+            }
+        }
+
+        let source = StreamSource {
+            track_id: TrackId {
+                provider: ProviderId::YouTube,
+                external_id: "expired-fmp4".to_string(),
+            },
+            uri: "https://cdn.test/videoplayback?itag=140".to_string(),
+            codec: AudioCodec::Aac,
+            quality: AudioQuality::High,
+            bitrate_kbps: 128,
+            sample_rate_hz: 44_100,
+            channels: 2,
+            headers: Vec::new(),
+            expires_at_epoch_ms: None,
+            is_local: false,
+        };
+
+        let error_sink = Arc::new(Mutex::new(None));
+        let reader = RangeHttpStreamReader::new(Arc::new(Always403Http), source)
+            .with_error_sink(Some(Arc::clone(&error_sink)));
+        let err = SymphoniaAudioDecoder::open_with_error_sink(
+            Box::new(reader),
+            Some(AudioCodec::Aac),
+            Some(error_sink),
+        )
+        .err()
+        .expect("403 must fail");
+
+        assert!(matches!(
+            err,
+            PlaybackError::StreamExpired {
+                recoverable: true,
+                ..
+            }
+        ));
     }
 }

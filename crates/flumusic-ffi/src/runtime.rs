@@ -13,6 +13,7 @@ use flumusic_core::domain::{
     AudioCodec, AudioQuality, AudioQueue, LyricsLine, LyricsSource, PlaybackError, PlaybackState,
     PlaybackStatus, Playlist, RepeatMode, SearchResult, StreamSource, Track, TrackId,
 };
+use flumusic_core::logging;
 use flumusic_core::providers::{
     AudioSourceProvider, CompositeLyricsProvider, HttpClient, LrclibProvider, LyricsProvider,
     ResolutionLimiter, RustlsHttpClient, YouTubeAudioSourceProvider,
@@ -87,9 +88,15 @@ impl DecoderFactory for SymphoniaDecoderFactory {
         source: &StreamSource,
         renewer: Option<Arc<dyn AudioSourceProvider>>,
     ) -> Result<Box<dyn AudioDecoder>, PlaybackError> {
+        let error_sink = Arc::new(Mutex::new(None));
         let reader = RangeHttpStreamReader::new(Arc::clone(&self.http), source.clone())
-            .with_renewer(renewer);
-        let decoder = SymphoniaAudioDecoder::open(Box::new(reader), Some(source.codec))?;
+            .with_renewer(renewer)
+            .with_error_sink(Some(Arc::clone(&error_sink)));
+        let decoder = SymphoniaAudioDecoder::open_with_error_sink(
+            Box::new(reader),
+            Some(source.codec),
+            Some(error_sink),
+        )?;
         Ok(Box::new(decoder))
     }
 }
@@ -154,6 +161,7 @@ impl FfiRuntime {
     /// Storage and providers are initialized lazily in-memory on first access unless
     /// [`Self::init_runtime`] or [`Self::configure_providers`] is called first.
     pub fn new() -> Self {
+        crate::logger::ensure_initialized();
         let backend = create_platform_backend();
         let engine = AudioEngine::with_default_config(backend, NoOpDspProcessor {});
         let initial_status = engine.state().status;
@@ -554,6 +562,11 @@ impl FfiRuntime {
 
     /// Records a playback error, transitions to [`PlaybackStatus::Error`], and emits immediately.
     pub fn report_error(&mut self, error: PlaybackError, now_ms: u64) -> PlaybackState {
+        logging::error(&format!(
+            "runtime report_error variant={} detail={}",
+            logging::playback_error_variant(&error),
+            logging::redact_sensitive_text(&error.to_string()),
+        ));
         self.engine.report_error(error, now_ms);
         let _ = self.engine.take_emitted_states();
         self.emit_current(now_ms, true);
@@ -817,6 +830,7 @@ impl RuntimeHandle {
 
     /// Returns a handle to the global process-wide runtime.
     pub fn global() -> &'static Self {
+        crate::logger::ensure_initialized();
         static RUNTIME: OnceLock<RuntimeHandle> = OnceLock::new();
         RUNTIME.get_or_init(|| RuntimeHandle::new(FfiRuntime::new()))
     }
@@ -1057,6 +1071,11 @@ fn report_worker_error(
     if worker_epoch.load(Ordering::SeqCst) != epoch {
         return;
     }
+    logging::error(&format!(
+        "worker PlaybackError variant={} detail={}",
+        logging::playback_error_variant(&error),
+        logging::redact_sensitive_text(&error.to_string()),
+    ));
     let _ = handle.with(|rt| {
         if rt.worker_epoch.load(Ordering::SeqCst) == epoch {
             let now_ms = rt.now_ms();
@@ -1218,7 +1237,14 @@ fn run_producer_worker(
                     #[cfg(target_os = "android")]
                     {
                         let now_ms = rt.now_ms();
-                        let _ = rt.pump_output(now_ms);
+                        if let Err(err) = rt.pump_output(now_ms) {
+                            logging::error(&format!(
+                                "worker pump_output failed variant={} detail={}",
+                                logging::playback_error_variant(&err),
+                                logging::redact_sensitive_text(&err.to_string()),
+                            ));
+                            return None;
+                        }
                     }
                     let next_candidate = rt.engine.should_trigger_gapless_preload().cloned();
                     Some((pushed, next_candidate))
@@ -1261,7 +1287,14 @@ fn run_producer_worker(
             #[cfg(target_os = "android")]
             {
                 let now_ms = rt.now_ms();
-                let _ = rt.pump_output(now_ms);
+                if let Err(err) = rt.pump_output(now_ms) {
+                    logging::error(&format!(
+                        "worker eof pump_output failed variant={} detail={}",
+                        logging::playback_error_variant(&err),
+                        logging::redact_sensitive_text(&err.to_string()),
+                    ));
+                    return None;
+                }
             }
             let status = rt.engine.state().status;
             let has_next = rt.engine.queue().peek_next().is_some();

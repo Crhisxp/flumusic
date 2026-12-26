@@ -6,10 +6,12 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
 
 import '../screens/search_screen.dart';
 import '../screens/settings_screen.dart';
+import '../src/rust/third_party/flumusic_core/domain/error.dart';
 import '../src/rust/third_party/flumusic_core/domain/types.dart';
 import '../widgets/state_views.dart';
 import 'flumusic_gateway.dart';
 import 'platform_media_bridge.dart';
+import 'playback_error_formatter.dart';
 
 /// Application state controller coordinating [FlumusicGateway] and
 /// [PlatformMediaBridge] without holding domain or playback business logic.
@@ -81,7 +83,10 @@ class FlumusicController extends ChangeNotifier {
   StreamingQualityOption _selectedQuality = StreamingQualityOption.high;
   int _lastClearedLyricsCount = 0;
 
+  final ValueNotifier<int> _positionMsNotifier = ValueNotifier<int>(0);
+
   PlaybackState get playbackState => _playbackState;
+  ValueListenable<int> get positionMsListenable => _positionMsNotifier;
   AudioQueue get queue => _queue;
   bool get isPowerSaveMode => _isPowerSaveMode;
   bool get isInitialized => _isInitialized;
@@ -191,13 +196,21 @@ class FlumusicController extends ChangeNotifier {
     await _playbackSub?.cancel();
     _playbackSub = _gateway.subscribePlaybackState().listen(
       _handlePlaybackStateUpdate,
-      onError: (Object _) {},
+      onError: (Object error) {
+        debugPrint(
+          '[Flumusic] playbackState stream error: ${sanitizeErrorForLog(error)}',
+        );
+      },
     );
 
     await _bridgeEventsSub?.cancel();
     _bridgeEventsSub = _bridge.events.listen(
       _handlePlatformMediaEvent,
-      onError: (Object _) {},
+      onError: (Object error) {
+        debugPrint(
+          '[Flumusic] platformMediaEvents stream error: ${sanitizeErrorForLog(error)}',
+        );
+      },
     );
 
     await Future.wait<void>(<Future<void>>[
@@ -216,8 +229,10 @@ class FlumusicController extends ChangeNotifier {
       await _gateway.clearExpiredLyricsCache(
         nowEpochMs: BigInt.from(DateTime.now().millisecondsSinceEpoch),
       );
-    } catch (_) {
-      // Non-fatal background maintenance.
+    } catch (error) {
+      debugPrint(
+        '[Flumusic] clearExpiredLyricsCache failed: ${sanitizeErrorForLog(error)}',
+      );
     }
   }
 
@@ -225,15 +240,40 @@ class FlumusicController extends ChangeNotifier {
     try {
       final PlaybackState state = await _gateway.currentPlaybackState();
       _handlePlaybackStateUpdate(state);
-    } catch (_) {
-      // Keep default idle state if runtime snapshot is unavailable.
+    } catch (error) {
+      debugPrint(
+        '[Flumusic] refreshPlaybackSnapshot failed: ${sanitizeErrorForLog(error)}',
+      );
     }
     await _refreshQueue();
   }
 
+  static bool _onlyProgressChanged(PlaybackState prev, PlaybackState next) {
+    return prev.status == next.status &&
+        prev.currentTrack == next.currentTrack &&
+        prev.durationMs == next.durationMs &&
+        prev.queueIndex == next.queueIndex &&
+        prev.repeatMode == next.repeatMode &&
+        prev.shuffleEnabled == next.shuffleEnabled &&
+        prev.audioFocusDucked == next.audioFocusDucked &&
+        prev.outputLatencyMs == next.outputLatencyMs &&
+        prev.activeCodec == next.activeCodec &&
+        prev.activeQuality == next.activeQuality &&
+        prev.lastError == next.lastError;
+  }
+
   void _handlePlaybackStateUpdate(PlaybackState state) {
-    final TrackId? prevTrackId = _playbackState.currentTrack?.id;
+    final PlaybackState prevState = _playbackState;
+    final TrackId? prevTrackId = prevState.currentTrack?.id;
+    final PlaybackError? prevError = prevState.lastError;
     _playbackState = state;
+    _positionMsNotifier.value = state.positionMs.toInt();
+
+    if (state.lastError != null && state.lastError != prevError) {
+      debugPrint(
+        '[Flumusic] playback error: ${sanitizeErrorForLog(state.lastError)}',
+      );
+    }
 
     final Track? current = state.currentTrack;
     if (current != null) {
@@ -246,6 +286,12 @@ class FlumusicController extends ChangeNotifier {
       _lyricsSource = LyricsSource.none;
       _lyricsState = FlumusicViewState.empty;
       _lyricsErrorMessage = null;
+    }
+
+    // Isolate high-frequency (<= 10 Hz) positionMs/bufferedMs ticks from full
+    // controller rebuilds so only progress indicators and time labels repaint.
+    if (_onlyProgressChanged(prevState, state) && current?.id == prevTrackId) {
+      return;
     }
 
     _safeNotify();
@@ -296,8 +342,12 @@ class FlumusicController extends ChangeNotifier {
           ? FlumusicViewState.empty
           : FlumusicViewState.active;
     } catch (error) {
-      _libraryErrorMessage = error.toString();
-      _homeErrorMessage = error.toString();
+      final String formatted = formatLibraryError(error);
+      debugPrint(
+        '[Flumusic] refreshLibrary failed: ${sanitizeErrorForLog(error)}',
+      );
+      _libraryErrorMessage = formatted;
+      _homeErrorMessage = formatted;
       _libraryState = FlumusicViewState.error;
       _homeState = FlumusicViewState.error;
     }
@@ -312,7 +362,10 @@ class FlumusicController extends ChangeNotifier {
       _queueState = _queue.items.isEmpty
           ? FlumusicViewState.empty
           : FlumusicViewState.active;
-    } catch (_) {
+    } catch (error) {
+      debugPrint(
+        '[Flumusic] refreshQueue failed: ${sanitizeErrorForLog(error)}',
+      );
       _queueState = FlumusicViewState.empty;
     }
   }
@@ -324,8 +377,10 @@ class FlumusicController extends ChangeNotifier {
         _homeState = FlumusicViewState.active;
         _homeErrorMessage = null;
       }
-    } catch (_) {
-      // Keep existing history if refresh fails.
+    } catch (error) {
+      debugPrint(
+        '[Flumusic] refreshHistory failed: ${sanitizeErrorForLog(error)}',
+      );
     }
   }
 
@@ -538,7 +593,8 @@ class FlumusicController extends ChangeNotifier {
       _searchErrorMessage = null;
     } catch (error) {
       if (_disposed || _searchQuery.trim() != trimmedQuery) return;
-      _searchErrorMessage = error.toString();
+      debugPrint('[Flumusic] search failed: ${sanitizeErrorForLog(error)}');
+      _searchErrorMessage = formatSearchError(error);
       _searchState = FlumusicViewState.error;
     }
     _safeNotify();
@@ -628,7 +684,8 @@ class FlumusicController extends ChangeNotifier {
           lines.isEmpty ? FlumusicViewState.empty : FlumusicViewState.active;
     } catch (error) {
       if (_disposed || _playbackState.currentTrack?.id != track.id) return;
-      _lyricsErrorMessage = error.toString();
+      debugPrint('[Flumusic] getLyrics failed: ${sanitizeErrorForLog(error)}');
+      _lyricsErrorMessage = formatLyricsError(error);
       _lyricsState = FlumusicViewState.error;
     }
     _safeNotify();
@@ -664,6 +721,7 @@ class FlumusicController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _searchDebounceTimer?.cancel();
+    _positionMsNotifier.dispose();
     unawaited(_playbackSub?.cancel());
     unawaited(_bridgeEventsSub?.cancel());
     super.dispose();

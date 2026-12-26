@@ -1,4 +1,73 @@
-use crate::domain::PlaybackError;
+use crate::domain::{PlaybackError, StreamSource};
+
+/// Internal `StreamSource.headers` key carrying the effective [`IpMode`] used to resolve it.
+pub const INTERNAL_IP_MODE_HEADER: &str = "X-Flumusic-Ip-Mode";
+
+/// Internal `StreamSource.headers` key carrying the winning InnerTube client name.
+pub const INTERNAL_CLIENT_HEADER: &str = "X-Flumusic-Client";
+
+const INTERNAL_HEADER_PREFIX: &str = "x-flumusic-";
+const IP_MODE_AUTO_VALUE: &str = "auto";
+const IP_MODE_FORCE_IPV4_VALUE: &str = "force_ipv4";
+
+/// Returns `true` for internal Flumusic metadata headers that must never be sent over HTTP.
+pub fn is_internal_stream_header(name: &str) -> bool {
+    name.trim()
+        .get(..INTERNAL_HEADER_PREFIX.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(INTERNAL_HEADER_PREFIX))
+}
+
+/// Stores the effective [`IpMode`] inside `source.headers` without changing `StreamSource` ABI.
+pub fn set_stream_ip_mode(source: &mut StreamSource, ip_mode: IpMode) {
+    source
+        .headers
+        .retain(|(k, _)| !k.eq_ignore_ascii_case(INTERNAL_IP_MODE_HEADER));
+    let value = match ip_mode {
+        IpMode::Auto => IP_MODE_AUTO_VALUE,
+        IpMode::ForceIpv4 => IP_MODE_FORCE_IPV4_VALUE,
+    };
+    source
+        .headers
+        .push((INTERNAL_IP_MODE_HEADER.to_string(), value.to_string()));
+}
+
+/// Reads the internal [`IpMode`] stored in `source.headers`, defaulting to [`IpMode::Auto`].
+pub fn stream_ip_mode(source: &StreamSource) -> IpMode {
+    let raw = source
+        .headers
+        .iter()
+        .rev()
+        .find(|(k, _)| k.eq_ignore_ascii_case(INTERNAL_IP_MODE_HEADER))
+        .map(|(_, v)| v.trim().to_ascii_lowercase());
+    match raw.as_deref() {
+        Some("force_ipv4" | "forceipv4" | "ipv4") => IpMode::ForceIpv4,
+        _ => IpMode::Auto,
+    }
+}
+
+/// Stores the winning InnerTube client name inside `source.headers` without changing `StreamSource` ABI.
+pub fn set_stream_winning_client(source: &mut StreamSource, client_name: &str) {
+    source
+        .headers
+        .retain(|(k, _)| !k.eq_ignore_ascii_case(INTERNAL_CLIENT_HEADER));
+    let trimmed = client_name.trim();
+    if !trimmed.is_empty() {
+        source
+            .headers
+            .push((INTERNAL_CLIENT_HEADER.to_string(), trimmed.to_string()));
+    }
+}
+
+/// Reads the winning InnerTube client name stored in `source.headers`, if present.
+pub fn stream_winning_client(source: &StreamSource) -> Option<&str> {
+    source
+        .headers
+        .iter()
+        .rev()
+        .find(|(k, _)| k.eq_ignore_ascii_case(INTERNAL_CLIENT_HEADER))
+        .map(|(_, v)| v.trim())
+        .filter(|v| !v.is_empty())
+}
 
 /// Default connection timeout in milliseconds (`ADR-003` §5.2).
 pub const DEFAULT_CONNECT_TIMEOUT_MS: u64 = 8_000;
@@ -242,5 +311,61 @@ mod tests {
             body: vec![1, 2],
         };
         assert_eq!(with_headers.header("content-range"), Some("bytes 0-1/10"));
+    }
+
+    #[test]
+    fn internal_stream_headers_round_trip_ip_mode_and_winning_client() {
+        use crate::domain::{AudioCodec, AudioQuality, ProviderId, TrackId};
+
+        assert!(is_internal_stream_header("X-Flumusic-Ip-Mode"));
+        assert!(is_internal_stream_header(" x-flumusic-client "));
+        assert!(is_internal_stream_header("X-FLUMUSIC-CUSTOM"));
+        assert!(!is_internal_stream_header("User-Agent"));
+        assert!(!is_internal_stream_header("X-Flumusic"));
+
+        let mut source = StreamSource {
+            track_id: TrackId {
+                provider: ProviderId::YouTube,
+                external_id: "vid".to_string(),
+            },
+            uri: "https://cdn.test/a".to_string(),
+            codec: AudioCodec::Aac,
+            quality: AudioQuality::High,
+            bitrate_kbps: 128,
+            sample_rate_hz: 44_100,
+            channels: 2,
+            headers: vec![("User-Agent".to_string(), "UA".to_string())],
+            expires_at_epoch_ms: None,
+            is_local: false,
+        };
+
+        assert_eq!(stream_ip_mode(&source), IpMode::Auto);
+        assert_eq!(stream_winning_client(&source), None);
+
+        set_stream_ip_mode(&mut source, IpMode::ForceIpv4);
+        set_stream_winning_client(&mut source, "ANDROID");
+        assert_eq!(stream_ip_mode(&source), IpMode::ForceIpv4);
+        assert_eq!(stream_winning_client(&source), Some("ANDROID"));
+
+        set_stream_ip_mode(&mut source, IpMode::Auto);
+        set_stream_winning_client(&mut source, "IOS");
+        assert_eq!(stream_ip_mode(&source), IpMode::Auto);
+        assert_eq!(stream_winning_client(&source), Some("IOS"));
+        assert_eq!(
+            source
+                .headers
+                .iter()
+                .filter(|(k, _)| k.eq_ignore_ascii_case(INTERNAL_IP_MODE_HEADER))
+                .count(),
+            1
+        );
+        assert_eq!(
+            source
+                .headers
+                .iter()
+                .filter(|(k, _)| k.eq_ignore_ascii_case(INTERNAL_CLIENT_HEADER))
+                .count(),
+            1
+        );
     }
 }

@@ -281,6 +281,7 @@ class _SearchBar extends StatelessWidget {
   Widget build(BuildContext context) {
     return GlassSurface(
       borderRadius: FlumusicRadius.base,
+      useBlur: false,
       isPowerSaveMode: isPowerSaveMode,
       padding: const EdgeInsets.symmetric(
         horizontal: FlumusicSpacing.md,

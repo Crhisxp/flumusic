@@ -1,49 +1,109 @@
 use std::io::{self, Read, Seek, SeekFrom};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use symphonia::core::io::MediaSource;
 
 use crate::domain::{PlaybackError, StreamSource};
-use crate::providers::http::{HttpBytesResponse, HttpClient, HttpRequest, IpMode};
+use crate::logging;
+use crate::providers::http::{
+    is_internal_stream_header, stream_ip_mode, stream_winning_client, HttpBytesResponse,
+    HttpClient, HttpRequest, IpMode,
+};
 use crate::providers::youtube::AudioSourceProvider;
 
 /// Default HTTP Range chunk size (64 KiB) for streaming audio playback.
 pub const DEFAULT_RANGE_CHUNK_BYTES: usize = 65_536;
 
-/// Seekable HTTP Range stream reader backed by [`HttpClient`] with IPv4 fallback and
-/// one-shot reactive stream URL renewal on HTTP `403`/`410`.
+/// Maximum number of client-exclusion renewals allowed on repeated HTTP `403` responses.
+pub const MAX_CLIENT_FALLBACK_RENEWALS: usize = 4;
+
+const MAX_403_DIAG_CHARS: usize = 160;
+const SAFE_403_DIAG_HEADERS: &[&str] = &[
+    "x-error",
+    "x-goog-error",
+    "x-reject-reason",
+    "server",
+    "content-type",
+    "www-authenticate",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum RangeMode {
+    #[default]
+    Header,
+    Query,
+}
+
+/// Seekable HTTP Range stream reader backed by [`HttpClient`] with IPv4 fallback,
+/// query `range=` fallback on `403`, and reactive stream URL renewal with client exclusion.
 pub struct RangeHttpStreamReader {
     http: Arc<dyn HttpClient>,
     source: StreamSource,
     renewer: Option<Arc<dyn AudioSourceProvider>>,
     ip_mode: IpMode,
+    winning_client: Option<String>,
+    range_mode: RangeMode,
+    tried_query_range: bool,
+    excluded_clients: Vec<String>,
     chunk_size: usize,
     offset: u64,
     total_len: Option<u64>,
+    unseekable_stream: bool,
+    logged_open: bool,
     buf: Vec<u8>,
     buf_start: u64,
     buf_cursor: usize,
     renewed_once: bool,
     last_error: Option<PlaybackError>,
+    error_sink: Option<Arc<Mutex<Option<PlaybackError>>>>,
 }
 
 impl RangeHttpStreamReader {
     /// Creates a new [`RangeHttpStreamReader`] for `source` using [`DEFAULT_RANGE_CHUNK_BYTES`].
     pub fn new(http: Arc<dyn HttpClient>, source: StreamSource) -> Self {
+        let ip_mode = stream_ip_mode(&source);
+        let winning_client = stream_winning_client(&source).map(ToString::to_string);
+        let has_ua = source
+            .headers
+            .iter()
+            .any(|(k, v)| k.eq_ignore_ascii_case("user-agent") && !v.trim().is_empty());
+        logging::info(&format!(
+            "stream_reader init codec={:?} sample_rate={} ch={} winning_client={} ip_mode={ip_mode:?} has_user_agent={} target={}",
+            source.codec,
+            source.sample_rate_hz,
+            source.channels,
+            winning_client.as_deref().unwrap_or("none"),
+            has_ua,
+            logging::summarize_url_for_log(&source.uri),
+        ));
         Self {
             http,
             source,
             renewer: None,
-            ip_mode: IpMode::Auto,
+            ip_mode,
+            winning_client,
+            range_mode: RangeMode::Header,
+            tried_query_range: false,
+            excluded_clients: Vec::new(),
             chunk_size: DEFAULT_RANGE_CHUNK_BYTES,
             offset: 0,
             total_len: None,
+            unseekable_stream: false,
+            logged_open: false,
             buf: Vec::new(),
             buf_start: 0,
             buf_cursor: 0,
             renewed_once: false,
             last_error: None,
+            error_sink: None,
         }
+    }
+
+    /// Attaches an optional shared error sink so wrappers like [`SymphoniaAudioDecoder`] can
+    /// recover the exact underlying [`PlaybackError`] if an I/O failure occurs inside Symphonia.
+    pub fn with_error_sink(mut self, sink: Option<Arc<Mutex<Option<PlaybackError>>>>) -> Self {
+        self.error_sink = sink;
+        self
     }
 
     /// Attaches an optional [`AudioSourceProvider`] used for one-shot URL renewal on `403`/`410`.
@@ -80,13 +140,143 @@ impl RangeHttpStreamReader {
     }
 
     fn build_range_request(&self, start: u64, end_inclusive: u64) -> HttpRequest {
-        let mut req = HttpRequest::get(self.source.uri.clone()).with_ip_mode(self.ip_mode);
+        let url = match self.range_mode {
+            RangeMode::Header => self.source.uri.clone(),
+            RangeMode::Query => with_query_range(&self.source.uri, start, end_inclusive),
+        };
+        let mut req = HttpRequest::get(url).with_ip_mode(self.ip_mode);
+        let mut last_user_agent: Option<&str> = None;
         for (name, value) in &self.source.headers {
-            if !name.eq_ignore_ascii_case("range") {
-                req = req.with_header(name.clone(), value.clone());
+            if is_internal_stream_header(name) || name.eq_ignore_ascii_case("range") {
+                continue;
+            }
+            if name.eq_ignore_ascii_case("user-agent") {
+                if !value.trim().is_empty() {
+                    last_user_agent = Some(value.as_str());
+                }
+                continue;
+            }
+            req = req.with_header(name.clone(), value.clone());
+        }
+        if let Some(ua) = last_user_agent {
+            req = req.with_header("User-Agent", ua);
+        }
+        if self.range_mode == RangeMode::Header {
+            req = req.with_header("Range", format!("bytes={start}-{end_inclusive}"));
+        }
+        req
+    }
+
+    fn apply_renewed_source(&mut self, new_source: StreamSource, next_client: Option<String>) {
+        self.ip_mode = stream_ip_mode(&new_source);
+        self.winning_client = next_client;
+        self.source = new_source;
+        self.range_mode = RangeMode::Header;
+        self.tried_query_range = false;
+        self.total_len = None;
+        self.unseekable_stream = false;
+        self.logged_open = false;
+    }
+
+    fn try_renew_stream(&mut self, status: u16) -> Result<bool, PlaybackError> {
+        let Some(renewer) = self.renewer.clone() else {
+            return Ok(false);
+        };
+
+        if status == 403 {
+            if let Some(client_name) = self.winning_client.clone() {
+                let already_excluded = self
+                    .excluded_clients
+                    .iter()
+                    .any(|c| c.eq_ignore_ascii_case(&client_name));
+                if already_excluded || self.excluded_clients.len() >= MAX_CLIENT_FALLBACK_RENEWALS {
+                    return Ok(false);
+                }
+                self.excluded_clients.push(client_name);
+                logging::warn(&format!(
+                    "stream_reader http_status=403 action=renew_stream excluded_clients={} target={}",
+                    self.excluded_clients.join(","),
+                    logging::summarize_url_for_log(&self.source.uri),
+                ));
+                let excluded_refs: Vec<&str> =
+                    self.excluded_clients.iter().map(String::as_str).collect();
+                let new_source =
+                    match renewer.resolve_stream_excluding(&self.source.track_id, &excluded_refs) {
+                        Ok(src) => src,
+                        Err(err @ PlaybackError::RateLimited { .. }) => return Err(err),
+                        Err(_) => return Ok(false),
+                    };
+                let next_client = stream_winning_client(&new_source).map(ToString::to_string);
+                if let Some(ref next) = next_client {
+                    if self
+                        .excluded_clients
+                        .iter()
+                        .any(|ex| ex.eq_ignore_ascii_case(next))
+                    {
+                        return Ok(false);
+                    }
+                } else if self.renewed_once {
+                    return Ok(false);
+                } else {
+                    self.renewed_once = true;
+                }
+                self.apply_renewed_source(new_source, next_client);
+                return Ok(true);
             }
         }
-        req.with_header("Range", format!("bytes={start}-{end_inclusive}"))
+
+        if self.renewed_once {
+            return Ok(false);
+        }
+        self.renewed_once = true;
+        logging::warn(&format!(
+            "stream_reader http_status={status} action=renew_stream target={}",
+            logging::summarize_url_for_log(&self.source.uri),
+        ));
+        let new_source = match renewer.resolve_stream(&self.source.track_id) {
+            Ok(src) => src,
+            Err(err @ PlaybackError::RateLimited { .. }) => return Err(err),
+            Err(_) => return Ok(false),
+        };
+        let next_client = stream_winning_client(&new_source).map(ToString::to_string);
+        self.apply_renewed_source(new_source, next_client);
+        Ok(true)
+    }
+
+    fn log_http_403(&self, req: &HttpRequest, resp: &HttpBytesResponse) {
+        let sent_range_mode = match self.range_mode {
+            RangeMode::Header => "header",
+            RangeMode::Query => "query",
+        };
+        let sent_origin = req
+            .headers
+            .iter()
+            .rev()
+            .find(|(k, _)| k.eq_ignore_ascii_case("origin"))
+            .map(|(_, v)| logging::redact_sensitive_text(v.trim()))
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| "none".to_string());
+        let content_length = resp
+            .header("content-length")
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .unwrap_or("none");
+        let response_diag = format_403_response_diag(resp);
+        logging::warn(&format!(
+            "stream_reader http_403 winning_client={} ip_mode={:?} sent_range_mode={sent_range_mode} sent_origin={sent_origin} http_status=403 content_length={content_length} response_diag={response_diag} target={}",
+            self.winning_client.as_deref().unwrap_or("none"),
+            self.ip_mode,
+            logging::summarize_url_for_log(&self.source.uri),
+        ));
+    }
+
+    fn record_error(&mut self, err: PlaybackError) -> PlaybackError {
+        if let Some(ref sink) = self.error_sink {
+            let mut guard = sink.lock().unwrap_or_else(|e| e.into_inner());
+            *guard = Some(err.clone());
+        }
+        self.last_error = Some(err.clone());
+        err
     }
 
     fn fetch_chunk(&mut self) -> Result<bool, PlaybackError> {
@@ -105,6 +295,7 @@ impl RangeHttpStreamReader {
         if let Some(total) = self.total_len {
             end = end.min(total.saturating_sub(1));
         }
+        let requested_span = end.saturating_sub(self.offset).saturating_add(1);
 
         loop {
             let req = self.build_range_request(self.offset, end);
@@ -121,29 +312,29 @@ impl RangeHttpStreamReader {
                 }
             };
 
-            if resp.status == 403 && self.ip_mode == IpMode::Auto {
-                self.ip_mode = IpMode::ForceIpv4;
-                continue;
+            if resp.status == 403 {
+                self.log_http_403(&req, &resp);
+                if self.range_mode == RangeMode::Header && !self.tried_query_range {
+                    self.range_mode = RangeMode::Query;
+                    self.tried_query_range = true;
+                    continue;
+                }
+                if self.ip_mode == IpMode::Auto {
+                    self.ip_mode = IpMode::ForceIpv4;
+                    continue;
+                }
+                if self.try_renew_stream(403)? {
+                    continue;
+                }
+                return Err(PlaybackError::StreamExpired {
+                    track_id: self.source.track_id.clone(),
+                    recoverable: true,
+                });
             }
 
-            if resp.status == 403 || resp.status == 410 {
-                if !self.renewed_once {
-                    if let Some(renewer) = &self.renewer {
-                        self.renewed_once = true;
-                        match renewer.resolve_stream(&self.source.track_id) {
-                            Ok(new_source) => {
-                                self.source = new_source;
-                                continue;
-                            }
-                            Err(err @ PlaybackError::RateLimited { .. }) => return Err(err),
-                            Err(_) => {
-                                return Err(PlaybackError::StreamExpired {
-                                    track_id: self.source.track_id.clone(),
-                                    recoverable: true,
-                                });
-                            }
-                        }
-                    }
+            if resp.status == 410 {
+                if self.try_renew_stream(410)? {
+                    continue;
                 }
                 return Err(PlaybackError::StreamExpired {
                     track_id: self.source.track_id.clone(),
@@ -197,21 +388,47 @@ impl RangeHttpStreamReader {
                 });
             }
 
-            return self.ingest_success_response(resp);
+            return self.ingest_success_response(resp, requested_span);
         }
     }
 
-    fn ingest_success_response(&mut self, resp: HttpBytesResponse) -> Result<bool, PlaybackError> {
-        if resp.status == 206 {
+    fn ingest_success_response(
+        &mut self,
+        resp: HttpBytesResponse,
+        requested_span: u64,
+    ) -> Result<bool, PlaybackError> {
+        let mime = resp.header("content-type").unwrap_or("none").to_string();
+        let content_length = resp.header("content-length").unwrap_or("none").to_string();
+        let content_range = resp.header("content-range").unwrap_or("none").to_string();
+        let status = resp.status;
+
+        if status == 206 {
             if let Some(total) = resp
                 .header("content-range")
                 .and_then(parse_content_range_total)
             {
                 self.total_len = Some(total);
+                self.unseekable_stream = false;
+            } else if self.total_len.is_none() {
+                self.unseekable_stream = true;
             }
             self.buf = resp.body;
+        } else if self.range_mode == RangeMode::Query {
+            // In `RangeMode::Query`, googlevideo responds `200 OK` with ONLY the requested
+            // `[offset .. offset + body.len())` slice rather than the full payload from byte 0.
+            if self.total_len.is_none() {
+                self.total_len = resp
+                    .header("content-range")
+                    .and_then(parse_content_range_total)
+                    .or_else(|| extract_clen_from_url(&self.source.uri));
+            }
+            self.buf = resp.body;
+            if (self.buf.len() as u64) < requested_span {
+                self.total_len = Some(self.offset.saturating_add(self.buf.len() as u64));
+            }
+            self.unseekable_stream = self.total_len.is_none();
         } else {
-            // 200 OK: server ignored Range or returned full payload.
+            // 200 OK in Header mode: server ignored Range or returned full payload.
             if self.total_len.is_none() {
                 if let Some(len) = resp
                     .header("content-length")
@@ -222,6 +439,7 @@ impl RangeHttpStreamReader {
                     self.total_len = Some(resp.body.len() as u64);
                 }
             }
+            self.unseekable_stream = false;
 
             if self.offset == 0 {
                 self.buf = resp.body;
@@ -233,6 +451,21 @@ impl RangeHttpStreamReader {
                     self.buf.clear();
                 }
             }
+        }
+
+        if !self.logged_open {
+            self.logged_open = true;
+            logging::info(&format!(
+                "stream_reader opened http_status={status} codec={:?} mime={} content_length={} content_range={} total_len={:?} seekable={} chunk_bytes={} target={}",
+                self.source.codec,
+                mime,
+                content_length,
+                content_range,
+                self.total_len,
+                !self.unseekable_stream,
+                self.buf.len(),
+                logging::summarize_url_for_log(&self.source.uri),
+            ));
         }
 
         self.buf_start = self.offset;
@@ -287,9 +520,13 @@ impl Read for RangeHttpStreamReader {
                 Ok(true) => {}
                 Ok(false) => return Ok(0),
                 Err(err) => {
-                    let msg = err.to_string();
-                    self.last_error = Some(err);
-                    return Err(io::Error::other(msg));
+                    let stored = self.record_error(err);
+                    logging::warn(&format!(
+                        "stream_reader read_error variant={} detail={}",
+                        logging::playback_error_variant(&stored),
+                        logging::redact_sensitive_text(&stored.to_string()),
+                    ));
+                    return Err(io::Error::other(stored.to_string()));
                 }
             }
         }
@@ -323,9 +560,16 @@ impl Seek for RangeHttpStreamReader {
                 let total = match self.ensure_total_len() {
                     Ok(len) => len,
                     Err(err) => {
-                        let msg = err.to_string();
-                        self.last_error = Some(err);
-                        return Err(io::Error::new(io::ErrorKind::Unsupported, msg));
+                        let stored = self.record_error(err);
+                        logging::warn(&format!(
+                            "stream_reader seek_error variant={} detail={}",
+                            logging::playback_error_variant(&stored),
+                            logging::redact_sensitive_text(&stored.to_string()),
+                        ));
+                        return Err(io::Error::new(
+                            io::ErrorKind::Unsupported,
+                            stored.to_string(),
+                        ));
                     }
                 };
                 total.checked_add_signed(delta).ok_or_else(|| {
@@ -350,7 +594,7 @@ impl Seek for RangeHttpStreamReader {
 
 impl MediaSource for RangeHttpStreamReader {
     fn is_seekable(&self) -> bool {
-        true
+        !self.unseekable_stream
     }
 
     fn byte_len(&self) -> Option<u64> {
@@ -367,6 +611,93 @@ fn parse_content_range_total(header_val: &str) -> Option<u64> {
     trimmed.parse::<u64>().ok()
 }
 
+fn with_query_range(url: &str, start: u64, end_inclusive: u64) -> String {
+    let (before_frag, frag) = match url.split_once('#') {
+        Some((p, f)) => (p, Some(f)),
+        None => (url, None),
+    };
+    let mut result = match before_frag.split_once('?') {
+        Some((base, query)) => {
+            let mut pairs: Vec<String> = query
+                .split('&')
+                .filter(|pair| !pair.is_empty())
+                .filter(|pair| {
+                    let key = pair.split_once('=').map_or(*pair, |(k, _)| k).trim();
+                    !key.eq_ignore_ascii_case("range")
+                })
+                .map(ToString::to_string)
+                .collect();
+            pairs.push(format!("range={start}-{end_inclusive}"));
+            format!("{base}?{}", pairs.join("&"))
+        }
+        None => format!("{before_frag}?range={start}-{end_inclusive}"),
+    };
+    if let Some(fragment) = frag {
+        result.push('#');
+        result.push_str(fragment);
+    }
+    result
+}
+
+fn extract_clen_from_url(url: &str) -> Option<u64> {
+    let (before_frag, _) = url.split_once('#').unwrap_or((url, ""));
+    let (_, query) = before_frag.split_once('?')?;
+    for pair in query.split('&') {
+        if let Some((key, val)) = pair.split_once('=') {
+            if key.trim().eq_ignore_ascii_case("clen") {
+                return val.trim().parse::<u64>().ok();
+            }
+        }
+    }
+    None
+}
+
+fn format_403_response_diag(resp: &HttpBytesResponse) -> String {
+    let mut parts = Vec::new();
+    for &header_name in SAFE_403_DIAG_HEADERS {
+        if let Some(val) = resp.header(header_name) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                parts.push(format!("{header_name}={trimmed}"));
+            }
+        }
+    }
+
+    if !resp.body.is_empty() {
+        if let Ok(text) = std::str::from_utf8(&resp.body) {
+            let is_printable = text
+                .chars()
+                .all(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t'));
+            if is_printable {
+                let trimmed = text.trim();
+                if !trimmed.is_empty() {
+                    parts.push(format!("body={trimmed}"));
+                }
+            }
+        }
+    }
+
+    if parts.is_empty() {
+        return "none".to_string();
+    }
+
+    let combined = parts.join("; ");
+    let redacted = logging::redact_sensitive_text(&combined);
+    let normalized = redacted.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.is_empty() {
+        return "none".to_string();
+    }
+
+    truncate_utf8_chars(&normalized, MAX_403_DIAG_CHARS)
+}
+
+fn truncate_utf8_chars(text: &str, max_chars: usize) -> String {
+    match text.char_indices().nth(max_chars) {
+        Some((byte_idx, _)) => text.get(..byte_idx).unwrap_or(text).to_string(),
+        None => text.to_string(),
+    }
+}
+
 fn redact_playback_error(err: PlaybackError) -> PlaybackError {
     match err {
         PlaybackError::NetworkUnavailable {
@@ -381,96 +712,7 @@ fn redact_playback_error(err: PlaybackError) -> PlaybackError {
 }
 
 fn redact_text(text: &str) -> String {
-    #[cfg(feature = "http-client")]
-    {
-        crate::providers::http_client::redact_urls_in_text(text)
-    }
-    #[cfg(not(feature = "http-client"))]
-    {
-        redact_urls_fallback(text)
-    }
-}
-
-#[cfg(not(feature = "http-client"))]
-fn redact_urls_fallback(text: &str) -> String {
-    const SENSITIVE_KEYS: &[&str] = &[
-        "sig",
-        "s",
-        "signature",
-        "lsig",
-        "token",
-        "po_token",
-        "pot",
-        "key",
-        "api_key",
-        "access_token",
-        "auth",
-        "authorization",
-        "cookie",
-        "sp",
-        "sparams",
-        "password",
-        "secret",
-        "n",
-    ];
-
-    let mut out = String::with_capacity(text.len());
-    let mut cursor = 0usize;
-
-    while let Some(slice) = text.get(cursor..) {
-        let next_http = slice.find("http://");
-        let next_https = slice.find("https://");
-        let rel_start = match (next_http, next_https) {
-            (Some(a), Some(b)) => a.min(b),
-            (Some(a), None) => a,
-            (None, Some(b)) => b,
-            (None, None) => {
-                out.push_str(slice);
-                break;
-            }
-        };
-
-        if let Some(prefix) = slice.get(..rel_start) {
-            out.push_str(prefix);
-        }
-
-        let url_start = cursor + rel_start;
-        let url_tail = text.get(url_start..).unwrap_or("");
-        let rel_end = url_tail
-            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ')'))
-            .unwrap_or(url_tail.len());
-        let raw_url = url_tail.get(..rel_end).unwrap_or("");
-
-        if let Some((base, query)) = raw_url.split_once('?') {
-            out.push_str(base);
-            out.push('?');
-            let mut first = true;
-            for pair in query.split('&') {
-                if !first {
-                    out.push('&');
-                }
-                first = false;
-                if let Some((k, v)) = pair.split_once('=') {
-                    if SENSITIVE_KEYS.contains(&k.to_ascii_lowercase().as_str()) {
-                        out.push_str(k);
-                        out.push_str("=[REDACTED]");
-                    } else {
-                        out.push_str(k);
-                        out.push('=');
-                        out.push_str(v);
-                    }
-                } else {
-                    out.push_str(pair);
-                }
-            }
-        } else {
-            out.push_str(raw_url);
-        }
-
-        cursor = url_start + rel_end;
-    }
-
-    out
+    logging::redact_sensitive_text(text)
 }
 
 #[cfg(test)]
@@ -671,8 +913,13 @@ mod tests {
 
     #[test]
     fn renews_once_on_403_or_410_and_emits_stream_expired_on_second_failure() {
-        // First 403 triggers ForceIpv4; second 403 triggers 1-shot renewal; renewed URL succeeds.
+        // 1st 403 -> Query range; 2nd 403 -> ForceIpv4; 3rd 403 -> 1-shot renewal; renewed URL succeeds.
         let http = Arc::new(ScriptedHttpClient::new(vec![
+            Ok(HttpBytesResponse {
+                status: 403,
+                headers: Vec::new(),
+                body: Vec::new(),
+            }),
             Ok(HttpBytesResponse {
                 status: 403,
                 headers: Vec::new(),
@@ -759,6 +1006,54 @@ mod tests {
             }
             other => panic!("expected NetworkUnavailable, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn propagates_user_agent_marks_wildcard_range_unseekable_and_records_error_sink() {
+        let http = Arc::new(ScriptedHttpClient::new(vec![
+            Ok(HttpBytesResponse {
+                status: 206,
+                headers: vec![
+                    ("Content-Type".to_string(), "audio/mp4".to_string()),
+                    ("Content-Range".to_string(), "bytes 0-3/*".to_string()),
+                ],
+                body: b"ftyp".to_vec(),
+            }),
+            Ok(HttpBytesResponse {
+                status: 410,
+                headers: Vec::new(),
+                body: Vec::new(),
+            }),
+        ]));
+
+        let error_sink = Arc::new(Mutex::new(None));
+        let mut source = sample_source("https://cdn.test/itag140");
+        source.headers = vec![
+            ("User-Agent".to_string(), "VisionOS-UA/0.1".to_string()),
+            ("Origin".to_string(), "https://www.youtube.com".to_string()),
+        ];
+
+        let mut reader = RangeHttpStreamReader::new(http.clone(), source)
+            .with_chunk_size(4)
+            .with_error_sink(Some(Arc::clone(&error_sink)));
+
+        let mut buf = [0u8; 4];
+        reader.read_exact(&mut buf).unwrap();
+        assert_eq!(&buf, b"ftyp");
+        assert!(!reader.is_seekable());
+        assert_eq!(reader.byte_len(), None);
+
+        let err = reader.read(&mut buf).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Other);
+        assert!(matches!(
+            *error_sink.lock().unwrap(),
+            Some(PlaybackError::StreamExpired { .. })
+        ));
+
+        let reqs = http.recorded();
+        assert_eq!(reqs.len(), 2);
+        assert_eq!(reqs[0].header_value("User-Agent"), Some("VisionOS-UA/0.1"));
+        assert_eq!(reqs[1].header_value("User-Agent"), Some("VisionOS-UA/0.1"));
     }
 
     #[cfg(feature = "http-client")]
@@ -967,5 +1262,471 @@ mod tests {
             r_wild.seek(SeekFrom::End(-1)).unwrap_err().kind(),
             io::ErrorKind::Unsupported
         );
+    }
+
+    #[test]
+    fn propagates_internal_ip_mode_origin_referer_and_strips_internal_headers() {
+        use crate::providers::http::{set_stream_ip_mode, set_stream_winning_client};
+
+        let http = Arc::new(ScriptedHttpClient::new(vec![Ok(partial_resp(
+            0, 3, 4, b"data",
+        ))]));
+        let mut source = sample_source("https://cdn.test/videoplayback?itag=140");
+        source.headers = vec![
+            ("User-Agent".to_string(), "WebEmbed-UA".to_string()),
+            ("Origin".to_string(), "https://www.youtube.com".to_string()),
+            (
+                "Referer".to_string(),
+                "https://www.youtube.com/".to_string(),
+            ),
+            ("X-Flumusic-Custom".to_string(), "secret".to_string()),
+        ];
+        set_stream_ip_mode(&mut source, IpMode::ForceIpv4);
+        set_stream_winning_client(&mut source, "WEB_EMBEDDED_PLAYER");
+
+        let mut reader = RangeHttpStreamReader::new(http.clone(), source).with_chunk_size(4);
+        let mut out = [0u8; 4];
+        reader.read_exact(&mut out).unwrap();
+        assert_eq!(&out, b"data");
+
+        let reqs = http.recorded();
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0].ip_mode, IpMode::ForceIpv4);
+        assert_eq!(reqs[0].header_value("User-Agent"), Some("WebEmbed-UA"));
+        assert_eq!(
+            reqs[0].header_value("Origin"),
+            Some("https://www.youtube.com")
+        );
+        assert_eq!(
+            reqs[0].header_value("Referer"),
+            Some("https://www.youtube.com/")
+        );
+        assert!(!reqs[0]
+            .headers
+            .iter()
+            .any(|(k, _)| is_internal_stream_header(k)));
+    }
+
+    #[test]
+    fn falls_back_to_query_range_on_403_persists_across_200_ok_chunks_with_and_without_clen() {
+        // 1. With clen=10 and existing range=0-0 + #frag: 403 -> Query mode, 200 OK multi-chunk + clean EOF.
+        let full = b"0123456789".to_vec();
+        let http_clen = Arc::new(ScriptedHttpClient::new(vec![
+            Ok(HttpBytesResponse {
+                status: 403,
+                headers: vec![("x-reject-reason".to_string(), "range_hdr".to_string())],
+                body: Vec::new(),
+            }),
+            Ok(HttpBytesResponse {
+                status: 200,
+                headers: vec![("Content-Length".to_string(), "4".to_string())],
+                body: full[0..4].to_vec(),
+            }),
+            Ok(HttpBytesResponse {
+                status: 200,
+                headers: vec![("Content-Length".to_string(), "4".to_string())],
+                body: full[4..8].to_vec(),
+            }),
+            Ok(HttpBytesResponse {
+                status: 200,
+                headers: vec![("Content-Length".to_string(), "2".to_string())],
+                body: full[8..10].to_vec(),
+            }),
+        ]));
+
+        let mut reader = RangeHttpStreamReader::new(
+            http_clen.clone(),
+            sample_source("https://cdn.test/videoplayback?itag=140&range=0-0&clen=10#frag"),
+        )
+        .with_chunk_size(4);
+
+        let mut received = Vec::new();
+        reader.read_to_end(&mut received).unwrap();
+        assert_eq!(received, full);
+        assert!(reader.is_seekable());
+        assert_eq!(reader.byte_len(), Some(10));
+
+        let reqs = http_clen.recorded();
+        assert_eq!(reqs.len(), 4);
+        assert_eq!(reqs[0].header_value("Range"), Some("bytes=0-3"));
+        assert!(!reqs[0].url.contains("range=0-3"));
+
+        for (idx, expected_range) in ["range=0-3", "range=4-7", "range=8-9"].iter().enumerate() {
+            let req = &reqs[idx + 1];
+            assert_eq!(req.header_value("Range"), None);
+            assert!(req.url.contains(expected_range), "url was {}", req.url);
+            assert!(req.url.ends_with("#frag"));
+            assert_eq!(req.url.matches("range=").count(), 1);
+            assert_eq!(req.ip_mode, IpMode::Auto);
+        }
+
+        // 2. Without clen=: 200 OK returns 4 bytes then short 2-byte chunk -> marks unseekable initially,
+        //    then fixes total_len on short chunk and reaches clean EOF.
+        let http_no_clen = Arc::new(ScriptedHttpClient::new(vec![
+            Ok(HttpBytesResponse {
+                status: 403,
+                headers: Vec::new(),
+                body: Vec::new(),
+            }),
+            Ok(HttpBytesResponse {
+                status: 200,
+                headers: vec![("Content-Length".to_string(), "4".to_string())],
+                body: b"abcd".to_vec(),
+            }),
+            Ok(HttpBytesResponse {
+                status: 200,
+                headers: vec![("Content-Length".to_string(), "2".to_string())],
+                body: b"ef".to_vec(),
+            }),
+        ]));
+
+        let mut reader_no_clen = RangeHttpStreamReader::new(
+            http_no_clen.clone(),
+            sample_source("https://cdn.test/videoplayback?itag=140"),
+        )
+        .with_chunk_size(4);
+
+        let mut first_four = [0u8; 4];
+        reader_no_clen.read_exact(&mut first_four).unwrap();
+        assert_eq!(&first_four, b"abcd");
+        assert!(!reader_no_clen.is_seekable());
+        assert_eq!(reader_no_clen.byte_len(), None);
+
+        let mut rest = Vec::new();
+        reader_no_clen.read_to_end(&mut rest).unwrap();
+        assert_eq!(&rest, b"ef");
+        assert_eq!(reader_no_clen.byte_len(), Some(6));
+    }
+
+    #[test]
+    fn excludes_winning_client_on_403_renewal_rejects_repeated_client_and_caps_at_max_renewals() {
+        use crate::providers::http::{set_stream_ip_mode, set_stream_winning_client};
+
+        struct CascadeRenewer {
+            calls: Mutex<Vec<Vec<String>>>,
+            next_sources: Mutex<VecDeque<Result<StreamSource, PlaybackError>>>,
+        }
+
+        impl AudioSourceProvider for CascadeRenewer {
+            fn provider_id(&self) -> ProviderId {
+                ProviderId::YouTube
+            }
+            fn search(&self, _query: &str) -> Result<crate::domain::SearchResult, PlaybackError> {
+                unreachable!()
+            }
+            fn resolve_stream(&self, _track_id: &TrackId) -> Result<StreamSource, PlaybackError> {
+                unreachable!("should call resolve_stream_excluding on 403")
+            }
+            fn resolve_stream_excluding(
+                &self,
+                _track_id: &TrackId,
+                excluded_clients: &[&str],
+            ) -> Result<StreamSource, PlaybackError> {
+                self.calls
+                    .lock()
+                    .unwrap()
+                    .push(excluded_clients.iter().map(|s| (*s).to_string()).collect());
+                self.next_sources.lock().unwrap().pop_front().unwrap()
+            }
+        }
+
+        fn source_with_client(uri: &str, client: &str, ip_mode: IpMode) -> StreamSource {
+            let mut s = sample_source(uri);
+            set_stream_winning_client(&mut s, client);
+            set_stream_ip_mode(&mut s, ip_mode);
+            s
+        }
+
+        // 1. ANDROID_VR fails 403 (Header -> Query; ForceIpv4 already set), renews excluding ANDROID_VR -> ANDROID succeeds.
+        let http = Arc::new(ScriptedHttpClient::new(vec![
+            Ok(HttpBytesResponse {
+                status: 403,
+                headers: Vec::new(),
+                body: Vec::new(),
+            }),
+            Ok(HttpBytesResponse {
+                status: 403,
+                headers: Vec::new(),
+                body: Vec::new(),
+            }),
+            Ok(partial_resp(0, 3, 4, b"ok!!")),
+        ]));
+        let renewer = Arc::new(CascadeRenewer {
+            calls: Mutex::new(Vec::new()),
+            next_sources: Mutex::new(VecDeque::from(vec![Ok(source_with_client(
+                "https://cdn.test/android",
+                "ANDROID",
+                IpMode::Auto,
+            ))])),
+        });
+
+        let mut reader = RangeHttpStreamReader::new(
+            http,
+            source_with_client("https://cdn.test/vr", "ANDROID_VR", IpMode::ForceIpv4),
+        )
+        .with_renewer(Some(renewer.clone()))
+        .with_chunk_size(4);
+
+        let mut out = [0u8; 4];
+        reader.read_exact(&mut out).unwrap();
+        assert_eq!(&out, b"ok!!");
+        assert_eq!(
+            *renewer.calls.lock().unwrap(),
+            vec![vec!["ANDROID_VR".to_string()]]
+        );
+
+        // 2. If resolve_stream_excluding returns a source from an already-excluded client, fail with StreamExpired.
+        let http_dup = Arc::new(ScriptedHttpClient::new(vec![
+            Ok(HttpBytesResponse {
+                status: 403,
+                headers: Vec::new(),
+                body: Vec::new(),
+            }),
+            Ok(HttpBytesResponse {
+                status: 403,
+                headers: Vec::new(),
+                body: Vec::new(),
+            }),
+        ]));
+        let renewer_dup = Arc::new(CascadeRenewer {
+            calls: Mutex::new(Vec::new()),
+            next_sources: Mutex::new(VecDeque::from(vec![Ok(source_with_client(
+                "https://cdn.test/vr-again",
+                "ANDROID_VR",
+                IpMode::ForceIpv4,
+            ))])),
+        });
+        let mut reader_dup = RangeHttpStreamReader::new(
+            http_dup,
+            source_with_client("https://cdn.test/vr", "ANDROID_VR", IpMode::ForceIpv4),
+        )
+        .with_renewer(Some(renewer_dup))
+        .with_chunk_size(4);
+        assert!(reader_dup.read(&mut out).is_err());
+        assert!(matches!(
+            reader_dup.last_error(),
+            Some(PlaybackError::StreamExpired { .. })
+        ));
+
+        // 3. Cap renewals at MAX_CLIENT_FALLBACK_RENEWALS (4).
+        let mut responses_cap = Vec::new();
+        // Initial + 4 renewed clients = 5 clients total, each failing Header(403) + Query(403) on ForceIpv4.
+        for _ in 0..(MAX_CLIENT_FALLBACK_RENEWALS + 1) * 2 {
+            responses_cap.push(Ok(HttpBytesResponse {
+                status: 403,
+                headers: Vec::new(),
+                body: Vec::new(),
+            }));
+        }
+        let renewer_cap = Arc::new(CascadeRenewer {
+            calls: Mutex::new(Vec::new()),
+            next_sources: Mutex::new(VecDeque::from(vec![
+                Ok(source_with_client(
+                    "https://cdn.test/c1",
+                    "C1",
+                    IpMode::ForceIpv4,
+                )),
+                Ok(source_with_client(
+                    "https://cdn.test/c2",
+                    "C2",
+                    IpMode::ForceIpv4,
+                )),
+                Ok(source_with_client(
+                    "https://cdn.test/c3",
+                    "C3",
+                    IpMode::ForceIpv4,
+                )),
+                Ok(source_with_client(
+                    "https://cdn.test/c4",
+                    "C4",
+                    IpMode::ForceIpv4,
+                )),
+            ])),
+        });
+        let mut reader_cap = RangeHttpStreamReader::new(
+            Arc::new(ScriptedHttpClient::new(responses_cap)),
+            source_with_client("https://cdn.test/c0", "C0", IpMode::ForceIpv4),
+        )
+        .with_renewer(Some(renewer_cap.clone()))
+        .with_chunk_size(4);
+        assert!(reader_cap.read(&mut out).is_err());
+        assert_eq!(
+            renewer_cap.calls.lock().unwrap().len(),
+            MAX_CLIENT_FALLBACK_RENEWALS
+        );
+        assert!(matches!(
+            reader_cap.last_error(),
+            Some(PlaybackError::StreamExpired { .. })
+        ));
+    }
+
+    #[test]
+    fn http_403_logs_required_redacted_fields_and_ignores_binary_bodies() {
+        use crate::providers::http::{set_stream_ip_mode, set_stream_winning_client};
+
+        let long_body = format!(
+            "forbidden https://cdn.test/x?sig=SECRET_SIG&pot=SECRET_POT visitorData=SECRET_VD {}",
+            "z".repeat(200)
+        );
+        let http = Arc::new(ScriptedHttpClient::new(vec![
+            Ok(HttpBytesResponse {
+                status: 403,
+                headers: vec![
+                    ("Content-Length".to_string(), long_body.len().to_string()),
+                    ("X-Error".to_string(), "denied".to_string()),
+                    ("X-Goog-Error".to_string(), "bot_check".to_string()),
+                    ("Server".to_string(), "gvs 1.0".to_string()),
+                    ("Content-Type".to_string(), "text/plain".to_string()),
+                ],
+                body: long_body.into_bytes(),
+            }),
+            // Binary body on query attempt must be ignored in response_diag
+            Ok(HttpBytesResponse {
+                status: 403,
+                headers: vec![("Content-Length".to_string(), "4".to_string())],
+                body: vec![0x00, 0xff, 0xfe, 0x01],
+            }),
+        ]));
+
+        let mut src = sample_source("https://cdn.test/videoplayback?itag=140&sig=URL_SECRET");
+        src.headers = vec![
+            ("User-Agent".to_string(), "WebUA".to_string()),
+            ("Origin".to_string(), "https://www.youtube.com".to_string()),
+        ];
+        set_stream_ip_mode(&mut src, IpMode::ForceIpv4);
+        set_stream_winning_client(&mut src, "WEB");
+
+        let mut reader = RangeHttpStreamReader::new(http, src).with_chunk_size(4);
+        let mut buf = [0u8; 4];
+        let (res, logs) = logging::capture_logs(|| reader.read(&mut buf));
+        assert!(res.is_err());
+
+        let warn_403: Vec<&str> = logs
+            .iter()
+            .filter(|(lvl, msg)| {
+                *lvl == logging::LogLevel::Warn && msg.contains("stream_reader http_403 ")
+            })
+            .map(|(_, msg)| msg.as_str())
+            .collect();
+        assert_eq!(warn_403.len(), 2);
+
+        let line1 = warn_403[0];
+        assert!(line1.contains("winning_client=WEB"));
+        assert!(line1.contains("ip_mode=ForceIpv4"));
+        assert!(line1.contains("sent_range_mode=header"));
+        assert!(line1.contains("sent_origin=https://www.youtube.com"));
+        assert!(line1.contains("http_status=403"));
+        assert!(line1.contains("content_length="));
+        assert!(line1.contains("response_diag="));
+        assert!(line1.contains("target="));
+        assert!(!line1.contains("SECRET_SIG"));
+        assert!(!line1.contains("SECRET_POT"));
+        assert!(!line1.contains("SECRET_VD"));
+        assert!(!line1.contains("URL_SECRET"));
+
+        // Verify response_diag <= 160 chars
+        let diag_part = line1
+            .split("response_diag=")
+            .nth(1)
+            .unwrap()
+            .split(" target=")
+            .next()
+            .unwrap();
+        assert!(
+            diag_part.chars().count() <= 160,
+            "diag was {}",
+            diag_part.chars().count()
+        );
+
+        let line2 = warn_403[1];
+        assert!(line2.contains("sent_range_mode=query"));
+        assert!(line2.contains("response_diag=none"));
+    }
+
+    #[cfg(feature = "http-client")]
+    #[test]
+    fn local_server_exercises_query_range_fallback_and_strips_internal_headers() {
+        use std::io::Write;
+        use std::net::TcpListener;
+        use std::thread;
+
+        use crate::providers::http::{set_stream_ip_mode, set_stream_winning_client};
+        use crate::providers::http_client::RustlsHttpClient;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let full_body = b"0123456789AB".to_vec();
+        let server_body = full_body.clone();
+
+        let handle = thread::spawn(move || {
+            let mut captured = Vec::new();
+            // 1. Header Range -> 403
+            // 2. Query range=0-5 -> 200 OK (slice 0..6)
+            // 3. Query range=6-11 -> 200 OK (slice 6..12)
+            for idx in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut req_buf = [0u8; 2048];
+                let n = stream.read(&mut req_buf).unwrap();
+                let req_str = String::from_utf8_lossy(&req_buf[..n]).into_owned();
+                captured.push(req_str.clone());
+
+                if idx == 0 {
+                    let resp = "HTTP/1.1 403 Forbidden\r\nX-Error: range-header-blocked\r\nContent-Length: 7\r\nConnection: close\r\n\r\nblocked";
+                    stream.write_all(resp.as_bytes()).unwrap();
+                } else {
+                    let first_line = req_str.lines().next().unwrap_or("");
+                    let path = first_line.split_whitespace().nth(1).unwrap_or("");
+                    let range_param = path
+                        .split_once('?')
+                        .and_then(|(_, q)| q.split('&').find_map(|p| p.strip_prefix("range=")))
+                        .unwrap();
+                    let (s, e) = range_param.split_once('-').unwrap();
+                    let start: usize = s.parse().unwrap();
+                    let end: usize = e.parse::<usize>().unwrap().min(server_body.len() - 1);
+                    let slice = &server_body[start..=end];
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        slice.len()
+                    );
+                    stream.write_all(header.as_bytes()).unwrap();
+                    stream.write_all(slice).unwrap();
+                }
+            }
+            captured
+        });
+
+        let mut source = sample_source(&format!(
+            "http://{addr}/videoplayback?itag=140&clen={}",
+            full_body.len()
+        ));
+        source.headers = vec![
+            ("User-Agent".to_string(), "M5F-Test-UA".to_string()),
+            ("Origin".to_string(), "https://www.youtube.com".to_string()),
+            (
+                "Referer".to_string(),
+                "https://www.youtube.com/".to_string(),
+            ),
+        ];
+        set_stream_ip_mode(&mut source, IpMode::ForceIpv4);
+        set_stream_winning_client(&mut source, "WEB_EMBEDDED_PLAYER");
+
+        let http = Arc::new(RustlsHttpClient::new());
+        let mut reader = RangeHttpStreamReader::new(http, source).with_chunk_size(6);
+        let mut received = Vec::new();
+        reader.read_to_end(&mut received).unwrap();
+        let captured = handle.join().unwrap();
+
+        assert_eq!(received, full_body);
+        assert_eq!(captured.len(), 3);
+        for raw_req in &captured {
+            let lower = raw_req.to_ascii_lowercase();
+            assert!(!lower.contains("x-flumusic-"));
+            assert!(lower.contains("origin: https://www.youtube.com"));
+            assert!(lower.contains("referer: https://www.youtube.com/"));
+        }
+        assert!(captured[1].contains("range=0-5"));
+        assert!(!captured[1].to_ascii_lowercase().contains("\r\nrange:"));
+        assert!(captured[2].contains("range=6-11"));
+        assert!(!captured[2].to_ascii_lowercase().contains("\r\nrange:"));
     }
 }

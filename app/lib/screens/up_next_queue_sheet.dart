@@ -104,6 +104,7 @@ class UpNextQueueSheet extends StatelessWidget {
         ),
         child: GlassSurface(
           borderRadius: FlumusicRadius.xl,
+          useBlur: false,
           isPowerSaveMode: isPowerSaveMode,
           padding: const EdgeInsets.only(
             top: FlumusicSpacing.sm + 4.0,

@@ -12,6 +12,7 @@
 
 pub mod api;
 pub mod c_abi;
+mod logger;
 pub mod runtime;
 
 #[allow(

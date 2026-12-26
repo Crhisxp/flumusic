@@ -24,6 +24,7 @@ const SENSITIVE_QUERY_KEYS: &[&str] = &[
     "lsig",
     "token",
     "po_token",
+    "potoken",
     "pot",
     "key",
     "api_key",
@@ -31,6 +32,9 @@ const SENSITIVE_QUERY_KEYS: &[&str] = &[
     "auth",
     "authorization",
     "cookie",
+    "visitor_data",
+    "visitordata",
+    "x-goog-visitor-id",
     "sp",
     "sparams",
     "password",
@@ -600,7 +604,7 @@ mod tests {
 
     #[test]
     fn redact_sensitive_url_masks_secrets_and_userinfo_and_preserves_safe_params() {
-        let raw = "https://alice:s3cr3t@music.example.com/stream?id=xyz&SIG=abc123&po_token=p1&n=nval&mime=audio%2Fwebm&API_KEY=k9";
+        let raw = "https://alice:s3cr3t@music.example.com/stream?id=xyz&SIG=abc123&po_token=p1&n=nval&mime=audio%2Fwebm&API_KEY=k9&visitor_data=vd1&visitorData=vd2&X-Goog-Visitor-Id=vd3";
         let redacted = redact_sensitive_url(raw);
 
         assert!(!redacted.contains("alice"));
@@ -609,11 +613,17 @@ mod tests {
         assert!(!redacted.contains("p1"));
         assert!(!redacted.contains("nval"));
         assert!(!redacted.contains("k9"));
+        assert!(!redacted.contains("vd1"));
+        assert!(!redacted.contains("vd2"));
+        assert!(!redacted.contains("vd3"));
         assert!(redacted.contains("id=xyz"));
         assert!(redacted.contains("SIG=[REDACTED]"));
         assert!(redacted.contains("po_token=[REDACTED]"));
         assert!(redacted.contains("n=[REDACTED]"));
         assert!(redacted.contains("API_KEY=[REDACTED]"));
+        assert!(redacted.contains("visitor_data=[REDACTED]"));
+        assert!(redacted.contains("visitorData=[REDACTED]"));
+        assert!(redacted.contains("X-Goog-Visitor-Id=[REDACTED]"));
         assert!(redacted.contains("mime=audio%2Fwebm"));
 
         let invalid = "not_a_valid_url://user:pw@host/path?token=sec&keep=yes#frag";

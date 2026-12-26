@@ -1,6 +1,7 @@
 use crate::domain::{
     AudioQueue, PlaybackError, PlaybackState, PlaybackStatus, StreamSource, Track, TrackId,
 };
+use crate::logging;
 
 use super::backend::{AudioOutputBackend, AudioStreamConfig};
 use super::dsp::DspProcessor;
@@ -557,6 +558,11 @@ impl<B: AudioOutputBackend, D: DspProcessor> AudioEngine<B, D> {
     }
 
     fn transition_to_error(&mut self, error: PlaybackError, now_ms: u64) {
+        logging::error(&format!(
+            "engine PlaybackError variant={} detail={}",
+            logging::playback_error_variant(&error),
+            logging::redact_sensitive_text(&error.to_string()),
+        ));
         self.state.status = PlaybackStatus::Error;
         self.state.last_error = Some(error);
         self.emit_state(now_ms, true);

@@ -54,18 +54,20 @@ class AmbientBackground extends StatelessWidget {
         children: <Widget>[
           Positioned.fill(
             child: IgnorePointer(
-              child: staticMode
-                  ? DecoratedBox(decoration: primaryGlow)
-                  : AnimatedContainer(
-                      duration: FlumusicMotion.ambient,
-                      curve: FlumusicMotion.surfaceEnterCurve,
-                      decoration: primaryGlow,
-                      child: AnimatedContainer(
+              child: RepaintBoundary(
+                child: staticMode
+                    ? DecoratedBox(decoration: primaryGlow)
+                    : AnimatedContainer(
                         duration: FlumusicMotion.ambient,
                         curve: FlumusicMotion.surfaceEnterCurve,
-                        decoration: secondaryGlow,
+                        decoration: primaryGlow,
+                        child: AnimatedContainer(
+                          duration: FlumusicMotion.ambient,
+                          curve: FlumusicMotion.surfaceEnterCurve,
+                          decoration: secondaryGlow,
+                        ),
                       ),
-                    ),
+              ),
             ),
           ),
           child,

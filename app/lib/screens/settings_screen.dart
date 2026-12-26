@@ -125,6 +125,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         children: <Widget>[
           GlassSurface(
             borderRadius: FlumusicRadius.full,
+            useBlur: false,
             isPowerSaveMode: widget.isPowerSaveMode,
             child: SizedBox(
               width: 44.0,
@@ -221,6 +222,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     return GlassSurface(
       borderRadius: FlumusicRadius.lg,
+      useBlur: false,
       isPowerSaveMode: widget.isPowerSaveMode,
       padding: const EdgeInsets.all(FlumusicSpacing.md),
       child: Column(
@@ -297,6 +299,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget _buildSourcesSection() {
     return GlassSurface(
       borderRadius: FlumusicRadius.lg,
+      useBlur: false,
       isPowerSaveMode: widget.isPowerSaveMode,
       child: const Column(
         children: <Widget>[
@@ -336,6 +339,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         (effectiveCacheMb > 0 || widget.allowClearWhenZero);
     return GlassSurface(
       borderRadius: FlumusicRadius.lg,
+      useBlur: false,
       isPowerSaveMode: widget.isPowerSaveMode,
       padding: const EdgeInsets.all(FlumusicSpacing.md),
       child: Row(
@@ -369,6 +373,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget _buildBackgroundSection() {
     return GlassSurface(
       borderRadius: FlumusicRadius.lg,
+      useBlur: false,
       isPowerSaveMode: widget.isPowerSaveMode,
       padding: const EdgeInsets.all(FlumusicSpacing.md),
       child: Row(
@@ -408,6 +413,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget _buildAboutSection() {
     return GlassSurface(
       borderRadius: FlumusicRadius.lg,
+      useBlur: false,
       isPowerSaveMode: widget.isPowerSaveMode,
       child: Column(
         children: <Widget>[

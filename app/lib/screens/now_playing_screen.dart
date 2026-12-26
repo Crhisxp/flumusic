@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show ValueListenable;
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart' hide RepeatMode;
 
@@ -21,6 +22,7 @@ class NowPlayingScreen extends StatefulWidget {
     super.key,
     this.state = FlumusicViewState.active,
     this.playbackState,
+    this.positionMsListenable,
     this.queue,
     this.lyrics = const <LyricsLine>[],
     this.lyricsSource = LyricsSource.lrclib,
@@ -54,6 +56,7 @@ class NowPlayingScreen extends StatefulWidget {
 
   final FlumusicViewState state;
   final PlaybackState? playbackState;
+  final ValueListenable<int>? positionMsListenable;
   final AudioQueue? queue;
   final List<LyricsLine> lyrics;
   final LyricsSource lyricsSource;
@@ -304,12 +307,33 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
         ? playback.durationMs.toDouble()
         : track.durationMs.toDouble();
     final double maxDurationMs = rawDurationMs > 0.0 ? rawDurationMs : 1.0;
-    final double displayedPositionMs =
-        (_dragPositionMs ?? playback.positionMs.toDouble())
-            .clamp(0.0, maxDurationMs);
-    final int remainingMs =
-        (rawDurationMs - displayedPositionMs).round().clamp(0, 1 << 30);
     final String? qualityBadge = _resolveQualityBadge(playback);
+
+    Widget buildScrubber(int livePositionMs) {
+      final double displayedPositionMs =
+          (_dragPositionMs ?? livePositionMs.toDouble())
+              .clamp(0.0, maxDurationMs);
+      final int remainingMs =
+          (rawDurationMs - displayedPositionMs).round().clamp(0, 1 << 30);
+      return _ProgressScrubber(
+        isBuffering: isBuffering,
+        positionMs: displayedPositionMs,
+        maxDurationMs: maxDurationMs,
+        elapsedLabel: _formatDuration(displayedPositionMs.round()),
+        remainingLabel: '-${_formatDuration(remainingMs)}',
+        onChanged: (double value) {
+          setState(() {
+            _dragPositionMs = value;
+          });
+        },
+        onChangeEnd: (double value) {
+          setState(() {
+            _dragPositionMs = null;
+          });
+          widget.onSeek?.call(BigInt.from(value.round()));
+        },
+      );
+    }
 
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
@@ -367,25 +391,17 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                           ? FlumusicSpacing.sm
                           : FlumusicSpacing.md,
                     ),
-                    _ProgressScrubber(
-                      isBuffering: isBuffering,
-                      positionMs: displayedPositionMs,
-                      maxDurationMs: maxDurationMs,
-                      elapsedLabel:
-                          _formatDuration(displayedPositionMs.round()),
-                      remainingLabel: '-${_formatDuration(remainingMs)}',
-                      onChanged: (double value) {
-                        setState(() {
-                          _dragPositionMs = value;
-                        });
-                      },
-                      onChangeEnd: (double value) {
-                        setState(() {
-                          _dragPositionMs = null;
-                        });
-                        widget.onSeek?.call(BigInt.from(value.round()));
-                      },
-                    ),
+                    widget.positionMsListenable != null
+                        ? ValueListenableBuilder<int>(
+                            valueListenable: widget.positionMsListenable!,
+                            builder: (
+                              BuildContext context,
+                              int livePositionMs,
+                              _,
+                            ) =>
+                                buildScrubber(livePositionMs),
+                          )
+                        : buildScrubber(playback.positionMs.toInt()),
                     if (qualityBadge != null) ...<Widget>[
                       SizedBox(
                         height: isCompactHeight
@@ -765,6 +781,7 @@ class _TransportBar extends StatelessWidget {
 
     return GlassSurface(
       borderRadius: FlumusicRadius.full,
+      blurSigma: 6.0,
       isPowerSaveMode: isPowerSaveMode,
       padding: const EdgeInsets.symmetric(
         horizontal: FlumusicSpacing.sm + 4.0,

@@ -3,6 +3,7 @@ use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 
 use crate::domain::PlaybackError;
+use crate::logging;
 
 use super::backend::{AudioOutputBackend, AudioStreamConfig};
 use super::ring_buffer::RingConsumer;
@@ -20,14 +21,22 @@ type ClockId = i32;
 const RTLD_NOW: c_int = 2;
 
 const AAUDIO_OK: AAudioResult = 0;
+const AAUDIO_UNSPECIFIED: i32 = 0;
 const AAUDIO_DIRECTION_OUTPUT: AAudioDirection = 0;
 const AAUDIO_FORMAT_PCM_FLOAT: AAudioFormat = 2;
+const AAUDIO_PERFORMANCE_MODE_NONE: AAudioPerformanceMode = 10;
 const AAUDIO_PERFORMANCE_MODE_LOW_LATENCY: AAudioPerformanceMode = 12;
+// Android NDK `<aaudio/AAudio.h>`: AAUDIO_SHARING_MODE_EXCLUSIVE = 0, AAUDIO_SHARING_MODE_SHARED = 1.
 const AAUDIO_SHARING_MODE_SHARED: AAudioSharingMode = 1;
 const AAUDIO_USAGE_MEDIA: AAudioUsage = 1;
 const AAUDIO_CONTENT_TYPE_MUSIC: AAudioContentType = 2;
 const AAUDIO_CALLBACK_RESULT_CONTINUE: AAudioDataCallbackResult = 0;
 const CLOCK_MONOTONIC: ClockId = 1;
+
+/// Minimum buffer capacity in frames (~170 ms @ 48 kHz) to prevent underruns on budget
+/// SoCs such as Unisoc SC9863A.
+const SAFE_MIN_BUFFER_CAPACITY_FRAMES: i32 = 8_192;
+const RESAMPLE_SCRATCH_FRAMES: usize = 16_384;
 
 #[repr(C)]
 struct AAudioStreamBuilder {
@@ -56,6 +65,7 @@ extern "C" {
     fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
     fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
     fn dlclose(handle: *mut c_void) -> c_int;
+    fn dlerror() -> *const c_char;
 }
 
 struct AAudioSymbols {
@@ -71,6 +81,8 @@ struct AAudioSymbols {
     builder_set_sharing_mode: unsafe extern "C" fn(*mut AAudioStreamBuilder, AAudioSharingMode),
     builder_set_usage: unsafe extern "C" fn(*mut AAudioStreamBuilder, AAudioUsage),
     builder_set_content_type: unsafe extern "C" fn(*mut AAudioStreamBuilder, AAudioContentType),
+    builder_set_buffer_capacity_in_frames:
+        Option<unsafe extern "C" fn(*mut AAudioStreamBuilder, i32)>,
     builder_set_data_callback:
         unsafe extern "C" fn(*mut AAudioStreamBuilder, AAudioDataCallback, *mut c_void),
     builder_set_error_callback:
@@ -83,6 +95,10 @@ struct AAudioSymbols {
     stream_get_sample_rate: unsafe extern "C" fn(*mut AAudioStream) -> i32,
     stream_get_frames_per_burst: unsafe extern "C" fn(*mut AAudioStream) -> i32,
     stream_get_buffer_size_in_frames: unsafe extern "C" fn(*mut AAudioStream) -> i32,
+    stream_get_buffer_capacity_in_frames: Option<unsafe extern "C" fn(*mut AAudioStream) -> i32>,
+    stream_set_buffer_size_in_frames:
+        Option<unsafe extern "C" fn(*mut AAudioStream, i32) -> AAudioResult>,
+    stream_get_sharing_mode: Option<unsafe extern "C" fn(*mut AAudioStream) -> AAudioSharingMode>,
     stream_get_timestamp:
         unsafe extern "C" fn(*mut AAudioStream, ClockId, *mut i64, *mut i64) -> AAudioResult,
     convert_result_to_text: unsafe extern "C" fn(AAudioResult) -> *const c_char,
@@ -93,11 +109,22 @@ impl AAudioSymbols {
         // SAFETY: `c"libaaudio.so"` is a static null-terminated string.
         let handle = unsafe { dlopen(c"libaaudio.so".as_ptr(), RTLD_NOW) };
         if handle.is_null() {
+            // SAFETY: `dlerror()` returns either null or a static/thread-local NUL-terminated string.
+            let dl_err = unsafe {
+                let err_ptr = dlerror();
+                if err_ptr.is_null() {
+                    "unknown dlopen error".to_string()
+                } else {
+                    CStr::from_ptr(err_ptr).to_string_lossy().into_owned()
+                }
+            };
+            logging::error(&format!("aaudio dlopen(\"libaaudio.so\") failed: {dl_err}"));
             return Err(PlaybackError::AudioOutputUnavailable {
-                detail: "failed to load libaaudio.so via dlopen".to_string(),
+                detail: format!("failed to load libaaudio.so via dlopen: {dl_err}"),
                 recoverable: false,
             });
         }
+        logging::info("aaudio dlopen(\"libaaudio.so\") succeeded");
 
         let load_all = || -> Result<Self, PlaybackError> {
             Ok(Self {
@@ -118,6 +145,10 @@ impl AAudioSymbols {
                 builder_set_sharing_mode: load_sym(handle, c"AAudioStreamBuilder_setSharingMode")?,
                 builder_set_usage: load_sym(handle, c"AAudioStreamBuilder_setUsage")?,
                 builder_set_content_type: load_sym(handle, c"AAudioStreamBuilder_setContentType")?,
+                builder_set_buffer_capacity_in_frames: load_optional_sym(
+                    handle,
+                    c"AAudioStreamBuilder_setBufferCapacityInFrames",
+                ),
                 builder_set_data_callback: load_sym(
                     handle,
                     c"AAudioStreamBuilder_setDataCallback",
@@ -136,13 +167,23 @@ impl AAudioSymbols {
                     handle,
                     c"AAudioStream_getBufferSizeInFrames",
                 )?,
+                stream_get_buffer_capacity_in_frames: load_optional_sym(
+                    handle,
+                    c"AAudioStream_getBufferCapacityInFrames",
+                ),
+                stream_set_buffer_size_in_frames: load_optional_sym(
+                    handle,
+                    c"AAudioStream_setBufferSizeInFrames",
+                ),
+                stream_get_sharing_mode: load_optional_sym(handle, c"AAudioStream_getSharingMode"),
                 stream_get_timestamp: load_sym(handle, c"AAudioStream_getTimestamp")?,
                 convert_result_to_text: load_sym(handle, c"AAudio_convertResultToText")?,
             })
         };
 
         let res = load_all();
-        if res.is_err() {
+        if let Err(ref err) = res {
+            logging::error(&format!("aaudio dlsym failed: {err}"));
             // SAFETY: `handle` was successfully opened by `dlopen` above and no `Self` is returned.
             unsafe {
                 let _ = dlclose(handle);
@@ -191,9 +232,23 @@ fn load_sym<T>(handle: *mut c_void, name: &CStr) -> Result<T, PlaybackError> {
     Ok(unsafe { std::mem::transmute_copy::<*mut c_void, T>(&ptr) })
 }
 
+fn load_optional_sym<T>(handle: *mut c_void, name: &CStr) -> Option<T> {
+    // SAFETY: `handle` is a valid `dlopen` handle and `name` is a null-terminated C string.
+    let ptr = unsafe { dlsym(handle, name.as_ptr()) };
+    if ptr.is_null() {
+        None
+    } else {
+        // SAFETY: `T` is a `fn` pointer with the same representation as `*mut c_void` on Android.
+        Some(unsafe { std::mem::transmute_copy::<*mut c_void, T>(&ptr) })
+    }
+}
+
 struct CallbackContext {
     consumer: RingConsumer,
     channels: u16,
+    src_sample_rate_hz: u32,
+    actual_sample_rate_hz: u32,
+    resample_scratch: Vec<f32>,
     callback_samples_read: AtomicU64,
     disconnected: AtomicBool,
     last_error_code: AtomicI32,
@@ -213,15 +268,72 @@ unsafe extern "C" fn aaudio_data_callback(
     // `AndroidAAudioBackend` for the lifetime of the opened AAudio stream, and AAudio
     // guarantees sequential invocation of the data callback.
     let ctx = unsafe { &mut *(user_data as *mut CallbackContext) };
-    let total_samples = (num_frames as usize).saturating_mul(usize::from(ctx.channels.max(1)));
+    let ch_u16 = ctx.channels.max(1);
+    let ch = usize::from(ch_u16);
+    let out_frames = num_frames as usize;
+    let total_samples = out_frames.saturating_mul(ch);
     // SAFETY: AAudio guarantees `audio_data` holds `num_frames * channels` `f32` samples
     // because the stream format is configured as `AAUDIO_FORMAT_PCM_FLOAT`.
     let out_slice =
         unsafe { std::slice::from_raw_parts_mut(audio_data as *mut f32, total_samples) };
 
-    let read = ctx.consumer.read_into_callback(out_slice, ctx.channels);
+    if ctx.actual_sample_rate_hz == 0
+        || ctx.src_sample_rate_hz == 0
+        || ctx.actual_sample_rate_hz == ctx.src_sample_rate_hz
+        || ctx.resample_scratch.is_empty()
+    {
+        let read = ctx.consumer.read_into_callback(out_slice, ch_u16);
+        ctx.callback_samples_read
+            .fetch_add(read as u64, Ordering::Relaxed);
+        return AAUDIO_CALLBACK_RESULT_CONTINUE;
+    }
+
+    let ratio = f64::from(ctx.src_sample_rate_hz) / f64::from(ctx.actual_sample_rate_hz);
+    let src_frames_needed = (((out_frames as f64) * ratio).ceil() as usize)
+        .saturating_add(1)
+        .max(1);
+    let max_scratch_frames = ctx.resample_scratch.len() / ch;
+    let bounded_src_frames = src_frames_needed.min(max_scratch_frames);
+    let needed_samples = bounded_src_frames.saturating_mul(ch);
+
+    let read = match ctx.resample_scratch.get_mut(..needed_samples) {
+        Some(scratch) => ctx.consumer.read_into_callback(scratch, ch_u16),
+        None => 0,
+    };
     ctx.callback_samples_read
         .fetch_add(read as u64, Ordering::Relaxed);
+
+    if bounded_src_frames == 0 || read == 0 {
+        out_slice.fill(0.0);
+        return AAUDIO_CALLBACK_RESULT_CONTINUE;
+    }
+
+    let last_src = bounded_src_frames.saturating_sub(1);
+    for dst_frame in 0..out_frames {
+        let src_pos = (dst_frame as f64) * ratio;
+        let idx0 = (src_pos.floor() as usize).min(last_src);
+        let idx1 = idx0.saturating_add(1).min(last_src);
+        let frac = (src_pos - (idx0 as f64)) as f32;
+
+        for c in 0..ch {
+            let s0 = ctx
+                .resample_scratch
+                .get(idx0.saturating_mul(ch).saturating_add(c))
+                .copied()
+                .unwrap_or(0.0);
+            let s1 = ctx
+                .resample_scratch
+                .get(idx1.saturating_mul(ch).saturating_add(c))
+                .copied()
+                .unwrap_or(s0);
+            if let Some(dst_slot) =
+                out_slice.get_mut(dst_frame.saturating_mul(ch).saturating_add(c))
+            {
+                *dst_slot = s0 + (s1 - s0) * frac;
+            }
+        }
+    }
+
     AAUDIO_CALLBACK_RESULT_CONTINUE
 }
 
@@ -238,6 +350,24 @@ unsafe extern "C" fn aaudio_error_callback(
     let ctx = unsafe { &*(user_data as *const CallbackContext) };
     ctx.last_error_code.store(error, Ordering::Release);
     ctx.disconnected.store(true, Ordering::Release);
+}
+
+fn open_attempt_plan(
+    requested_sample_rate_hz: u32,
+) -> Vec<(i32, AAudioPerformanceMode, &'static str)> {
+    let req_rate = i32::try_from(requested_sample_rate_hz).unwrap_or(48_000);
+    let mut attempts = vec![
+        (req_rate, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY, "LOW_LATENCY"),
+        (req_rate, AAUDIO_PERFORMANCE_MODE_NONE, "NONE"),
+        (AAUDIO_UNSPECIFIED, AAUDIO_PERFORMANCE_MODE_NONE, "NONE"),
+    ];
+    if req_rate != 48_000 {
+        attempts.push((48_000, AAUDIO_PERFORMANCE_MODE_NONE, "NONE"));
+    }
+    if req_rate != 44_100 {
+        attempts.push((44_100, AAUDIO_PERFORMANCE_MODE_NONE, "NONE"));
+    }
+    attempts
 }
 
 /// Real-time Android AAudio [`AudioOutputBackend`] loading `libaaudio.so` dynamically via `dlopen`/`dlsym`.
@@ -327,84 +457,167 @@ impl AudioOutputBackend for AndroidAAudioBackend {
         }
 
         let symbols = AAudioSymbols::load()?;
-        let consumer = match self.attached_consumer.take() {
-            Some(c) => c,
-            None => {
-                return Err(PlaybackError::AudioOutputUnavailable {
-                    detail: "cannot open AAudio stream without an attached ring consumer"
-                        .to_string(),
-                    recoverable: true,
-                });
-            }
+        let Some(consumer) = self
+            .attached_consumer
+            .as_ref()
+            .map(RingConsumer::share_for_realtime_callback)
+        else {
+            return Err(PlaybackError::AudioOutputUnavailable {
+                detail: "cannot open AAudio stream without an attached ring consumer".to_string(),
+                recoverable: true,
+            });
         };
 
+        let channels = config.channels.max(1);
         let ctx_ptr = Box::into_raw(Box::new(CallbackContext {
             consumer,
-            channels: config.channels.max(1),
+            channels,
+            src_sample_rate_hz: config.sample_rate_hz,
+            actual_sample_rate_hz: config.sample_rate_hz,
+            resample_scratch: Vec::new(),
             callback_samples_read: AtomicU64::new(0),
             disconnected: AtomicBool::new(false),
             last_error_code: AtomicI32::new(AAUDIO_OK),
         }));
 
-        let mut builder: *mut AAudioStreamBuilder = ptr::null_mut();
-        // SAFETY: `create_stream_builder` initializes `builder` on success.
-        let create_res = unsafe { (symbols.create_stream_builder)(&mut builder) };
-        if create_res != AAUDIO_OK || builder.is_null() {
-            // SAFETY: `ctx_ptr` has not been shared with AAudio yet.
-            unsafe {
-                drop(Box::from_raw(ctx_ptr));
-            }
-            return Err(PlaybackError::AudioOutputUnavailable {
-                detail: format!(
-                    "AAudio_createStreamBuilder failed: {}",
+        let attempts = open_attempt_plan(config.sample_rate_hz);
+        let mut opened_stream: *mut AAudioStream = ptr::null_mut();
+        let mut last_error_code: AAudioResult = AAUDIO_OK;
+        let mut last_error_stage = "AAudioStreamBuilder_openStream";
+
+        for (attempt_rate, perf_mode, perf_label) in attempts {
+            let mut builder: *mut AAudioStreamBuilder = ptr::null_mut();
+            // SAFETY: `create_stream_builder` initializes `builder` on success.
+            let create_res = unsafe { (symbols.create_stream_builder)(&mut builder) };
+            if create_res != AAUDIO_OK || builder.is_null() {
+                last_error_code = create_res;
+                last_error_stage = "AAudio_createStreamBuilder";
+                logging::error(&format!(
+                    "aaudio AAudio_createStreamBuilder failed code={} text={}",
+                    create_res,
                     symbols.error_text(create_res)
-                ),
-                recoverable: true,
-            });
+                ));
+                break;
+            }
+
+            let effective_rate = if attempt_rate > 0 {
+                attempt_rate
+            } else {
+                48_000
+            };
+            let buffer_capacity_frames = (effective_rate / 5).max(SAFE_MIN_BUFFER_CAPACITY_FRAMES);
+
+            let mut candidate_stream: *mut AAudioStream = ptr::null_mut();
+            // SAFETY: `builder` is valid and `ctx_ptr` remains valid until `close`/`Drop`.
+            let open_res = unsafe {
+                (symbols.builder_set_direction)(builder, AAUDIO_DIRECTION_OUTPUT);
+                (symbols.builder_set_sample_rate)(builder, attempt_rate);
+                (symbols.builder_set_channel_count)(builder, i32::from(channels));
+                (symbols.builder_set_format)(builder, AAUDIO_FORMAT_PCM_FLOAT);
+                (symbols.builder_set_performance_mode)(builder, perf_mode);
+                (symbols.builder_set_sharing_mode)(builder, AAUDIO_SHARING_MODE_SHARED);
+                (symbols.builder_set_usage)(builder, AAUDIO_USAGE_MEDIA);
+                (symbols.builder_set_content_type)(builder, AAUDIO_CONTENT_TYPE_MUSIC);
+                if let Some(set_cap) = symbols.builder_set_buffer_capacity_in_frames {
+                    set_cap(builder, buffer_capacity_frames);
+                }
+                (symbols.builder_set_data_callback)(
+                    builder,
+                    Some(aaudio_data_callback),
+                    ctx_ptr as *mut c_void,
+                );
+                (symbols.builder_set_error_callback)(
+                    builder,
+                    Some(aaudio_error_callback),
+                    ctx_ptr as *mut c_void,
+                );
+                let res = (symbols.builder_open_stream)(builder, &mut candidate_stream);
+                let _ = (symbols.builder_delete)(builder);
+                res
+            };
+
+            if open_res == AAUDIO_OK && !candidate_stream.is_null() {
+                opened_stream = candidate_stream;
+                // SAFETY: `opened_stream` is valid and not yet started.
+                unsafe {
+                    let actual_rate = (symbols.stream_get_sample_rate)(opened_stream);
+                    let burst = (symbols.stream_get_frames_per_burst)(opened_stream);
+                    let capacity = symbols
+                        .stream_get_buffer_capacity_in_frames
+                        .map_or(0, |f| f(opened_stream));
+                    let actual_sharing = symbols
+                        .stream_get_sharing_mode
+                        .map_or(AAUDIO_SHARING_MODE_SHARED, |f| f(opened_stream));
+
+                    if let Some(set_buf_size) = symbols.stream_set_buffer_size_in_frames {
+                        if burst > 0 {
+                            let target_frames = burst.saturating_mul(4);
+                            let clamped = if capacity > 0 {
+                                target_frames.min(capacity).max(burst)
+                            } else {
+                                target_frames
+                            };
+                            let _ = set_buf_size(opened_stream, clamped);
+                        }
+                    }
+
+                    let actual_buf_size = (symbols.stream_get_buffer_size_in_frames)(opened_stream);
+
+                    let ctx = &mut *ctx_ptr;
+                    if actual_rate > 0 {
+                        ctx.actual_sample_rate_hz = actual_rate as u32;
+                        if ctx.actual_sample_rate_hz != ctx.src_sample_rate_hz {
+                            ctx.resample_scratch = vec![
+                                0.0_f32;
+                                RESAMPLE_SCRATCH_FRAMES
+                                    .saturating_mul(usize::from(channels))
+                            ];
+                        }
+                    }
+
+                    logging::info(&format!(
+                        "aaudio openStream succeeded requested_rate={} attempt_rate={} actual_rate={} sharing_mode={} (SHARED=1) perf_mode={} burst={} buf_size={} buf_cap={}",
+                        config.sample_rate_hz,
+                        attempt_rate,
+                        actual_rate,
+                        actual_sharing,
+                        perf_label,
+                        burst,
+                        actual_buf_size,
+                        capacity
+                    ));
+                }
+                break;
+            }
+
+            last_error_code = open_res;
+            last_error_stage = "AAudioStreamBuilder_openStream";
+            logging::warn(&format!(
+                "aaudio openStream failed attempt_rate={} sharing_mode=SHARED(1) perf_mode={} code={} text={}",
+                attempt_rate,
+                perf_label,
+                open_res,
+                symbols.error_text(open_res)
+            ));
         }
 
-        let mut stream: *mut AAudioStream = ptr::null_mut();
-        // SAFETY: `builder` is valid and `ctx_ptr` remains valid until `close`/`Drop`.
-        let open_res = unsafe {
-            (symbols.builder_set_direction)(builder, AAUDIO_DIRECTION_OUTPUT);
-            (symbols.builder_set_sample_rate)(builder, config.sample_rate_hz as i32);
-            (symbols.builder_set_channel_count)(builder, i32::from(config.channels));
-            (symbols.builder_set_format)(builder, AAUDIO_FORMAT_PCM_FLOAT);
-            (symbols.builder_set_performance_mode)(builder, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
-            (symbols.builder_set_sharing_mode)(builder, AAUDIO_SHARING_MODE_SHARED);
-            (symbols.builder_set_usage)(builder, AAUDIO_USAGE_MEDIA);
-            (symbols.builder_set_content_type)(builder, AAUDIO_CONTENT_TYPE_MUSIC);
-            (symbols.builder_set_data_callback)(
-                builder,
-                Some(aaudio_data_callback),
-                ctx_ptr as *mut c_void,
-            );
-            (symbols.builder_set_error_callback)(
-                builder,
-                Some(aaudio_error_callback),
-                ctx_ptr as *mut c_void,
-            );
-            let res = (symbols.builder_open_stream)(builder, &mut stream);
-            let _ = (symbols.builder_delete)(builder);
-            res
-        };
-
-        if open_res != AAUDIO_OK || stream.is_null() {
-            // SAFETY: `open_stream` failed, so AAudio does not hold `ctx_ptr`.
+        if opened_stream.is_null() {
+            // SAFETY: `open_stream` failed on all attempts, so AAudio does not hold `ctx_ptr`.
             unsafe {
                 drop(Box::from_raw(ctx_ptr));
             }
             return Err(PlaybackError::AudioOutputUnavailable {
                 detail: format!(
-                    "AAudioStreamBuilder_openStream failed: {}",
-                    symbols.error_text(open_res)
+                    "{last_error_stage} failed (code {last_error_code}): {}",
+                    symbols.error_text(last_error_code)
                 ),
                 recoverable: true,
             });
         }
 
+        self.attached_consumer = None;
         self.symbols = Some(symbols);
-        self.stream = stream;
+        self.stream = opened_stream;
         self.callback_ctx = ctx_ptr;
         self.config = config;
         self.open = true;
@@ -429,14 +642,19 @@ impl AudioOutputBackend for AndroidAAudioBackend {
         // SAFETY: `self.stream` is a valid opened `AAudioStream`.
         let res = unsafe { (symbols.stream_request_start)(self.stream) };
         if res != AAUDIO_OK {
+            let err_text = symbols.error_text(res);
+            logging::error(&format!(
+                "aaudio AAudioStream_requestStart failed code={res} text={err_text}"
+            ));
             return Err(PlaybackError::AudioOutputUnavailable {
-                detail: format!(
-                    "AAudioStream_requestStart failed: {}",
-                    symbols.error_text(res)
-                ),
+                detail: format!("AAudioStream_requestStart failed (code {res}): {err_text}"),
                 recoverable: true,
             });
         }
+        logging::info(&format!(
+            "aaudio AAudioStream_requestStart succeeded sample_rate={} sharing_mode=SHARED(1)",
+            self.config.sample_rate_hz
+        ));
         self.running = true;
         Ok(())
     }
@@ -450,11 +668,12 @@ impl AudioOutputBackend for AndroidAAudioBackend {
             // SAFETY: `self.stream` is a valid opened `AAudioStream`.
             let res = unsafe { (symbols.stream_request_stop)(self.stream) };
             if res != AAUDIO_OK {
+                let err_text = symbols.error_text(res);
+                logging::warn(&format!(
+                    "aaudio AAudioStream_requestStop failed code={res} text={err_text}"
+                ));
                 return Err(PlaybackError::AudioOutputUnavailable {
-                    detail: format!(
-                        "AAudioStream_requestStop failed: {}",
-                        symbols.error_text(res)
-                    ),
+                    detail: format!("AAudioStream_requestStop failed (code {res}): {err_text}"),
                     recoverable: true,
                 });
             }
@@ -503,8 +722,11 @@ impl AudioOutputBackend for AndroidAAudioBackend {
                 Some(symbols) => symbols.error_text(err_code),
                 None => format!("AAudio error {err_code}"),
             };
+            logging::error(&format!(
+                "aaudio stream disconnected code={err_code} text={detail_msg}"
+            ));
             return Err(PlaybackError::AudioOutputUnavailable {
-                detail: format!("AAudio stream disconnected: {detail_msg}"),
+                detail: format!("AAudio stream disconnected (code {err_code}): {detail_msg}"),
                 recoverable: true,
             });
         }

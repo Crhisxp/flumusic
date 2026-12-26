@@ -193,6 +193,7 @@ class _HomeHeader extends StatelessWidget {
         ),
         GlassSurface(
           borderRadius: FlumusicRadius.full,
+          useBlur: false,
           isPowerSaveMode: isPowerSaveMode,
           child: IconButton(
             icon: const Icon(Icons.settings_rounded),
@@ -220,6 +221,7 @@ class _QuickResumeCard extends StatelessWidget {
   Widget build(BuildContext context) {
     return GlassSurface(
       borderRadius: FlumusicRadius.lg,
+      useBlur: false,
       isPowerSaveMode: isPowerSaveMode,
       child: Material(
         type: MaterialType.transparency,
@@ -346,6 +348,7 @@ class _PlaylistGridCard extends StatelessWidget {
   Widget build(BuildContext context) {
     return GlassSurface(
       borderRadius: FlumusicRadius.lg,
+      useBlur: false,
       isPowerSaveMode: isPowerSaveMode,
       child: Material(
         type: MaterialType.transparency,

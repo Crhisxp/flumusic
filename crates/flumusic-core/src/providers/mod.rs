@@ -5,8 +5,10 @@ pub mod lyrics;
 pub mod youtube;
 
 pub use http::{
-    HttpBytesResponse, HttpClient, HttpMethod, HttpRequest, HttpResponse, IpMode,
-    DEFAULT_CONNECT_TIMEOUT_MS, DEFAULT_READ_TIMEOUT_MS,
+    is_internal_stream_header, set_stream_ip_mode, set_stream_winning_client, stream_ip_mode,
+    stream_winning_client, HttpBytesResponse, HttpClient, HttpMethod, HttpRequest, HttpResponse,
+    IpMode, DEFAULT_CONNECT_TIMEOUT_MS, DEFAULT_READ_TIMEOUT_MS, INTERNAL_CLIENT_HEADER,
+    INTERNAL_IP_MODE_HEADER,
 };
 #[cfg(feature = "http-client")]
 pub use http_client::{
@@ -18,12 +20,17 @@ pub use lyrics::{
     LRCLIB_BASE_URL, LRCLIB_USER_AGENT,
 };
 pub use youtube::{
-    backoff_delay_ms, build_innertube_request, build_player_payload, build_search_payload,
-    clamp_jitter, extract_expire_epoch_ms, is_stream_usable, is_transient_status,
-    parse_player_response, parse_retry_after_ms, parse_search_response, rate_limited_error,
-    retry_with_backoff, send_with_backoff, AudioSourceProvider, Clock, DefaultJitter,
-    InnerTubeClient, JitterStrategy, PoTokenProvider, ResolutionLimiter, ResolutionPermit, Sleeper,
-    StdSleeper, SystemClock, YouTubeAudioSourceProvider, BACKOFF_BASE_MS, INNERTUBE_BASE_URL,
-    INNERTUBE_CASCADE, INNERTUBE_PLAYER_PATH, INNERTUBE_SEARCH_PATH, JITTER_PERCENT,
-    MAX_CONCURRENT_RESOLUTIONS, MAX_RETRY_ATTEMPTS, STREAM_EXPIRY_MARGIN_MS,
+    backoff_delay_ms, build_innertube_request, build_innertube_request_with_options,
+    build_player_payload, build_player_payload_with_context, build_search_payload,
+    build_visitor_id_payload, clamp_jitter, extract_expire_epoch_ms, is_stream_usable,
+    is_transient_status, parse_player_response, parse_player_response_with_diagnostics,
+    parse_retry_after_ms, parse_search_response, parse_sw_js_data_visitor_data,
+    parse_visitor_id_response, rate_limited_error, retry_with_backoff, send_with_backoff,
+    AudioSourceProvider, Clock, DefaultJitter, InnerTubeClient, JitterStrategy,
+    PlayerResponseDiagnostics, PoTokenProvider, ResolutionLimiter, ResolutionPermit, Sleeper,
+    StdSleeper, SystemClock, YouTubeAudioSourceProvider, YouTubeSessionConfig, BACKOFF_BASE_MS,
+    DEFAULT_CLIENT_BLACKLIST_TTL_MS, DEFAULT_VISITOR_DATA_TTL_MS, INNERTUBE_BASE_URL,
+    INNERTUBE_CASCADE, INNERTUBE_PLAYER_PATH, INNERTUBE_SEARCH_PATH, INNERTUBE_VISITOR_ID_PATH,
+    JITTER_PERCENT, MAX_CONCURRENT_RESOLUTIONS, MAX_RETRY_ATTEMPTS, STREAM_EXPIRY_MARGIN_MS,
+    YOUTUBE_SW_JS_DATA_PATH,
 };

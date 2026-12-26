@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../src/rust/third_party/flumusic_core/domain/types.dart';
 import '../state/flumusic_controller.dart';
+import '../state/playback_error_formatter.dart';
 import '../theme/flumusic_theme.dart';
 import '../theme/flumusic_tokens.dart';
 import '../widgets/ambient_background.dart';
@@ -112,6 +113,7 @@ class _AppShellState extends State<AppShell> {
               return NowPlayingScreen(
                 state: nowPlayingState,
                 playbackState: liveState,
+                positionMsListenable: controller.positionMsListenable,
                 queue: controller.queue,
                 lyrics: controller.lyricsLines,
                 lyricsSource: controller.lyricsSource,
@@ -121,8 +123,7 @@ class _AppShellState extends State<AppShell> {
                     controller.isFavorite(currentTrack.id),
                 ambientColor: widget.ambientColor,
                 isPowerSaveMode: controller.isPowerSaveMode,
-                errorMessage: liveState.lastError?.toString() ??
-                    'Unable to play this track right now.',
+                errorMessage: formatPlaybackError(liveState.lastError),
                 onRetry: () => unawaited(controller.play()),
                 onPlayPause: () => unawaited(controller.togglePlayPause()),
                 onNextTrack: () => unawaited(controller.nextTrack()),
@@ -194,22 +195,27 @@ class _AppShellState extends State<AppShell> {
           listenable: controller,
           builder: (BuildContext lyricsContext, _) {
             final PlaybackState liveState = controller.playbackState;
-            return SyncedLyricsScreen(
-              state: controller.lyricsState,
-              track: liveState.currentTrack,
-              lines: controller.lyricsLines,
-              source: controller.lyricsSource,
-              positionMs: liveState.positionMs,
-              outputLatencyMs: liveState.outputLatencyMs,
-              ambientColor: widget.ambientColor,
-              isPowerSaveMode: controller.isPowerSaveMode,
-              errorMessage: controller.lyricsErrorMessage ??
-                  'Could not load synchronized lyrics. Playback continues uninterrupted.',
-              onRetry: () => unawaited(
-                controller.loadLyricsForCurrentTrack(forceRefresh: true),
-              ),
-              onLineTap: (LyricsLine line) =>
-                  unawaited(controller.seekTo(line.startMs)),
+            return ValueListenableBuilder<int>(
+              valueListenable: controller.positionMsListenable,
+              builder: (BuildContext context, int livePositionMs, _) {
+                return SyncedLyricsScreen(
+                  state: controller.lyricsState,
+                  track: liveState.currentTrack,
+                  lines: controller.lyricsLines,
+                  source: controller.lyricsSource,
+                  positionMs: BigInt.from(livePositionMs),
+                  outputLatencyMs: liveState.outputLatencyMs,
+                  ambientColor: widget.ambientColor,
+                  isPowerSaveMode: controller.isPowerSaveMode,
+                  errorMessage: controller.lyricsErrorMessage ??
+                      defaultLyricsErrorMessage,
+                  onRetry: () => unawaited(
+                    controller.loadLyricsForCurrentTrack(forceRefresh: true),
+                  ),
+                  onLineTap: (LyricsLine line) =>
+                      unawaited(controller.seekTo(line.startMs)),
+                );
+              },
             );
           },
         ),
@@ -472,6 +478,7 @@ class _AppShellState extends State<AppShell> {
                 padding: const EdgeInsets.all(FlumusicSpacing.sm),
                 child: GlassSurface(
                   borderRadius: FlumusicRadius.xl,
+                  useBlur: false,
                   isPowerSaveMode: controller.isPowerSaveMode,
                   padding: const EdgeInsets.symmetric(
                     vertical: FlumusicSpacing.md,
@@ -698,6 +705,7 @@ class _AppShellState extends State<AppShell> {
                     FlumusicLayout.miniPlayerBottomGap,
                 child: MiniPlayer(
                   playbackState: playbackState,
+                  positionMsListenable: controller?.positionMsListenable,
                   onPlayPause: controller != null
                       ? () => unawaited(controller.togglePlayPause())
                       : (widget.onPlayPause ?? () {}),
@@ -760,6 +768,7 @@ class _BottomNavBar extends StatelessWidget {
   Widget build(BuildContext context) {
     return GlassSurface(
       borderRadius: 0,
+      useBlur: false,
       isPowerSaveMode: isPowerSaveMode,
       backgroundColor: FlumusicColors.surface.withValues(alpha: 0.72),
       borderColor: FlumusicColors.glassBorder,

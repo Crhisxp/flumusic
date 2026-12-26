@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 use crate::domain::{
     AudioCodec, AudioQuality, PlaybackError, ProviderId, SearchResult, StreamSource, Track, TrackId,
 };
+use crate::logging;
 use crate::providers::http::HttpRequest;
 
 /// Default base URL for YouTube InnerTube requests.
@@ -15,53 +16,109 @@ pub const INNERTUBE_PLAYER_PATH: &str = "/youtubei/v1/player";
 /// InnerTube `/search` endpoint path.
 pub const INNERTUBE_SEARCH_PATH: &str = "/youtubei/v1/search";
 
+/// InnerTube `/visitor_id` endpoint path.
+pub const INNERTUBE_VISITOR_ID_PATH: &str = "/youtubei/v1/visitor_id";
+
+/// YouTube Service Worker JS data endpoint used as fallback for `visitorData`.
+pub const YOUTUBE_SW_JS_DATA_PATH: &str = "/sw.js_data";
+
+/// Default TTL (30 minutes) for cached `visitorData` tokens.
+pub const DEFAULT_VISITOR_DATA_TTL_MS: u64 = 30 * 60 * 1_000;
+
 /// Ordered cascade of InnerTube client identities for stream resolution.
-pub const INNERTUBE_CASCADE: [InnerTubeClient; 3] = [
-    InnerTubeClient::Web,
+pub const INNERTUBE_CASCADE: [InnerTubeClient; 10] = [
+    InnerTubeClient::AndroidVr,
+    InnerTubeClient::Android,
+    InnerTubeClient::TvHtml5SimplyEmbeddedPlayer,
+    InnerTubeClient::WebEmbeddedPlayer,
+    InnerTubeClient::Ios,
+    InnerTubeClient::Mweb,
+    InnerTubeClient::WebRemix,
     InnerTubeClient::TvHtml5Simply,
     InnerTubeClient::VisionOs,
+    InnerTubeClient::Web,
 ];
 
 /// InnerTube client identity used to request player/search payloads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InnerTubeClient {
-    Web,
+    AndroidVr,
+    Ios,
+    Android,
+    TvHtml5SimplyEmbeddedPlayer,
+    WebEmbeddedPlayer,
+    Mweb,
+    WebRemix,
     TvHtml5Simply,
     VisionOs,
+    Web,
 }
 
 impl InnerTubeClient {
     pub fn client_name(self) -> &'static str {
         match self {
-            Self::Web => "WEB",
+            Self::AndroidVr => "ANDROID_VR",
+            Self::Ios => "IOS",
+            Self::Android => "ANDROID",
+            Self::TvHtml5SimplyEmbeddedPlayer => "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+            Self::WebEmbeddedPlayer => "WEB_EMBEDDED_PLAYER",
+            Self::Mweb => "MWEB",
+            Self::WebRemix => "WEB_REMIX",
             Self::TvHtml5Simply => "TVHTML5_SIMPLY",
             Self::VisionOs => "VISIONOS",
+            Self::Web => "WEB",
         }
     }
 
     pub fn client_version(self) -> &'static str {
         match self {
-            Self::Web => "2.20250201.00.00",
+            Self::AndroidVr => "1.65.10",
+            Self::Ios => "20.10.4",
+            Self::Android => "20.10.38",
+            Self::TvHtml5SimplyEmbeddedPlayer => "2.0",
+            Self::WebEmbeddedPlayer => "1.20250310.01.00",
+            Self::Mweb => "2.20250311.03.00",
+            Self::WebRemix => "1.20250310.01.00",
             Self::TvHtml5Simply => "1.0",
             Self::VisionOs => "0.1",
+            Self::Web => "2.20250311.03.00",
         }
     }
 
     pub fn client_id_header(self) -> &'static str {
         match self {
-            Self::Web => "1",
+            Self::AndroidVr => "28",
+            Self::Ios => "5",
+            Self::Android => "3",
+            Self::TvHtml5SimplyEmbeddedPlayer => "85",
+            Self::WebEmbeddedPlayer => "56",
+            Self::Mweb => "2",
+            Self::WebRemix => "67",
             Self::TvHtml5Simply => "75",
             Self::VisionOs => "101",
+            Self::Web => "1",
         }
     }
 
     pub fn user_agent(self) -> &'static str {
         match self {
-            Self::Web => {
+            Self::AndroidVr => {
+                "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+            }
+            Self::Ios => {
+                "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
+            }
+            Self::Android => {
+                "com.google.android.youtube/20.10.38 (Linux; U; Android 14; en_US; Pixel 8; Build/AP2A.240805.005) gzip"
+            }
+            Self::TvHtml5SimplyEmbeddedPlayer | Self::TvHtml5Simply => {
+                "Mozilla/5.0 (SMART-TV; Linux; Tizen 6.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/94.0.4606.31 TV Safari/537.36"
+            }
+            Self::WebEmbeddedPlayer | Self::WebRemix | Self::Web => {
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
             }
-            Self::TvHtml5Simply => {
-                "Mozilla/5.0 (SMART-TV; Linux; Tizen 6.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/94.0.4606.31 TV Safari/537.36"
+            Self::Mweb => {
+                "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Mobile Safari/537.36"
             }
             Self::VisionOs => {
                 "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
@@ -69,49 +126,143 @@ impl InnerTubeClient {
         }
     }
 
+    /// Returns the `Origin` URL for web/embedded clients, or `None` for native clients.
+    pub fn origin_url(self) -> Option<&'static str> {
+        match self {
+            Self::TvHtml5SimplyEmbeddedPlayer
+            | Self::WebEmbeddedPlayer
+            | Self::TvHtml5Simply
+            | Self::Web => Some(INNERTUBE_BASE_URL),
+            Self::Mweb => Some("https://m.youtube.com"),
+            Self::WebRemix => Some("https://music.youtube.com"),
+            Self::AndroidVr | Self::Ios | Self::Android | Self::VisionOs => None,
+        }
+    }
+
+    /// Returns `true` for web-family clients that accept `serviceIntegrityDimensions.poToken`.
+    pub fn supports_po_token(self) -> bool {
+        matches!(
+            self,
+            Self::Web | Self::Mweb | Self::WebRemix | Self::WebEmbeddedPlayer
+        )
+    }
+
+    fn uses_playback_context(self) -> bool {
+        matches!(
+            self,
+            Self::Web
+                | Self::Mweb
+                | Self::WebRemix
+                | Self::WebEmbeddedPlayer
+                | Self::TvHtml5Simply
+                | Self::TvHtml5SimplyEmbeddedPlayer
+        )
+    }
+
+    fn is_embedded_player(self) -> bool {
+        matches!(
+            self,
+            Self::TvHtml5SimplyEmbeddedPlayer | Self::WebEmbeddedPlayer
+        )
+    }
+
     /// Deterministic headers attached to resolved `StreamSource` playback requests.
     pub fn stream_headers(self) -> Vec<(String, String)> {
-        vec![
-            ("User-Agent".to_string(), self.user_agent().to_string()),
-            ("Origin".to_string(), INNERTUBE_BASE_URL.to_string()),
-            ("Referer".to_string(), format!("{INNERTUBE_BASE_URL}/")),
-        ]
+        let mut headers = vec![("User-Agent".to_string(), self.user_agent().to_string())];
+        if let Some(origin) = self.origin_url() {
+            headers.push(("Origin".to_string(), origin.to_string()));
+            headers.push(("Referer".to_string(), format!("{origin}/")));
+        }
+        headers
     }
 }
 
-/// Builds an InnerTube `/player` JSON payload, attaching `serviceIntegrityDimensions.poToken`
-/// for `InnerTubeClient::Web` when a non-empty token is supplied.
+/// Builds an InnerTube `/player` JSON payload, delegating to [`build_player_payload_with_context`].
 pub fn build_player_payload(
     video_id: &str,
     client: InnerTubeClient,
     po_token: Option<&str>,
 ) -> String {
-    let mut payload = json!({
-        "videoId": video_id,
-        "context": {
-            "client": {
-                "clientName": client.client_name(),
-                "clientVersion": client.client_version(),
-                "hl": "en",
-                "gl": "US"
-            }
-        },
-        "contentCheckOk": true,
-        "racyCheckOk": true
-    });
+    build_player_payload_with_context(video_id, client, po_token, None)
+}
 
-    if client == InnerTubeClient::Web {
+/// Builds an InnerTube `/player` JSON payload with optional `poToken` and `visitorData`.
+pub fn build_player_payload_with_context(
+    video_id: &str,
+    client: InnerTubeClient,
+    po_token: Option<&str>,
+    visitor_data: Option<&str>,
+) -> String {
+    let mut client_map = serde_json::Map::new();
+    client_map.insert("clientName".to_string(), json!(client.client_name()));
+    client_map.insert("clientVersion".to_string(), json!(client.client_version()));
+    client_map.insert("hl".to_string(), json!("en"));
+    client_map.insert("gl".to_string(), json!("US"));
+
+    match client {
+        InnerTubeClient::AndroidVr => {
+            client_map.insert("deviceMake".to_string(), json!("Oculus"));
+            client_map.insert("deviceModel".to_string(), json!("Quest 3"));
+            client_map.insert("osName".to_string(), json!("Android"));
+            client_map.insert("osVersion".to_string(), json!("12L"));
+            client_map.insert("androidSdkVersion".to_string(), json!(32));
+        }
+        InnerTubeClient::Ios => {
+            client_map.insert("deviceMake".to_string(), json!("Apple"));
+            client_map.insert("deviceModel".to_string(), json!("iPhone16,2"));
+            client_map.insert("osName".to_string(), json!("iPhone"));
+            client_map.insert("osVersion".to_string(), json!("18.3.2.22D82"));
+        }
+        InnerTubeClient::Android => {
+            client_map.insert("deviceMake".to_string(), json!("Google"));
+            client_map.insert("deviceModel".to_string(), json!("Pixel 8"));
+            client_map.insert("osName".to_string(), json!("Android"));
+            client_map.insert("osVersion".to_string(), json!("14"));
+            client_map.insert("androidSdkVersion".to_string(), json!(34));
+        }
+        _ => {}
+    }
+
+    if let Some(vd) = visitor_data.map(str::trim).filter(|v| !v.is_empty()) {
+        client_map.insert("visitorData".to_string(), json!(vd));
+    }
+
+    let mut context_map = serde_json::Map::new();
+    context_map.insert("client".to_string(), Value::Object(client_map));
+    if client.is_embedded_player() {
+        context_map.insert(
+            "thirdParty".to_string(),
+            json!({ "embedUrl": format!("{INNERTUBE_BASE_URL}/") }),
+        );
+    }
+
+    let mut root_map = serde_json::Map::new();
+    root_map.insert("videoId".to_string(), json!(video_id));
+    root_map.insert("context".to_string(), Value::Object(context_map));
+    root_map.insert("contentCheckOk".to_string(), json!(true));
+    root_map.insert("racyCheckOk".to_string(), json!(true));
+
+    if client.uses_playback_context() {
+        root_map.insert(
+            "playbackContext".to_string(),
+            json!({
+                "contentPlaybackContext": {
+                    "html5Preference": "HTML5_PREF_WANTS"
+                }
+            }),
+        );
+    }
+
+    if client.supports_po_token() {
         if let Some(token) = po_token.map(str::trim).filter(|t| !t.is_empty()) {
-            if let Some(obj) = payload.as_object_mut() {
-                obj.insert(
-                    "serviceIntegrityDimensions".to_string(),
-                    json!({ "poToken": token }),
-                );
-            }
+            root_map.insert(
+                "serviceIntegrityDimensions".to_string(),
+                json!({ "poToken": token }),
+            );
         }
     }
 
-    payload.to_string()
+    Value::Object(root_map).to_string()
 }
 
 /// Builds an InnerTube `/search` JSON payload.
@@ -130,6 +281,132 @@ pub fn build_search_payload(query: &str, client: InnerTubeClient) -> String {
     .to_string()
 }
 
+/// Builds an InnerTube `/visitor_id` JSON payload.
+pub fn build_visitor_id_payload(client: InnerTubeClient) -> String {
+    json!({
+        "context": {
+            "client": {
+                "clientName": client.client_name(),
+                "clientVersion": client.client_version(),
+                "hl": "en",
+                "gl": "US"
+            }
+        }
+    })
+    .to_string()
+}
+
+/// Parses `visitorData` from an InnerTube `/youtubei/v1/visitor_id` JSON response.
+pub fn parse_visitor_id_response(body: &str) -> Option<String> {
+    let root: Value = serde_json::from_str(body).ok()?;
+    root.get("responseContext")
+        .and_then(|ctx| ctx.get("visitorData"))
+        .and_then(Value::as_str)
+        .or_else(|| root.get("visitorData").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(ToString::to_string)
+}
+
+/// Parses `visitorData` from YouTube `/sw.js_data` (handling the `")]}'"` XSSI prefix).
+pub fn parse_sw_js_data_visitor_data(body: &str) -> Option<String> {
+    let trimmed = body.trim_start();
+    let json_text = trimmed
+        .strip_prefix(")]}'")
+        .map(str::trim_start)
+        .unwrap_or(trimmed);
+    let root: Value = serde_json::from_str(json_text).ok()?;
+
+    if let Some(found) = find_visitor_data_key(&root) {
+        return Some(found);
+    }
+
+    // Standard YouTube `/sw.js_data` slot: `root[0][2][0][0][13]`.
+    if let Some(slot) = root
+        .as_array()
+        .and_then(|a| a.first())
+        .and_then(Value::as_array)
+        .and_then(|a| a.get(2))
+        .and_then(Value::as_array)
+        .and_then(|a| a.first())
+        .and_then(Value::as_array)
+        .and_then(|a| a.first())
+        .and_then(Value::as_array)
+        .and_then(|a| a.get(13))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        return Some(slot.to_string());
+    }
+
+    find_plausible_visitor_token(&root)
+}
+
+fn find_visitor_data_key(value: &Value) -> Option<String> {
+    match value {
+        Value::Object(map) => {
+            if let Some(vd) = map
+                .get("visitorData")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+            {
+                return Some(vd.to_string());
+            }
+            for child in map.values() {
+                if let Some(found) = find_visitor_data_key(child) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        Value::Array(items) => {
+            for item in items {
+                if let Some(found) = find_visitor_data_key(item) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn find_plausible_visitor_token(value: &Value) -> Option<String> {
+    match value {
+        Value::String(raw) => {
+            let s = raw.trim();
+            if s.len() >= 10
+                && s.starts_with("Cg")
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'=' | b'%'))
+            {
+                Some(s.to_string())
+            } else {
+                None
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                if let Some(found) = find_plausible_visitor_token(item) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        Value::Object(map) => {
+            for child in map.values() {
+                if let Some(found) = find_plausible_visitor_token(child) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
 /// Constructs an HTTP POST request targeting an InnerTube endpoint.
 pub fn build_innertube_request(
     base_url: &str,
@@ -137,12 +414,40 @@ pub fn build_innertube_request(
     client: InnerTubeClient,
     body: String,
 ) -> HttpRequest {
-    HttpRequest::post(format!("{base_url}{path}"), body)
+    build_innertube_request_with_options(base_url, path, client, body, None, None)
+}
+
+/// Constructs an HTTP POST request targeting an InnerTube endpoint with aligned profile headers,
+/// optional `X-Goog-Visitor-Id`, and optional session `Cookie`.
+pub fn build_innertube_request_with_options(
+    base_url: &str,
+    path: &str,
+    client: InnerTubeClient,
+    body: String,
+    visitor_data: Option<&str>,
+    cookie: Option<&str>,
+) -> HttpRequest {
+    let mut request = HttpRequest::post(format!("{base_url}{path}"), body)
         .with_header("Content-Type", "application/json")
         .with_header("User-Agent", client.user_agent())
         .with_header("X-YouTube-Client-Name", client.client_id_header())
-        .with_header("X-YouTube-Client-Version", client.client_version())
-        .with_header("Origin", INNERTUBE_BASE_URL)
+        .with_header("X-YouTube-Client-Version", client.client_version());
+
+    if let Some(origin) = client.origin_url() {
+        request = request
+            .with_header("Origin", origin)
+            .with_header("Referer", format!("{origin}/"));
+    }
+
+    if let Some(vd) = visitor_data.map(str::trim).filter(|v| !v.is_empty()) {
+        request = request.with_header("X-Goog-Visitor-Id", vd);
+    }
+
+    if let Some(c) = cookie.map(str::trim).filter(|v| !v.is_empty()) {
+        request = request.with_header("Cookie", c);
+    }
+
+    request
 }
 
 #[derive(Deserialize)]
@@ -169,7 +474,11 @@ struct StreamingData {
 
 #[derive(Deserialize)]
 struct RawFormat {
+    itag: Option<u32>,
     url: Option<String>,
+    #[serde(rename = "signatureCipher")]
+    signature_cipher: Option<String>,
+    cipher: Option<String>,
     #[serde(rename = "mimeType")]
     mime_type: Option<String>,
     bitrate: Option<u64>,
@@ -180,11 +489,39 @@ struct RawFormat {
 }
 
 struct SelectedFormat {
+    itag: Option<u32>,
     url: String,
+    mime_type: String,
     codec: AudioCodec,
     bitrate_bps: u64,
     sample_rate_hz: u32,
     channels: u16,
+}
+
+/// Safe diagnostic metadata extracted from an InnerTube `/player` JSON response.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PlayerResponseDiagnostics {
+    pub playability_status: Option<String>,
+    pub playability_reason: Option<String>,
+    pub direct_url_count: usize,
+    pub cipher_count: usize,
+    pub selected_itag: Option<u32>,
+    pub selected_mime: Option<String>,
+}
+
+impl PlayerResponseDiagnostics {
+    /// Returns `true` when the response indicates an antibot or reload challenge.
+    pub fn is_antibot_rejection(&self) -> bool {
+        let Some(reason) = self.playability_reason.as_deref() else {
+            return false;
+        };
+        let normalized = reason.replace('\u{2019}', "'").to_ascii_lowercase();
+        normalized.contains("not a bot")
+            || normalized.contains("page needs to be reloaded")
+            || normalized.contains("unusual traffic")
+            || normalized.contains("captcha")
+            || normalized.contains("verify you are human")
+    }
 }
 
 /// Parses an InnerTube `/player` JSON response and selects the best Opus/AAC direct audio format.
@@ -193,57 +530,183 @@ pub fn parse_player_response(
     track_id: &TrackId,
     client: InnerTubeClient,
 ) -> Result<StreamSource, PlaybackError> {
-    let parsed: PlayerResponse =
-        serde_json::from_str(body).map_err(|err| PlaybackError::SourceResolutionFailed {
-            provider: ProviderId::YouTube,
-            detail: format!(
-                "failed to parse {} /player JSON: {err}",
-                client.client_name()
-            ),
-            recoverable: true,
-        })?;
+    parse_player_response_with_diagnostics(body, track_id, client).0
+}
+
+/// Parses an InnerTube `/player` JSON response and returns both the resolution result and
+/// redacted-safe diagnostics (`playability_status`, `playability_reason`, `direct_url_count`,
+/// `cipher_count`).
+pub fn parse_player_response_with_diagnostics(
+    body: &str,
+    track_id: &TrackId,
+    client: InnerTubeClient,
+) -> (
+    Result<StreamSource, PlaybackError>,
+    PlayerResponseDiagnostics,
+) {
+    let parsed: PlayerResponse = match serde_json::from_str(body) {
+        Ok(parsed) => parsed,
+        Err(err) => {
+            return (
+                Err(PlaybackError::SourceResolutionFailed {
+                    provider: ProviderId::YouTube,
+                    detail: format!(
+                        "failed to parse {} /player JSON: {err}",
+                        client.client_name()
+                    ),
+                    recoverable: true,
+                }),
+                PlayerResponseDiagnostics::default(),
+            );
+        }
+    };
+
+    let playability_status = parsed
+        .playability_status
+        .as_ref()
+        .and_then(|s| s.status.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let playability_reason = parsed
+        .playability_status
+        .as_ref()
+        .and_then(|s| s.reason.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    let (adaptive_selection, muxed_selection) = match parsed.streaming_data.as_ref() {
+        Some(sd) => (
+            select_best_audio_format(&sd.adaptive_formats, false),
+            select_best_audio_format(&sd.formats, true),
+        ),
+        None => (
+            FormatSelection {
+                best: None,
+                direct_url_count: 0,
+                cipher_count: 0,
+            },
+            FormatSelection {
+                best: None,
+                direct_url_count: 0,
+                cipher_count: 0,
+            },
+        ),
+    };
+
+    let mut diagnostics = PlayerResponseDiagnostics {
+        playability_status: playability_status.clone(),
+        playability_reason: playability_reason.clone(),
+        direct_url_count: adaptive_selection
+            .direct_url_count
+            .saturating_add(muxed_selection.direct_url_count),
+        cipher_count: adaptive_selection
+            .cipher_count
+            .saturating_add(muxed_selection.cipher_count),
+        selected_itag: None,
+        selected_mime: None,
+    };
 
     if let Some(status) = parsed.playability_status {
         if status.status.as_deref() != Some("OK") {
             let reason = status
                 .reason
                 .unwrap_or_else(|| status.status.unwrap_or_else(|| "UNKNOWN".to_string()));
-            return Err(PlaybackError::SourceResolutionFailed {
-                provider: ProviderId::YouTube,
-                detail: format!("{} playability rejected: {reason}", client.client_name()),
-                recoverable: true,
-            });
+            let safe_reason = logging::redact_sensitive_text(&reason);
+            logging::warn(&format!(
+                "innertube /player client={} playability_rejected reason={} action=skip_client",
+                client.client_name(),
+                safe_reason
+            ));
+            return (
+                Err(PlaybackError::SourceResolutionFailed {
+                    provider: ProviderId::YouTube,
+                    detail: format!(
+                        "{} playability rejected: {safe_reason}",
+                        client.client_name()
+                    ),
+                    recoverable: true,
+                }),
+                diagnostics,
+            );
         }
     } else {
-        return Err(PlaybackError::SourceResolutionFailed {
-            provider: ProviderId::YouTube,
-            detail: format!(
-                "{} response missing playabilityStatus",
-                client.client_name()
-            ),
-            recoverable: true,
-        });
+        logging::warn(&format!(
+            "innertube /player client={} missing_playability_status action=skip_client",
+            client.client_name()
+        ));
+        return (
+            Err(PlaybackError::SourceResolutionFailed {
+                provider: ProviderId::YouTube,
+                detail: format!(
+                    "{} response missing playabilityStatus",
+                    client.client_name()
+                ),
+                recoverable: true,
+            }),
+            diagnostics,
+        );
     }
 
-    let streaming_data =
-        parsed
-            .streaming_data
-            .ok_or_else(|| PlaybackError::SourceResolutionFailed {
+    if parsed.streaming_data.is_none() {
+        logging::warn(&format!(
+            "innertube /player client={} missing_streaming_data action=skip_client",
+            client.client_name()
+        ));
+        return (
+            Err(PlaybackError::SourceResolutionFailed {
                 provider: ProviderId::YouTube,
                 detail: format!("{} response missing streamingData", client.client_name()),
                 recoverable: true,
-            })?;
+            }),
+            diagnostics,
+        );
+    }
 
-    let best = select_best_audio_format(&streaming_data.adaptive_formats, false)
-        .or_else(|| select_best_audio_format(&streaming_data.formats, true))
-        .ok_or_else(|| PlaybackError::SourceResolutionFailed {
-            provider: ProviderId::YouTube,
-            detail: format!(
-                "{} response had no direct Opus/AAC audio format",
-                client.client_name()
-            ),
-            recoverable: true,
-        })?;
+    let best = match (adaptive_selection.best, muxed_selection.best) {
+        (Some(adaptive), Some(muxed)) => {
+            // Prefer MP4/AAC over WebM/Opus across adaptive/muxed because Symphonia 0.5
+            // decodes AAC in pure Rust while lacking an Opus decoder.
+            if codec_priority(muxed.codec) > codec_priority(adaptive.codec) {
+                muxed
+            } else {
+                adaptive
+            }
+        }
+        (Some(adaptive), None) => adaptive,
+        (None, Some(muxed)) => muxed,
+        (None, None) => {
+            let saw_cipher = diagnostics.cipher_count > 0;
+            let detail = if saw_cipher {
+                logging::warn(&format!(
+                    "innertube /player client={} url_mode=signatureCipher action=skip_client",
+                    client.client_name()
+                ));
+                format!(
+                    "{} response returned signatureCipher without direct Opus/AAC audio URL",
+                    client.client_name()
+                )
+            } else {
+                logging::warn(&format!(
+                    "innertube /player client={} url_mode=none action=skip_client",
+                    client.client_name()
+                ));
+                format!(
+                    "{} response had no direct Opus/AAC audio format",
+                    client.client_name()
+                )
+            };
+            return (
+                Err(PlaybackError::SourceResolutionFailed {
+                    provider: ProviderId::YouTube,
+                    detail,
+                    recoverable: true,
+                }),
+                diagnostics,
+            );
+        }
+    };
 
     let bitrate_kbps = u32::try_from(best.bitrate_bps / 1_000).unwrap_or(u32::MAX);
     let quality = if bitrate_kbps >= 128 {
@@ -252,39 +715,76 @@ pub fn parse_player_response(
         AudioQuality::Standard
     };
     let expires_at_epoch_ms = extract_expire_epoch_ms(&best.url);
+    diagnostics.selected_itag = best.itag;
+    diagnostics.selected_mime = Some(best.mime_type.clone());
 
-    Ok(StreamSource {
-        track_id: track_id.clone(),
-        uri: best.url,
-        codec: best.codec,
-        quality,
+    logging::info(&format!(
+        "innertube /player client={} url_mode=direct itag={:?} codec={:?} mime={} bitrate_kbps={} sample_rate={} ch={} target={}",
+        client.client_name(),
+        best.itag,
+        best.codec,
+        best.mime_type,
         bitrate_kbps,
-        sample_rate_hz: best.sample_rate_hz,
-        channels: best.channels,
-        headers: client.stream_headers(),
-        expires_at_epoch_ms,
-        is_local: false,
-    })
+        best.sample_rate_hz,
+        best.channels,
+        logging::summarize_url_for_log(&best.url),
+    ));
+
+    (
+        Ok(StreamSource {
+            track_id: track_id.clone(),
+            uri: best.url,
+            codec: best.codec,
+            quality,
+            bitrate_kbps,
+            sample_rate_hz: best.sample_rate_hz,
+            channels: best.channels,
+            headers: client.stream_headers(),
+            expires_at_epoch_ms,
+            is_local: false,
+        }),
+        diagnostics,
+    )
 }
 
-fn select_best_audio_format(formats: &[RawFormat], allow_muxed: bool) -> Option<SelectedFormat> {
+struct FormatSelection {
+    best: Option<SelectedFormat>,
+    direct_url_count: usize,
+    cipher_count: usize,
+}
+
+fn select_best_audio_format(formats: &[RawFormat], allow_muxed: bool) -> FormatSelection {
     let mut best: Option<SelectedFormat> = None;
+    let mut direct_url_count = 0usize;
+    let mut cipher_count = 0usize;
 
     for raw in formats {
-        let Some(url) = raw
-            .url
-            .as_deref()
-            .map(str::trim)
-            .filter(|u| u.starts_with("http"))
-        else {
-            continue;
-        };
         let Some(mime_type) = raw.mime_type.as_deref() else {
             continue;
         };
         let Some(codec) = detect_audio_codec(mime_type, allow_muxed) else {
             continue;
         };
+
+        let has_cipher = raw
+            .signature_cipher
+            .as_deref()
+            .is_some_and(|c| !c.trim().is_empty())
+            || raw.cipher.as_deref().is_some_and(|c| !c.trim().is_empty());
+
+        let Some(url) = raw
+            .url
+            .as_deref()
+            .map(str::trim)
+            .filter(|u| u.starts_with("http"))
+        else {
+            if has_cipher {
+                cipher_count = cipher_count.saturating_add(1);
+            }
+            continue;
+        };
+
+        direct_url_count = direct_url_count.saturating_add(1);
 
         let bitrate_bps = raw.bitrate.unwrap_or(0);
         let default_sample_rate = match codec {
@@ -306,7 +806,9 @@ fn select_best_audio_format(formats: &[RawFormat], allow_muxed: bool) -> Option<
 
         if replace {
             best = Some(SelectedFormat {
+                itag: raw.itag,
                 url: url.to_string(),
+                mime_type: mime_type.to_string(),
                 codec,
                 bitrate_bps,
                 sample_rate_hz,
@@ -315,7 +817,11 @@ fn select_best_audio_format(formats: &[RawFormat], allow_muxed: bool) -> Option<
         }
     }
 
-    best
+    FormatSelection {
+        best,
+        direct_url_count,
+        cipher_count,
+    }
 }
 
 /// Ranks audio codecs for stream selection.
@@ -695,6 +1201,54 @@ mod tests {
             InnerTubeClient::Web
         )
         .is_err());
+
+        let cipher_err = parse_player_response(
+            r#"{"playabilityStatus":{"status":"OK"},"streamingData":{"adaptiveFormats":[{"itag":140,"signatureCipher":"s=abc&sp=sig&url=https%3A%2F%2Fcdn.test","mimeType":"audio/mp4; codecs=\"mp4a.40.2\""}]}}"#,
+            &track_id,
+            InnerTubeClient::Web,
+        )
+        .unwrap_err();
+        match cipher_err {
+            PlaybackError::SourceResolutionFailed {
+                detail,
+                recoverable,
+                ..
+            } => {
+                assert!(recoverable);
+                assert!(detail.contains("signatureCipher"));
+            }
+            other => panic!("expected SourceResolutionFailed, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn prefers_muxed_aac_over_adaptive_opus_for_pure_rust_symphonia() {
+        let json = r#"{
+            "playabilityStatus": {"status": "OK"},
+            "streamingData": {
+                "adaptiveFormats": [
+                    {
+                        "itag": 251,
+                        "url": "https://cdn.example/opus?expire=1800000000",
+                        "mimeType": "audio/webm; codecs=\"opus\"",
+                        "bitrate": 160000
+                    }
+                ],
+                "formats": [
+                    {
+                        "itag": 18,
+                        "url": "https://cdn.example/muxed?expire=1800000000",
+                        "mimeType": "video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"",
+                        "bitrate": 96000
+                    }
+                ]
+            }
+        }"#;
+
+        let source =
+            parse_player_response(json, &sample_track_id(), InnerTubeClient::VisionOs).unwrap();
+        assert_eq!(source.codec, AudioCodec::Aac);
+        assert_eq!(source.uri, "https://cdn.example/muxed?expire=1800000000");
     }
 
     #[test]
@@ -777,5 +1331,296 @@ mod tests {
         assert!(!result.tracks[1].explicit);
 
         assert!(parse_search_response("not-json").is_err());
+    }
+
+    #[test]
+    fn cascade_order_and_client_headers_match_m5f_profiles() {
+        assert_eq!(
+            INNERTUBE_CASCADE,
+            [
+                InnerTubeClient::AndroidVr,
+                InnerTubeClient::Android,
+                InnerTubeClient::TvHtml5SimplyEmbeddedPlayer,
+                InnerTubeClient::WebEmbeddedPlayer,
+                InnerTubeClient::Ios,
+                InnerTubeClient::Mweb,
+                InnerTubeClient::WebRemix,
+                InnerTubeClient::TvHtml5Simply,
+                InnerTubeClient::VisionOs,
+                InnerTubeClient::Web,
+            ]
+        );
+
+        assert_eq!(InnerTubeClient::AndroidVr.client_id_header(), "28");
+        assert_eq!(InnerTubeClient::AndroidVr.client_version(), "1.65.10");
+        assert_eq!(
+            InnerTubeClient::AndroidVr.user_agent(),
+            "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+        );
+        assert_eq!(InnerTubeClient::Ios.client_id_header(), "5");
+        assert_eq!(InnerTubeClient::Ios.client_version(), "20.10.4");
+        assert_eq!(
+            InnerTubeClient::Ios.user_agent(),
+            "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
+        );
+        assert_eq!(InnerTubeClient::Android.client_id_header(), "3");
+        assert_eq!(InnerTubeClient::Android.client_version(), "20.10.38");
+        assert_eq!(
+            InnerTubeClient::Android.user_agent(),
+            "com.google.android.youtube/20.10.38 (Linux; U; Android 14; en_US; Pixel 8; Build/AP2A.240805.005) gzip"
+        );
+        assert_eq!(
+            InnerTubeClient::TvHtml5SimplyEmbeddedPlayer.client_id_header(),
+            "85"
+        );
+        assert_eq!(InnerTubeClient::WebEmbeddedPlayer.client_id_header(), "56");
+        assert_eq!(InnerTubeClient::Mweb.client_id_header(), "2");
+        assert_eq!(InnerTubeClient::WebRemix.client_id_header(), "67");
+        assert_eq!(InnerTubeClient::TvHtml5Simply.client_id_header(), "75");
+        assert_eq!(InnerTubeClient::VisionOs.client_id_header(), "101");
+        assert_eq!(InnerTubeClient::Web.client_id_header(), "1");
+        assert_eq!(InnerTubeClient::Web.client_version(), "2.20250311.03.00");
+
+        for native in [
+            InnerTubeClient::AndroidVr,
+            InnerTubeClient::Ios,
+            InnerTubeClient::Android,
+            InnerTubeClient::VisionOs,
+        ] {
+            assert_eq!(native.origin_url(), None);
+            let stream_headers = native.stream_headers();
+            assert_eq!(stream_headers.len(), 1);
+            assert_eq!(stream_headers[0].0, "User-Agent");
+
+            let req = build_innertube_request(
+                "https://www.youtube.com",
+                INNERTUBE_PLAYER_PATH,
+                native,
+                "{}".to_string(),
+            );
+            assert!(!req.headers.iter().any(|(k, _)| k == "Origin"));
+            assert!(!req.headers.iter().any(|(k, _)| k == "Referer"));
+        }
+
+        for (web_client, expected_origin) in [
+            (
+                InnerTubeClient::TvHtml5SimplyEmbeddedPlayer,
+                "https://www.youtube.com",
+            ),
+            (
+                InnerTubeClient::WebEmbeddedPlayer,
+                "https://www.youtube.com",
+            ),
+            (InnerTubeClient::Mweb, "https://m.youtube.com"),
+            (InnerTubeClient::WebRemix, "https://music.youtube.com"),
+            (InnerTubeClient::TvHtml5Simply, "https://www.youtube.com"),
+            (InnerTubeClient::Web, "https://www.youtube.com"),
+        ] {
+            assert_eq!(web_client.origin_url(), Some(expected_origin));
+            let stream_headers = web_client.stream_headers();
+            assert!(stream_headers
+                .iter()
+                .any(|(k, v)| k == "Origin" && v == expected_origin));
+            assert!(stream_headers
+                .iter()
+                .any(|(k, v)| k == "Referer" && v == &format!("{expected_origin}/")));
+
+            let req = build_innertube_request_with_options(
+                "https://www.youtube.com",
+                INNERTUBE_PLAYER_PATH,
+                web_client,
+                "{}".to_string(),
+                Some("CgtVisitor123"),
+                Some("SID=abc"),
+            );
+            assert!(req
+                .headers
+                .iter()
+                .any(|(k, v)| k == "Origin" && v == expected_origin));
+            assert!(req
+                .headers
+                .iter()
+                .any(|(k, v)| k == "Referer" && v == &format!("{expected_origin}/")));
+            assert!(req
+                .headers
+                .iter()
+                .any(|(k, v)| k == "X-Goog-Visitor-Id" && v == "CgtVisitor123"));
+            assert!(req
+                .headers
+                .iter()
+                .any(|(k, v)| k == "Cookie" && v == "SID=abc"));
+        }
+    }
+
+    #[test]
+    fn player_payload_includes_device_fields_embed_url_playback_context_and_visitor_data() {
+        let avr: Value = serde_json::from_str(&build_player_payload_with_context(
+            "vid",
+            InnerTubeClient::AndroidVr,
+            Some("po-ignored"),
+            Some("CgtVr"),
+        ))
+        .unwrap();
+        assert_eq!(avr["context"]["client"]["deviceMake"], "Oculus");
+        assert_eq!(avr["context"]["client"]["deviceModel"], "Quest 3");
+        assert_eq!(avr["context"]["client"]["osVersion"], "12L");
+        assert_eq!(avr["context"]["client"]["androidSdkVersion"], 32);
+        assert_eq!(avr["context"]["client"]["visitorData"], "CgtVr");
+        assert!(avr.get("playbackContext").is_none());
+        assert!(avr.get("serviceIntegrityDimensions").is_none());
+
+        let ios: Value = serde_json::from_str(&build_player_payload_with_context(
+            "vid",
+            InnerTubeClient::Ios,
+            None,
+            None,
+        ))
+        .unwrap();
+        assert_eq!(ios["context"]["client"]["deviceMake"], "Apple");
+        assert_eq!(ios["context"]["client"]["deviceModel"], "iPhone16,2");
+        assert_eq!(ios["context"]["client"]["osVersion"], "18.3.2.22D82");
+
+        let android: Value = serde_json::from_str(&build_player_payload_with_context(
+            "vid",
+            InnerTubeClient::Android,
+            None,
+            None,
+        ))
+        .unwrap();
+        assert_eq!(android["context"]["client"]["deviceMake"], "Google");
+        assert_eq!(android["context"]["client"]["deviceModel"], "Pixel 8");
+        assert_eq!(android["context"]["client"]["osName"], "Android");
+        assert_eq!(android["context"]["client"]["osVersion"], "14");
+        assert_eq!(android["context"]["client"]["androidSdkVersion"], 34);
+
+        let tv_embed: Value = serde_json::from_str(&build_player_payload_with_context(
+            "vid",
+            InnerTubeClient::TvHtml5SimplyEmbeddedPlayer,
+            Some("po-ignored"),
+            None,
+        ))
+        .unwrap();
+        assert_eq!(
+            tv_embed["context"]["thirdParty"]["embedUrl"],
+            "https://www.youtube.com/"
+        );
+        assert_eq!(
+            tv_embed["playbackContext"]["contentPlaybackContext"]["html5Preference"],
+            "HTML5_PREF_WANTS"
+        );
+        assert!(tv_embed.get("serviceIntegrityDimensions").is_none());
+
+        for web_client in [
+            InnerTubeClient::WebEmbeddedPlayer,
+            InnerTubeClient::Mweb,
+            InnerTubeClient::WebRemix,
+            InnerTubeClient::Web,
+        ] {
+            let parsed: Value = serde_json::from_str(&build_player_payload_with_context(
+                "vid",
+                web_client,
+                Some("po-web"),
+                Some("CgtWeb"),
+            ))
+            .unwrap();
+            assert_eq!(parsed["serviceIntegrityDimensions"]["poToken"], "po-web");
+            assert_eq!(parsed["context"]["client"]["visitorData"], "CgtWeb");
+            assert_eq!(
+                parsed["playbackContext"]["contentPlaybackContext"]["html5Preference"],
+                "HTML5_PREF_WANTS"
+            );
+        }
+    }
+
+    #[test]
+    fn visitor_id_and_sw_js_data_parsers_handle_valid_and_invalid_inputs() {
+        let payload: Value =
+            serde_json::from_str(&build_visitor_id_payload(InnerTubeClient::Web)).unwrap();
+        assert_eq!(payload["context"]["client"]["clientName"], "WEB");
+
+        assert_eq!(
+            parse_visitor_id_response(r#"{"responseContext":{"visitorData":"CgtVisitor01"}}"#),
+            Some("CgtVisitor01".to_string())
+        );
+        assert_eq!(
+            parse_visitor_id_response(r#"{"visitorData":"CgtTopLevel"}"#),
+            Some("CgtTopLevel".to_string())
+        );
+        assert_eq!(parse_visitor_id_response("{bad"), None);
+        assert_eq!(parse_visitor_id_response(r#"{"responseContext":{}}"#), None);
+
+        let sw_slot = concat!(
+            ")]}'\n",
+            r#"[[null,null,[[["a","b","c","d","e","f","g","h","i","j","k","l","m","CgtSlot13Value"]]]]]"#
+        );
+        assert_eq!(
+            parse_sw_js_data_visitor_data(sw_slot),
+            Some("CgtSlot13Value".to_string())
+        );
+
+        let sw_obj = ")]}'\n{\"nested\":{\"visitorData\":\"CgtObjVal\"}}";
+        assert_eq!(
+            parse_sw_js_data_visitor_data(sw_obj),
+            Some("CgtObjVal".to_string())
+        );
+
+        let sw_token = ")]}'\n[{\"k\": [\"CgtFallbackToken123\"]}]";
+        assert_eq!(
+            parse_sw_js_data_visitor_data(sw_token),
+            Some("CgtFallbackToken123".to_string())
+        );
+
+        assert_eq!(parse_sw_js_data_visitor_data(")]}'\n[]"), None);
+        assert_eq!(parse_sw_js_data_visitor_data("not json"), None);
+    }
+
+    #[test]
+    fn player_response_diagnostics_counts_urls_ciphers_and_detects_antibot() {
+        let body = r#"{
+            "playabilityStatus": {
+                "status": "LOGIN_REQUIRED",
+                "reason": "Sign in to confirm you\u2019re not a bot"
+            },
+            "streamingData": {
+                "adaptiveFormats": [
+                    {
+                        "itag": 140,
+                        "signatureCipher": "s=enc&sp=sig&url=https%3A%2F%2Fcdn.test",
+                        "mimeType": "audio/mp4; codecs=\"mp4a.40.2\""
+                    },
+                    {
+                        "itag": 251,
+                        "url": "https://cdn.test/opus",
+                        "mimeType": "audio/webm; codecs=\"opus\""
+                    }
+                ]
+            }
+        }"#;
+        let (res, diag) =
+            parse_player_response_with_diagnostics(body, &sample_track_id(), InnerTubeClient::Web);
+        assert!(res.is_err());
+        assert_eq!(diag.playability_status.as_deref(), Some("LOGIN_REQUIRED"));
+        assert!(diag.is_antibot_rejection());
+        assert_eq!(diag.direct_url_count, 1);
+        assert_eq!(diag.cipher_count, 1);
+
+        let reload_diag = PlayerResponseDiagnostics {
+            playability_status: Some("ERROR".to_string()),
+            playability_reason: Some("The page needs to be reloaded.".to_string()),
+            direct_url_count: 0,
+            cipher_count: 0,
+            ..Default::default()
+        };
+        assert!(reload_diag.is_antibot_rejection());
+
+        let age_diag = PlayerResponseDiagnostics {
+            playability_status: Some("LOGIN_REQUIRED".to_string()),
+            playability_reason: Some("Sign in to confirm your age".to_string()),
+            direct_url_count: 0,
+            cipher_count: 0,
+            ..Default::default()
+        };
+        assert!(!age_diag.is_antibot_rejection());
+        assert!(!PlayerResponseDiagnostics::default().is_antibot_rejection());
     }
 }

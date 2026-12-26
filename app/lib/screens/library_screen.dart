@@ -273,6 +273,7 @@ class _LibrarySegmentedControl extends StatelessWidget {
   Widget build(BuildContext context) {
     return GlassSurface(
       borderRadius: FlumusicRadius.base,
+      useBlur: false,
       isPowerSaveMode: isPowerSaveMode,
       padding: const EdgeInsets.all(FlumusicSpacing.xs),
       child: Row(
@@ -346,6 +347,7 @@ class _PlaylistCard extends StatelessWidget {
 
     return GlassSurface(
       borderRadius: FlumusicRadius.lg,
+      useBlur: false,
       isPowerSaveMode: isPowerSaveMode,
       child: Material(
         type: MaterialType.transparency,

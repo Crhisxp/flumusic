@@ -2,6 +2,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use flumusic_core::audio::AudioFocusEvent;
 use flumusic_core::domain::PlaybackError;
+use flumusic_core::logging;
 
 use crate::runtime::{with_runtime, FfiRuntime};
 
@@ -88,6 +89,7 @@ pub fn dispatch_command_on_runtime(
 #[no_mangle]
 pub extern "C" fn flumusic_dispatch_background_command(command: u32) -> i32 {
     let outcome = catch_unwind(AssertUnwindSafe(|| {
+        crate::logger::ensure_initialized();
         let Ok(cmd) = BackgroundCommand::try_from(command) else {
             return FFI_ERR_INVALID_COMMAND;
         };
@@ -99,7 +101,14 @@ pub extern "C" fn flumusic_dispatch_background_command(command: u32) -> i32 {
 
         match result {
             Err(_) => FFI_ERR_LOCK_POISONED,
-            Ok(Err(_)) => FFI_ERR_PLAYBACK,
+            Ok(Err(err)) => {
+                logging::error(&format!(
+                    "c_abi PlaybackError variant={} detail={}",
+                    logging::playback_error_variant(&err),
+                    logging::redact_sensitive_text(&err.to_string()),
+                ));
+                FFI_ERR_PLAYBACK
+            }
             Ok(Ok(())) => FFI_OK,
         }
     }));
