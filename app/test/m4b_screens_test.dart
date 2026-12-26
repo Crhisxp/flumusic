@@ -442,7 +442,7 @@ void main() {
         );
 
         expect(find.text('+ New Playlist'), findsOneWidget);
-        expect(find.text('Import'), findsOneWidget);
+        expect(find.text('Importar por URL'), findsOneWidget);
         expect(find.text('Morning Run'), findsOneWidget);
         expect(find.text('8 tracks · 45m'), findsOneWidget);
 

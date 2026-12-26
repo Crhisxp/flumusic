@@ -229,6 +229,15 @@ class FakeFlumusicGateway implements FlumusicGateway {
   }
 
   @override
+  Future<String?> resolveTrackArtwork({required Track track}) async => null;
+
+  @override
+  Future<PlaylistImportReport> importPlaylistFromUrl({
+    required String url,
+  }) async =>
+      throw UnimplementedError();
+
+  @override
   Future<void> addFavorite({required Track track}) async {
     if (!favorites.any((Track t) => t.id == track.id)) {
       favorites.add(track);

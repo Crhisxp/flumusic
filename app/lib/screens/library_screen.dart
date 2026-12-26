@@ -154,17 +154,31 @@ class _LibraryScreenState extends State<LibraryScreen> {
     }
   }
 
-  Widget _buildTabEmptyState() {
+  Widget _buildTabEmptyState({bool showImportButton = true}) {
     switch (_activeTab) {
       case LibraryTab.favorites:
         return const FlumusicEmptyState.favorites();
       case LibraryTab.playlists:
-        return FlumusicEmptyState(
-          icon: Icons.queue_music_rounded,
-          title: 'Create your first playlist',
-          subtitle: 'Organize your tracks into local playlists.',
-          actionLabel: '+ New Playlist',
-          onAction: widget.onCreatePlaylist,
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            FlumusicEmptyState(
+              icon: Icons.queue_music_rounded,
+              title: 'Create your first playlist',
+              subtitle: 'Organize your tracks into local playlists.',
+              actionLabel: '+ New Playlist',
+              onAction: widget.onCreatePlaylist,
+            ),
+            if (showImportButton) ...<Widget>[
+              const SizedBox(height: FlumusicSpacing.sm),
+              OutlinedButton.icon(
+                key: const ValueKey<String>('library_import_url_button'),
+                onPressed: widget.onImportPlaylist,
+                icon: const Icon(Icons.link_rounded, size: 16.0),
+                label: const Text('Importar por URL'),
+              ),
+            ],
+          ],
         );
       case LibraryTab.history:
         return const FlumusicEmptyState(
@@ -179,49 +193,56 @@ class _LibraryScreenState extends State<LibraryScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        Row(
-          children: <Widget>[
-            const Expanded(
-              child: Text(
+        SizedBox(
+          width: double.infinity,
+          child: Wrap(
+            spacing: FlumusicSpacing.sm,
+            runSpacing: FlumusicSpacing.sm,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            alignment: WrapAlignment.spaceBetween,
+            children: <Widget>[
+              const Text(
                 'Playlists',
                 style: FlumusicTypography.headlineMd,
               ),
-            ),
-            Wrap(
-              spacing: FlumusicSpacing.sm,
-              runSpacing: FlumusicSpacing.sm,
-              children: <Widget>[
-                OutlinedButton(
-                  style: OutlinedButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: FlumusicSpacing.md,
-                      vertical: FlumusicSpacing.sm,
+              Wrap(
+                spacing: FlumusicSpacing.sm,
+                runSpacing: FlumusicSpacing.sm,
+                children: <Widget>[
+                  OutlinedButton.icon(
+                    key: const ValueKey<String>('library_import_url_button'),
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: FlumusicSpacing.md,
+                        vertical: FlumusicSpacing.sm,
+                      ),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     ),
-                    minimumSize: Size.zero,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    onPressed: widget.onImportPlaylist,
+                    icon: const Icon(Icons.link_rounded, size: 16.0),
+                    label: const Text('Importar por URL'),
                   ),
-                  onPressed: widget.onImportPlaylist,
-                  child: const Text('Import'),
-                ),
-                FilledButton(
-                  style: FilledButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: FlumusicSpacing.md,
-                      vertical: FlumusicSpacing.sm,
+                  FilledButton(
+                    style: FilledButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: FlumusicSpacing.md,
+                        vertical: FlumusicSpacing.sm,
+                      ),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     ),
-                    minimumSize: Size.zero,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    onPressed: widget.onCreatePlaylist,
+                    child: const Text('+ New Playlist'),
                   ),
-                  onPressed: widget.onCreatePlaylist,
-                  child: const Text('+ New Playlist'),
-                ),
-              ],
-            ),
-          ],
+                ],
+              ),
+            ],
+          ),
         ),
         const SizedBox(height: FlumusicSpacing.md),
         if (widget.playlists.isEmpty)
-          _buildTabEmptyState()
+          _buildTabEmptyState(showImportButton: false)
         else
           ...widget.playlists.map(
             (Playlist playlist) => Padding(

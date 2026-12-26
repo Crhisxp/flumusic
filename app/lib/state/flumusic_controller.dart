@@ -106,9 +106,65 @@ class FlumusicController extends ChangeNotifier {
 
   AlbumPalette _currentPalette = AlbumPalette.fallback;
 
+  final Map<TrackId, String> _resolvedArtworkUrls = <TrackId, String>{};
+  final Set<TrackId> _artworkLookupInFlight = <TrackId>{};
+
   final ValueNotifier<int> _positionMsNotifier = ValueNotifier<int>(0);
 
   PlaybackState get playbackState => _playbackState;
+
+  Track? get currentTrackWithArtwork {
+    final Track? current = _playbackState.currentTrack;
+    if (current == null) return null;
+    return _withResolvedArtwork(current);
+  }
+
+  PlaybackState get playbackStateWithArtwork {
+    final Track? track = currentTrackWithArtwork;
+    if (track == null || identical(track, _playbackState.currentTrack)) {
+      return _playbackState;
+    }
+    return PlaybackState(
+      status: _playbackState.status,
+      currentTrack: track,
+      positionMs: _playbackState.positionMs,
+      bufferedMs: _playbackState.bufferedMs,
+      durationMs: _playbackState.durationMs,
+      queueIndex: _playbackState.queueIndex,
+      repeatMode: _playbackState.repeatMode,
+      shuffleEnabled: _playbackState.shuffleEnabled,
+      audioFocusDucked: _playbackState.audioFocusDucked,
+      outputLatencyMs: _playbackState.outputLatencyMs,
+      activeCodec: _playbackState.activeCodec,
+      activeQuality: _playbackState.activeQuality,
+      lastError: _playbackState.lastError,
+    );
+  }
+
+  String? resolvedArtworkUrlFor(Track track) {
+    final String? resolved = _resolvedArtworkUrls[track.id];
+    if (resolved != null && resolved.isNotEmpty) {
+      return resolved;
+    }
+    return track.artworkUrl;
+  }
+
+  Track _withResolvedArtwork(Track track) {
+    final String? resolved = _resolvedArtworkUrls[track.id];
+    if (resolved == null || resolved.isEmpty || resolved == track.artworkUrl) {
+      return track;
+    }
+    return Track(
+      id: track.id,
+      title: track.title,
+      artist: track.artist,
+      album: track.album,
+      durationMs: track.durationMs,
+      artworkUrl: resolved,
+      explicit: track.explicit,
+    );
+  }
+
   ValueListenable<int> get positionMsListenable => _positionMsNotifier;
   AlbumPalette get currentPalette => _currentPalette;
   AudioQueue get queue => _queue;
@@ -348,12 +404,13 @@ class FlumusicController extends ChangeNotifier {
       if (current.id != prevTrackId) {
         _anchoredTrackId = null;
         unawaited(loadLyricsForCurrentTrack());
-        _updatePaletteForTrack(current);
+        _updatePaletteForTrack(_withResolvedArtwork(current));
+        unawaited(_resolveArtworkForTrack(current));
         if (checkAutoplay && !_inQueueTransition) {
           unawaited(_refreshQueueThenCheckAutoplay());
         }
       } else if (current.artworkUrl != prevArtworkUrl) {
-        _updatePaletteForTrack(current);
+        _updatePaletteForTrack(_withResolvedArtwork(current));
       }
 
       if (_anchoredTrackId != current.id &&
@@ -813,6 +870,51 @@ class FlumusicController extends ChangeNotifier {
     await _gateway.addTrackToPlaylist(playlistId: playlistId, track: track);
     _playlists = await _gateway.listPlaylists();
     _safeNotify();
+  }
+
+  Future<PlaylistImportReport> importPlaylistFromUrl(String url) async {
+    final PlaylistImportReport report = await _gateway.importPlaylistFromUrl(
+      url: url.trim(),
+    );
+    await refreshLibrary();
+    return report;
+  }
+
+  Future<void> _resolveArtworkForTrack(Track track) async {
+    final TrackId trackId = track.id;
+    if (_disposed ||
+        _resolvedArtworkUrls.containsKey(trackId) ||
+        _artworkLookupInFlight.contains(trackId)) {
+      return;
+    }
+    _artworkLookupInFlight.add(trackId);
+    try {
+      final String? rawUrl = await _gateway.resolveTrackArtwork(track: track);
+      if (_disposed) return;
+      final String? trimmed = rawUrl?.trim();
+      if (trimmed == null || trimmed.isEmpty) {
+        return;
+      }
+      final Uri? parsed = Uri.tryParse(trimmed);
+      if (parsed == null ||
+          (parsed.scheme != 'http' && parsed.scheme != 'https')) {
+        return;
+      }
+      _resolvedArtworkUrls[trackId] = trimmed;
+      if (trimmed == track.artworkUrl?.trim()) {
+        return;
+      }
+      if (_playbackState.currentTrack?.id == trackId) {
+        _updatePaletteForTrack(_withResolvedArtwork(track));
+        _safeNotify();
+      }
+    } catch (error) {
+      debugPrint(
+        '[Flumusic] resolveTrackArtwork failed: ${sanitizeErrorForLog(error)}',
+      );
+    } finally {
+      _artworkLookupInFlight.remove(trackId);
+    }
   }
 
   Future<void> loadLyricsForCurrentTrack({bool forceRefresh = false}) async {

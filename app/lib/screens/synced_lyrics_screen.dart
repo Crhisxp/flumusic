@@ -305,6 +305,8 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
   int _anchorPositionMs = 0;
   int _lastActiveIndex = 0;
   bool _autoScrollPaused = false;
+  bool _isProgrammaticScroll = false;
+  int _scrollGeneration = 0;
   Timer? _resumeAutoScrollTimer;
   bool _reduceEffects = false;
 
@@ -571,6 +573,8 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
   }
 
   void _pauseAutoScrollTemporarily() {
+    _scrollGeneration++;
+    _isProgrammaticScroll = false;
     _resumeAutoScrollTimer?.cancel();
     if (!_autoScrollPaused) {
       setState(() {
@@ -593,6 +597,8 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
 
   void _resumeAutoScrollNow() {
     _resumeAutoScrollTimer?.cancel();
+    _scrollGeneration++;
+    _isProgrammaticScroll = false;
     if (_autoScrollPaused) {
       setState(() {
         _autoScrollPaused = false;
@@ -602,22 +608,107 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
   }
 
   void _scrollToActiveLine() {
+    final int generation = ++_scrollGeneration;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || _autoScrollPaused) {
+      if (!mounted || _autoScrollPaused || _scrollGeneration != generation) {
         return;
       }
-      final BuildContext? targetContext = _activeLineKey.currentContext;
-      if (targetContext == null) {
-        return;
-      }
+      unawaited(_performScrollToActiveLine(generation));
+    });
+  }
 
-      Scrollable.ensureVisible(
-        targetContext,
+  Future<void> _performScrollToActiveLine(int generation) async {
+    final BuildContext? targetContext = _activeLineKey.currentContext;
+    if (targetContext != null) {
+      _isProgrammaticScroll = true;
+      try {
+        await Scrollable.ensureVisible(
+          targetContext,
+          alignment: 0.35,
+          duration: _reduceEffects ? Duration.zero : kLyricsAutoScrollDuration,
+          curve: Curves.easeOutCubic,
+        );
+      } finally {
+        if (_scrollGeneration == generation) {
+          _isProgrammaticScroll = false;
+        }
+      }
+      return;
+    }
+
+    if (!_scrollController.hasClients || _entries.isEmpty) {
+      return;
+    }
+    final int entryIndex = _entries.indexWhere(
+      (_LyricListItem item) =>
+          item is _LyricLineEntry && item.lineIndex == _lastActiveIndex,
+    );
+    if (entryIndex < 0) {
+      return;
+    }
+
+    final ScrollPosition position = _scrollController.position;
+    final double maxExtent = position.maxScrollExtent;
+    final double viewport = position.viewportDimension;
+    final double totalContentEstimate = maxExtent + viewport;
+    final double itemFraction = entryIndex / _entries.length;
+    final double estimatedOffset =
+        (itemFraction * totalContentEstimate - viewport * 0.35)
+            .clamp(0.0, maxExtent);
+
+    _isProgrammaticScroll = true;
+    try {
+      if (_reduceEffects) {
+        _scrollController.jumpTo(estimatedOffset);
+      } else {
+        await _scrollController.animateTo(
+          estimatedOffset,
+          duration: kLyricsAutoScrollDuration,
+          curve: Curves.easeOutCubic,
+        );
+      }
+    } catch (_) {
+      // Ignore canceled scroll animations interrupted by manual drag or dispose.
+      if (_scrollGeneration == generation) {
+        _isProgrammaticScroll = false;
+      }
+      return;
+    }
+
+    if (!mounted || _autoScrollPaused || _scrollGeneration != generation) {
+      return;
+    }
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_fineTuneActiveLineScroll(generation));
+    });
+  }
+
+  Future<void> _fineTuneActiveLineScroll(int generation) async {
+    if (!mounted || _autoScrollPaused || _scrollGeneration != generation) {
+      return;
+    }
+    final BuildContext? mountedContext = _activeLineKey.currentContext;
+    if (mountedContext == null) {
+      if (_scrollGeneration == generation) {
+        _isProgrammaticScroll = false;
+      }
+      return;
+    }
+    try {
+      await Scrollable.ensureVisible(
+        mountedContext,
         alignment: 0.35,
-        duration: _reduceEffects ? Duration.zero : kLyricsAutoScrollDuration,
+        duration: _reduceEffects
+            ? Duration.zero
+            : const Duration(milliseconds: 220),
         curve: Curves.easeOutCubic,
       );
-    });
+    } finally {
+      if (_scrollGeneration == generation) {
+        _isProgrammaticScroll = false;
+      }
+    }
   }
 
   void _handleClose(BuildContext context) {
@@ -809,9 +900,17 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
             children: <Widget>[
               NotificationListener<ScrollNotification>(
                 onNotification: (ScrollNotification notification) {
-                  if (notification is UserScrollNotification &&
-                      notification.direction != ScrollDirection.idle) {
+                  final bool isManualScroll =
+                      (notification is ScrollStartNotification &&
+                              notification.dragDetails != null) ||
+                          (notification is ScrollUpdateNotification &&
+                              notification.dragDetails != null) ||
+                          (notification is UserScrollNotification &&
+                              notification.direction != ScrollDirection.idle);
+                  if (isManualScroll) {
                     _pauseAutoScrollTemporarily();
+                  } else if (_isProgrammaticScroll) {
+                    return false;
                   }
                   return false;
                 },
@@ -878,6 +977,7 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
                   right: FlumusicSpacing.pageMargin,
                   bottom: FlumusicSpacing.md,
                   child: _SyncResumeButton(
+                    key: const ValueKey<String>('lyrics_resume_sync_button'),
                     accentColor: syncAccent,
                     onPressed: _resumeAutoScrollNow,
                   ),
@@ -906,6 +1006,7 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
 
 class _SyncResumeButton extends StatelessWidget {
   const _SyncResumeButton({
+    super.key,
     required this.accentColor,
     required this.onPressed,
   });
@@ -917,7 +1018,7 @@ class _SyncResumeButton extends StatelessWidget {
   Widget build(BuildContext context) {
     return Semantics(
       button: true,
-      label: 'Sync lyrics to playback',
+      label: 'Volver a la línea actual',
       child: Material(
         color: FlumusicColors.surfaceContainer.withValues(alpha: 0.92),
         shape: StadiumBorder(
@@ -941,7 +1042,7 @@ class _SyncResumeButton extends StatelessWidget {
                 ),
                 const SizedBox(width: 6.0),
                 Text(
-                  'Sync',
+                  'Volver a la línea actual',
                   style: FlumusicTypography.labelMd.copyWith(
                     color: FlumusicColors.onSurface,
                   ),

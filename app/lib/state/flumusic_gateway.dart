@@ -23,6 +23,10 @@ abstract class FlumusicGateway {
 
   Future<int> setLyricsOffsetMs({required int offsetMs});
 
+  Future<String?> resolveTrackArtwork({required Track track});
+
+  Future<PlaylistImportReport> importPlaylistFromUrl({required String url});
+
   Future<void> addFavorite({required Track track});
 
   Future<bool> removeFavorite({required TrackId trackId});
@@ -164,6 +168,14 @@ class RustFlumusicGateway implements FlumusicGateway {
   @override
   Future<int> setLyricsOffsetMs({required int offsetMs}) =>
       rust_api.setLyricsOffsetMs(offsetMs: offsetMs);
+
+  @override
+  Future<String?> resolveTrackArtwork({required Track track}) =>
+      rust_api.resolveTrackArtwork(track: track);
+
+  @override
+  Future<PlaylistImportReport> importPlaylistFromUrl({required String url}) =>
+      rust_api.importPlaylistFromUrl(url: url);
 
   @override
   Future<void> addFavorite({required Track track}) =>

@@ -11,13 +11,14 @@ use flumusic_core::domain::{
     SearchResult, StreamSource, Track, TrackId,
 };
 use flumusic_core::providers::{
-    AudioSourceProvider, CompositeLyricsProvider, HttpClient, HttpRequest, LyricsProvider,
-    RustlsHttpClient,
+    AudioSourceProvider, CompositeLyricsProvider, HttpClient, HttpRequest, HttpResponse,
+    LyricsProvider, RustlsHttpClient,
 };
 use flumusic_core::storage::{MetadataSyncProvider, SqliteMetadataStore, LYRICS_CACHE_TTL_MS};
 use flumusic_ffi::api::{
-    fetch_autoplay_suggestions, fetch_lyrics, get_lyrics_offset_ms, is_autoplay_enabled,
-    record_autoplay_skip, record_track_listen_progress, set_autoplay_enabled, set_lyrics_offset_ms,
+    fetch_autoplay_suggestions, fetch_lyrics, get_lyrics_offset_ms, import_playlist_from_url,
+    is_autoplay_enabled, list_playlists, record_autoplay_skip, record_track_listen_progress,
+    resolve_track_artwork, set_autoplay_enabled, set_lyrics_offset_ms,
 };
 use flumusic_ffi::runtime::{
     with_runtime_result, FfiRuntime, MAX_CONCURRENT_LYRICS, MAX_CONCURRENT_SEARCHES,
@@ -789,4 +790,104 @@ fn ffi_api_fetch_lyrics_and_offset_clamping_persist_across_reopen() {
     assert_eq!(reopened.get_lyrics_offset_ms().unwrap(), 350);
     assert_eq!(reopened.set_lyrics_offset_ms(-3_000).unwrap(), -1_500);
     assert_eq!(reopened.get_lyrics_offset_ms().unwrap(), -1_500);
+}
+
+struct ScriptedMockHttpClient {
+    responses: Mutex<std::collections::VecDeque<Result<HttpResponse, PlaybackError>>>,
+}
+
+impl ScriptedMockHttpClient {
+    fn new(responses: Vec<Result<HttpResponse, PlaybackError>>) -> Self {
+        Self {
+            responses: Mutex::new(std::collections::VecDeque::from(responses)),
+        }
+    }
+}
+
+impl HttpClient for ScriptedMockHttpClient {
+    fn get(&self, _request: &HttpRequest) -> Result<HttpResponse, PlaybackError> {
+        self.responses
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("unexpected GET in test")
+    }
+
+    fn post(&self, _request: &HttpRequest) -> Result<HttpResponse, PlaybackError> {
+        self.responses
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("unexpected POST in test")
+    }
+}
+
+#[test]
+fn ffi_api_resolve_track_artwork_and_import_playlist_from_url() {
+    let _guard = GLOBAL_API_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    let db = TempDbPath::new("artwork_and_import");
+    let store: Arc<dyn MetadataSyncProvider> =
+        Arc::new(SqliteMetadataStore::open_file(db.as_str()).unwrap());
+    let audio: Arc<dyn AudioSourceProvider> = Arc::new(StubAudioSource::new(Duration::ZERO));
+    let lyrics: Arc<dyn LyricsProvider> = Arc::new(CountingLyricsProvider::new(Duration::ZERO));
+
+    let mock_http = Arc::new(ScriptedMockHttpClient::new(vec![
+        // 1. iTunes artwork lookup response
+        Ok(HttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: r#"{"results":[{"trackName":"Instant Crush","artistName":"Daft Punk","artworkUrl100":"https://is1-ssl.mzstatic.com/image/thumb/a/100x100bb.jpg","trackTimeMillis":337000}]}"#.to_string(),
+        }),
+        // 2. YouTube playlist browse response
+        Ok(HttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: r#"{"header":{"playlistHeaderRenderer":{"title":{"simpleText":"Imported FFI Mix"}}},"contents":{"playlistVideoRenderer":{"videoId":"yt-99","title":{"simpleText":"Track 99"},"shortBylineText":{"simpleText":"Artist 99"},"lengthSeconds":"200"}}}"#.to_string(),
+        }),
+    ]));
+
+    with_runtime_result(|rt| {
+        rt.configure_providers(store, audio, lyrics);
+        rt.set_http_client(mock_http);
+        Ok(())
+    })
+    .unwrap();
+
+    // 1. resolve_track_artwork upgrades 16:9 thumbnail via iTunes and caches result
+    let yt_thumb_track = Track {
+        id: TrackId {
+            provider: ProviderId::YouTube,
+            external_id: "yt-ic-1".to_string(),
+        },
+        title: "Instant Crush (Official Video)".to_string(),
+        artist: "Daft Punk - Topic".to_string(),
+        album: None,
+        duration_ms: 337_000,
+        artwork_url: Some("https://i.ytimg.com/vi/yt-ic-1/hqdefault.jpg".to_string()),
+        explicit: false,
+    };
+    let resolved = resolve_track_artwork(yt_thumb_track.clone()).unwrap();
+    assert_eq!(
+        resolved,
+        Some("https://is1-ssl.mzstatic.com/image/thumb/a/600x600bb.jpg".to_string())
+    );
+    // Second call hits SQLite artwork_cache with zero HTTP calls
+    let cached = resolve_track_artwork(yt_thumb_track).unwrap();
+    assert_eq!(cached, resolved);
+
+    // 2. import_playlist_from_url imports YouTube playlist and persists it
+    let report =
+        import_playlist_from_url("https://www.youtube.com/playlist?list=PL_FFI_1".to_string())
+            .unwrap();
+    assert_eq!(report.source_name, "YouTube");
+    assert_eq!(report.playlist.name, "Imported FFI Mix");
+    assert_eq!(report.imported_count, 1);
+    assert_eq!(report.playlist.track_ids.len(), 1);
+    assert_eq!(report.playlist.track_ids[0].external_id, "yt-99");
+
+    let persisted = list_playlists().unwrap();
+    assert!(persisted.iter().any(|p| p.id == report.playlist.id));
 }

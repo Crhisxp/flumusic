@@ -6,6 +6,6 @@ pub use error::PlaybackError;
 pub use queue::AudioQueue;
 pub use types::{
     AudioCodec, AudioQuality, LyricsKind, LyricsLine, LyricsPayload, LyricsSource, LyricsWord,
-    PlaybackState, PlaybackStatus, Playlist, ProviderId, RepeatMode, SearchResult, StreamSource,
-    Track, TrackId,
+    PlaybackState, PlaybackStatus, Playlist, PlaylistImportReport, ProviderId, RepeatMode,
+    SearchResult, StreamSource, Track, TrackId,
 };

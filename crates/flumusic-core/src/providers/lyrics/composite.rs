@@ -4,6 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::domain::{LyricsKind, LyricsLine, LyricsPayload, LyricsSource, PlaybackError, Track};
 use crate::storage::MetadataSyncProvider;
 
+use super::lrc::lyrics_kind_rank;
 use super::normalize::canonical_lyrics_cache_key;
 use super::LyricsProvider;
 
@@ -86,30 +87,43 @@ impl LyricsProvider for CompositeLyricsProvider {
             return Ok(cached);
         }
 
+        let mut best_payload: Option<LyricsPayload> = None;
         let mut last_transient_error: Option<PlaybackError> = None;
 
         for provider in &self.providers {
             match provider.fetch_lyrics_payload(track) {
                 Ok(payload) if payload.kind != LyricsKind::None => {
-                    self.cache
-                        .save_canonical_lyrics_cache(&canonical_key, &payload, now_ms)?;
-                    self.cache.save_lyrics_cache(
-                        &track.id,
-                        payload.source,
-                        &payload.lines,
-                        now_ms,
-                    )?;
-                    return Ok(payload);
+                    let rank = lyrics_kind_rank(payload.kind);
+                    let best_rank = best_payload
+                        .as_ref()
+                        .map_or(0, |existing| lyrics_kind_rank(existing.kind));
+                    if rank > best_rank {
+                        best_payload = Some(payload);
+                    }
+                    if rank == lyrics_kind_rank(LyricsKind::Enhanced) {
+                        break;
+                    }
                 }
                 Ok(_) => {}
                 Err(err @ PlaybackError::RateLimited { .. }) => {
-                    return Err(err);
+                    if best_payload.is_none() {
+                        return Err(err);
+                    }
+                    last_transient_error = Some(err);
                 }
                 Err(PlaybackError::LyricsUnavailable { .. }) => {}
                 Err(err) => {
                     last_transient_error = Some(err);
                 }
             }
+        }
+
+        if let Some(payload) = best_payload {
+            self.cache
+                .save_canonical_lyrics_cache(&canonical_key, &payload, now_ms)?;
+            self.cache
+                .save_lyrics_cache(&track.id, payload.source, &payload.lines, now_ms)?;
+            return Ok(payload);
         }
 
         if let Some(err) = last_transient_error {
@@ -502,5 +516,110 @@ mod tests {
         let fallback_res = fallback_composite.fetch_lyrics_payload(&track).unwrap();
         assert_eq!(fallback_res.kind, LyricsKind::Synced);
         assert_eq!(fallback_res.source, LyricsSource::Embedded);
+    }
+
+    #[test]
+    fn priority_cascade_short_circuits_enhanced_upgrades_synced_and_keeps_synced_on_failure() {
+        use crate::domain::LyricsWord;
+
+        let track = sample_track();
+        let enhanced_payload = LyricsPayload {
+            kind: LyricsKind::Enhanced,
+            source: LyricsSource::Embedded,
+            lines: vec![LyricsLine {
+                start_ms: 1_000,
+                end_ms: Some(2_000),
+                text: "Word".to_string(),
+                words: Some(vec![LyricsWord {
+                    start_ms: 1_000,
+                    end_ms: 2_000,
+                    text: "Word".to_string(),
+                }]),
+            }],
+        };
+        let synced_payload = LyricsPayload {
+            kind: LyricsKind::Synced,
+            source: LyricsSource::Lrclib,
+            lines: sample_lines("Synced"),
+        };
+        let plain_payload = LyricsPayload {
+            kind: LyricsKind::Plain,
+            source: LyricsSource::Lrclib,
+            lines: vec![LyricsLine {
+                start_ms: 0,
+                end_ms: None,
+                text: "Plain".to_string(),
+                words: None,
+            }],
+        };
+
+        // 1. Enhanced cuts off immediately without calling secondary provider
+        let cache1 = Arc::new(SqliteMetadataStore::open_in_memory().unwrap());
+        let p_enh = Arc::new(StubLyricsProvider::with_payload(Ok(
+            enhanced_payload.clone()
+        )));
+        let p_unused = Arc::new(StubLyricsProvider::with_payload(Ok(synced_payload.clone())));
+        let comp1 = CompositeLyricsProvider::new(vec![p_enh.clone(), p_unused.clone()], cache1);
+        let res1 = comp1.fetch_lyrics_payload(&track).unwrap();
+        assert_eq!(res1.kind, LyricsKind::Enhanced);
+        assert_eq!(p_enh.call_count(), 1);
+        assert_eq!(p_unused.call_count(), 0);
+
+        // 2. Synced from primary upgrades to Enhanced from secondary
+        let cache2 = Arc::new(SqliteMetadataStore::open_in_memory().unwrap());
+        let p_sync = Arc::new(StubLyricsProvider::with_payload(Ok(synced_payload.clone())));
+        let p_enh2 = Arc::new(StubLyricsProvider::with_payload(Ok(enhanced_payload)));
+        let comp2 = CompositeLyricsProvider::new(vec![p_sync.clone(), p_enh2.clone()], cache2);
+        let res2 = comp2.fetch_lyrics_payload(&track).unwrap();
+        assert_eq!(res2.kind, LyricsKind::Enhanced);
+        assert_eq!(res2.source, LyricsSource::Embedded);
+        assert_eq!(p_sync.call_count(), 1);
+        assert_eq!(p_enh2.call_count(), 1);
+
+        // 3. Synced from primary is preserved when secondary fails with NetworkUnavailable
+        let cache3 = Arc::new(SqliteMetadataStore::open_in_memory().unwrap());
+        let p_sync3 = Arc::new(StubLyricsProvider::with_payload(Ok(synced_payload.clone())));
+        let p_net_err = Arc::new(StubLyricsProvider::with_payload(Err(
+            PlaybackError::NetworkUnavailable {
+                detail: "timeout".to_string(),
+                recoverable: true,
+            },
+        )));
+        let comp3 = CompositeLyricsProvider::new(vec![p_sync3, p_net_err], cache3);
+        let res3 = comp3.fetch_lyrics_payload(&track).unwrap();
+        assert_eq!(res3.kind, LyricsKind::Synced);
+        assert_eq!(res3.source, LyricsSource::Lrclib);
+
+        // 4. Plain from primary upgrades to Synced from secondary, and beats None
+        let cache4 = Arc::new(SqliteMetadataStore::open_in_memory().unwrap());
+        let p_plain = Arc::new(StubLyricsProvider::with_payload(Ok(plain_payload)));
+        let p_sync4 = Arc::new(StubLyricsProvider::with_payload(Ok(synced_payload)));
+        let comp4 = CompositeLyricsProvider::new(vec![p_plain, p_sync4], cache4);
+        let res4 = comp4.fetch_lyrics_payload(&track).unwrap();
+        assert_eq!(res4.kind, LyricsKind::Synced);
+
+        // 5. Transient error on primary + None on secondary does NOT negative cache
+        let cache5 = Arc::new(SqliteMetadataStore::open_in_memory().unwrap());
+        let p_err5 = Arc::new(StubLyricsProvider::with_payload(Err(
+            PlaybackError::NetworkUnavailable {
+                detail: "down".to_string(),
+                recoverable: true,
+            },
+        )));
+        let p_none5 = Arc::new(StubLyricsProvider::with_payload(Ok(LyricsPayload {
+            kind: LyricsKind::None,
+            source: LyricsSource::None,
+            lines: Vec::new(),
+        })));
+        let comp5 = CompositeLyricsProvider::new(vec![p_err5, p_none5], cache5.clone());
+        assert!(matches!(
+            comp5.fetch_lyrics_payload(&track),
+            Err(PlaybackError::NetworkUnavailable { .. })
+        ));
+        let key = canonical_lyrics_cache_key(&track.title, &track.artist, track.duration_ms);
+        assert!(cache5
+            .load_canonical_lyrics_cache(&key, 100)
+            .unwrap()
+            .is_none());
     }
 }

@@ -1,9 +1,15 @@
+pub mod artwork;
 pub mod http;
 #[cfg(feature = "http-client")]
 pub mod http_client;
 pub mod lyrics;
+pub mod playlist_import;
 pub mod youtube;
 
+pub use artwork::{
+    is_video_thumbnail_url, upgrade_square_artwork_url, AlbumArtworkResolver, DEEZER_API_BASE_URL,
+    DEFAULT_ARTWORK_TIMEOUT_MS, ITUNES_SEARCH_BASE_URL,
+};
 pub use http::{
     is_internal_stream_header, set_stream_ip_mode, set_stream_winning_client, stream_ip_mode,
     stream_winning_client, HttpBytesResponse, HttpClient, HttpMethod, HttpRequest, HttpResponse,
@@ -15,10 +21,16 @@ pub use http_client::{
     filter_ipv4_addrs, redact_sensitive_url, redact_urls_in_text, RustlsHttpClient,
 };
 pub use lyrics::{
-    canonical_lyrics_cache_key, is_duration_within_tolerance, normalize_artist,
+    canonical_lyrics_cache_key, is_duration_within_tolerance, lyrics_kind_rank, normalize_artist,
     normalize_artist_for_lyrics, normalize_title, normalize_title_for_lyrics, parse_lrc,
-    parse_lyrics_payload, parse_plain_lyrics, CompositeLyricsProvider, LrclibProvider,
-    LyricsProvider, DURATION_TOLERANCE_MS, LRCLIB_BASE_URL, LRCLIB_USER_AGENT,
+    parse_lyrics_payload, parse_plain_lyrics, parse_ttml_lyrics, parse_yrc_lyrics,
+    CompositeLyricsProvider, LrclibProvider, LyricsProvider, NetEaseLyricsProvider,
+    DEFAULT_LYRICS_PROVIDER_TIMEOUT_MS, DURATION_TOLERANCE_MS, LRCLIB_BASE_URL, LRCLIB_USER_AGENT,
+    NETEASE_BASE_URL, NETEASE_DURATION_TOLERANCE_MS,
+};
+pub use playlist_import::{
+    parse_playlist_url, PlaylistUrlSource, PublicPlaylistImporter, INNERTUBE_BROWSE_PATH,
+    PLAYLIST_IMPORT_DURATION_TOLERANCE_MS, SPOTIFY_OPEN_BASE_URL, YOUTUBE_PLAYLIST_BASE_URL,
 };
 pub use youtube::{
     backoff_delay_ms, build_innertube_request, build_innertube_request_with_options,

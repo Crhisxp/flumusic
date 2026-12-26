@@ -4,12 +4,13 @@ use serde::Deserialize;
 
 use crate::domain::{LyricsKind, LyricsLine, LyricsPayload, LyricsSource, PlaybackError, Track};
 use crate::providers::http::{HttpClient, HttpRequest, HttpResponse};
+use crate::providers::youtube::resilience::parse_retry_after_ms;
 
 use super::lrc::{parse_lrc, parse_lyrics_payload};
 use super::normalize::{
     is_duration_within_tolerance, normalize_artist_for_lyrics, normalize_title_for_lyrics,
 };
-use super::LyricsProvider;
+use super::{LyricsProvider, DEFAULT_LYRICS_PROVIDER_TIMEOUT_MS};
 
 /// User-Agent sent on every request to LRCLIB.
 pub const LRCLIB_USER_AGENT: &str = "Flumusic/0.1.0";
@@ -47,7 +48,12 @@ impl LrclibProvider {
     }
 
     fn build_request(&self, url: String) -> HttpRequest {
-        HttpRequest::get(url).with_header("User-Agent", LRCLIB_USER_AGENT)
+        HttpRequest::get(url)
+            .with_header("User-Agent", LRCLIB_USER_AGENT)
+            .with_timeouts(
+                DEFAULT_LYRICS_PROVIDER_TIMEOUT_MS,
+                DEFAULT_LYRICS_PROVIDER_TIMEOUT_MS,
+            )
     }
 
     fn build_get_url(&self, track: &Track, title: &str, artist: &str) -> String {
@@ -294,12 +300,7 @@ fn extract_valid_lines(entry: &LrclibEntry, track_duration_ms: u64) -> Option<Ve
     }
 }
 
-fn parse_retry_after_ms(response: &HttpResponse) -> Option<u64> {
-    let raw = response.header("Retry-After")?.trim();
-    raw.parse::<u64>().ok()?.checked_mul(1_000)
-}
-
-fn percent_encode(input: &str) -> String {
+pub(crate) fn percent_encode(input: &str) -> String {
     let mut encoded = String::with_capacity(input.len());
     for byte in input.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
@@ -412,6 +413,11 @@ mod tests {
         assert!(reqs[0]
             .headers
             .contains(&("User-Agent".to_string(), LRCLIB_USER_AGENT.to_string())));
+        assert_eq!(
+            reqs[0].connect_timeout_ms,
+            DEFAULT_LYRICS_PROVIDER_TIMEOUT_MS
+        );
+        assert_eq!(reqs[0].read_timeout_ms, DEFAULT_LYRICS_PROVIDER_TIMEOUT_MS);
     }
 
     #[test]

@@ -85,8 +85,10 @@ class LyricsAppearanceSheet extends StatefulWidget {
 }
 
 class _LyricsAppearanceSheetState extends State<LyricsAppearanceSheet> {
+  final TextEditingController _fontSearchController = TextEditingController();
   late int _offsetMs;
   late double _fontScale;
+  String _fontSearchQuery = '';
   String? _inlineError;
   bool _importing = false;
 
@@ -96,6 +98,12 @@ class _LyricsAppearanceSheetState extends State<LyricsAppearanceSheet> {
     _offsetMs = widget.lyricsOffsetMs.clamp(-1500, 1500);
     _fontScale = widget.fontService.fontScale
         .clamp(kLyricsFontScaleMin, kLyricsFontScaleMax);
+  }
+
+  @override
+  void dispose() {
+    _fontSearchController.dispose();
+    super.dispose();
   }
 
   @override
@@ -412,11 +420,95 @@ class _LyricsAppearanceSheetState extends State<LyricsAppearanceSheet> {
     );
   }
 
+  void _clearFontSearch() {
+    _fontSearchController.clear();
+    setState(() {
+      _fontSearchQuery = '';
+    });
+  }
+
   Widget _buildFontSection(
     LyricsFontService fontService,
     String? selectedFontId,
     String? errorMessage,
   ) {
+    final String normalizedQuery = _fontSearchQuery.trim().toLowerCase();
+    final bool hasQuery = normalizedQuery.isNotEmpty;
+
+    final bool matchesDefault =
+        !hasQuery || 'predeterminada'.contains(normalizedQuery);
+    final List<CatalogLyricsFont> filteredCatalog = fontService.catalog
+        .where((CatalogLyricsFont font) {
+          if (!hasQuery) return true;
+          final bool nameMatch =
+              font.displayName.toLowerCase().contains(normalizedQuery);
+          final bool styleMatch =
+              font.styleNote?.toLowerCase().contains(normalizedQuery) ?? false;
+          return nameMatch || styleMatch;
+        })
+        .toList(growable: false);
+    final List<ImportedLyricsFont> filteredImported = fontService.importedFonts
+        .where((ImportedLyricsFont imported) {
+          if (!hasQuery) return true;
+          return imported.displayName.toLowerCase().contains(normalizedQuery);
+        })
+        .toList(growable: false);
+
+    final List<Widget> fontItems = <Widget>[
+      if (matchesDefault)
+        _FontSelectionTile(
+          key: const ValueKey<String>('lyrics_font_default'),
+          title: 'Predeterminada',
+          subtitle: 'Tipografía del sistema',
+          isSelected: selectedFontId == null,
+          onTap: () => unawaited(fontService.selectFont(null)),
+          trailing: selectedFontId == null ? const _ActiveBadge() : null,
+        ),
+      for (final CatalogLyricsFont font in filteredCatalog)
+        _CatalogFontTile(
+          font: font,
+          isDownloaded: fontService.isCatalogFontDownloaded(font.id),
+          isDownloading: fontService.isDownloading(font.id),
+          isSelected: selectedFontId == font.id,
+          onSelect: () => unawaited(fontService.selectFont(font.id)),
+          onDownload: () => unawaited(_downloadCatalogFont(font.id)),
+          onDelete: () => unawaited(fontService.deleteCatalogFont(font.id)),
+        ),
+      if (filteredImported.isNotEmpty) ...<Widget>[
+        const Padding(
+          padding: EdgeInsets.only(top: FlumusicSpacing.xs),
+          child: Text(
+            'Fuentes importadas',
+            style: FlumusicTypography.labelMd,
+          ),
+        ),
+        for (final ImportedLyricsFont imported in filteredImported)
+          _FontSelectionTile(
+            key: ValueKey<String>('lyrics_font_imported_${imported.id}'),
+            title: imported.displayName,
+            subtitle: 'Local · .${imported.extension}',
+            isSelected: selectedFontId == imported.id,
+            onTap: () => unawaited(fontService.selectFont(imported.id)),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                if (selectedFontId == imported.id) const _ActiveBadge(),
+                IconButton(
+                  tooltip: 'Eliminar fuente',
+                  onPressed: () =>
+                      unawaited(fontService.deleteImportedFont(imported.id)),
+                  icon: const Icon(
+                    Icons.delete_outline_rounded,
+                    size: 20.0,
+                    color: FlumusicColors.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+      ],
+    ];
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
@@ -439,65 +531,82 @@ class _LyricsAppearanceSheetState extends State<LyricsAppearanceSheet> {
           ),
         ],
         const SizedBox(height: FlumusicSpacing.sm + 4.0),
-        _FontSelectionTile(
-          key: const ValueKey<String>('lyrics_font_default'),
-          title: 'Predeterminada',
-          subtitle: 'Tipografía del sistema',
-          isSelected: selectedFontId == null,
-          onTap: () => unawaited(fontService.selectFont(null)),
-          trailing: selectedFontId == null
-              ? const _ActiveBadge()
-              : null,
-        ),
-        const SizedBox(height: FlumusicSpacing.sm),
-        for (final CatalogLyricsFont font in fontService.catalog) ...<Widget>[
-          _CatalogFontTile(
-            font: font,
-            isDownloaded: fontService.isCatalogFontDownloaded(font.id),
-            isDownloading: fontService.isDownloading(font.id),
-            isSelected: selectedFontId == font.id,
-            onSelect: () => unawaited(fontService.selectFont(font.id)),
-            onDownload: () => unawaited(_downloadCatalogFont(font.id)),
-            onDelete: () => unawaited(fontService.deleteCatalogFont(font.id)),
-          ),
-          const SizedBox(height: FlumusicSpacing.sm),
-        ],
-        if (fontService.importedFonts.isNotEmpty) ...<Widget>[
-          const SizedBox(height: FlumusicSpacing.xs),
-          const Text(
-            'Fuentes importadas',
-            style: FlumusicTypography.labelMd,
-          ),
-          const SizedBox(height: FlumusicSpacing.sm),
-          for (final ImportedLyricsFont imported
-              in fontService.importedFonts) ...<Widget>[
-            _FontSelectionTile(
-              key: ValueKey<String>('lyrics_font_imported_${imported.id}'),
-              title: imported.displayName,
-              subtitle: 'Local · .${imported.extension}',
-              isSelected: selectedFontId == imported.id,
-              onTap: () => unawaited(fontService.selectFont(imported.id)),
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  if (selectedFontId == imported.id) const _ActiveBadge(),
-                  IconButton(
-                    tooltip: 'Eliminar fuente',
-                    onPressed: () =>
-                        unawaited(fontService.deleteImportedFont(imported.id)),
-                    icon: const Icon(
-                      Icons.delete_outline_rounded,
-                      size: 20.0,
-                      color: FlumusicColors.onSurfaceVariant,
-                    ),
-                  ),
-                ],
-              ),
+        TextField(
+          key: const ValueKey<String>('lyrics_font_search_field'),
+          controller: _fontSearchController,
+          onChanged: (String value) {
+            setState(() {
+              _fontSearchQuery = value;
+            });
+          },
+          textInputAction: TextInputAction.search,
+          decoration: InputDecoration(
+            hintText: 'Buscar fuente...',
+            prefixIcon: const Icon(Icons.search_rounded, size: 20.0),
+            suffixIcon: _fontSearchQuery.isNotEmpty
+                ? IconButton(
+                    tooltip: 'Limpiar búsqueda',
+                    onPressed: _clearFontSearch,
+                    icon: const Icon(Icons.clear_rounded, size: 18.0),
+                  )
+                : null,
+            isDense: true,
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: FlumusicSpacing.md,
+              vertical: FlumusicSpacing.sm + 2.0,
             ),
-            const SizedBox(height: FlumusicSpacing.sm),
-          ],
-        ],
-        const SizedBox(height: FlumusicSpacing.xs),
+          ),
+        ),
+        const SizedBox(height: FlumusicSpacing.sm + 4.0),
+        if (fontItems.isEmpty)
+          Container(
+            padding: const EdgeInsets.symmetric(
+              horizontal: FlumusicSpacing.md,
+              vertical: FlumusicSpacing.lg,
+            ),
+            decoration: BoxDecoration(
+              color: FlumusicColors.surfaceContainer.withValues(alpha: 0.45),
+              borderRadius: BorderRadius.circular(FlumusicRadius.base),
+              border: Border.all(color: FlumusicColors.glassBorder),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                const Icon(
+                  Icons.search_off_rounded,
+                  size: 28.0,
+                  color: FlumusicColors.onSurfaceVariant,
+                ),
+                const SizedBox(height: FlumusicSpacing.sm),
+                Text(
+                  "No se encontraron fuentes para '${_fontSearchQuery.trim()}'",
+                  style: FlumusicTypography.bodySm,
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: FlumusicSpacing.sm),
+                TextButton(
+                  key: const ValueKey<String>('lyrics_font_clear_filter'),
+                  onPressed: _clearFontSearch,
+                  child: const Text('Limpiar filtro'),
+                ),
+              ],
+            ),
+          )
+        else
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 280.0),
+            child: ListView.separated(
+              shrinkWrap: true,
+              physics: const BouncingScrollPhysics(
+                parent: AlwaysScrollableScrollPhysics(),
+              ),
+              itemCount: fontItems.length,
+              separatorBuilder: (_, __) =>
+                  const SizedBox(height: FlumusicSpacing.sm),
+              itemBuilder: (BuildContext context, int index) => fontItems[index],
+            ),
+          ),
+        const SizedBox(height: FlumusicSpacing.sm + 4.0),
         OutlinedButton.icon(
           key: const ValueKey<String>('lyrics_import_font_button'),
           onPressed: widget.onImportFont != null && !_importing

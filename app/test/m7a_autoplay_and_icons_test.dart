@@ -174,6 +174,15 @@ class _FakeGateway implements FlumusicGateway {
       offsetMs.clamp(-1500, 1500);
 
   @override
+  Future<String?> resolveTrackArtwork({required Track track}) async => null;
+
+  @override
+  Future<PlaylistImportReport> importPlaylistFromUrl({
+    required String url,
+  }) async =>
+      throw UnimplementedError();
+
+  @override
   Future<void> addFavorite({required Track track}) async {}
 
   @override

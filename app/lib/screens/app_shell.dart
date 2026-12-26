@@ -11,6 +11,7 @@ import '../theme/flumusic_theme.dart';
 import '../theme/flumusic_tokens.dart';
 import '../widgets/ambient_background.dart';
 import '../widgets/glass_surface.dart';
+import '../widgets/import_playlist_dialog.dart';
 import '../widgets/lyrics_appearance_sheet.dart';
 import '../widgets/mini_player.dart';
 import '../widgets/state_views.dart';
@@ -107,7 +108,8 @@ class _AppShellState extends State<AppShell> {
           return ListenableBuilder(
             listenable: controller,
             builder: (BuildContext sheetContext, _) {
-              final PlaybackState liveState = controller.playbackState;
+              final PlaybackState liveState =
+                  controller.playbackStateWithArtwork;
               final Track? currentTrack = liveState.currentTrack;
               final FlumusicViewState nowPlayingState =
                   liveState.status == PlaybackStatus.error
@@ -150,8 +152,6 @@ class _AppShellState extends State<AppShell> {
                     ? null
                     : () => unawaited(controller.toggleFavorite(currentTrack)),
                 onOpenLyrics: () => _openWiredLyrics(sheetContext, controller),
-                onOpenLyricsAppearance: () =>
-                    _openWiredLyricsAppearance(sheetContext, controller),
                 onOpenQueue: () => _openWiredQueue(sheetContext, controller),
                 onPlayNext: currentTrack == null
                     ? null
@@ -210,7 +210,7 @@ class _AppShellState extends State<AppShell> {
             ListenableBuilder(
           listenable: controller,
           builder: (BuildContext lyricsContext, _) {
-            final PlaybackState liveState = controller.playbackState;
+            final PlaybackState liveState = controller.playbackStateWithArtwork;
             return SyncedLyricsScreen(
               state: controller.lyricsState,
               track: liveState.currentTrack,
@@ -234,8 +234,6 @@ class _AppShellState extends State<AppShell> {
               ),
               onLineTap: (LyricsLine line) =>
                   unawaited(controller.seekTo(line.startMs)),
-              onOpenAppearance: () =>
-                  _openWiredLyricsAppearance(lyricsContext, controller),
             );
           },
         ),
@@ -470,6 +468,16 @@ class _AppShellState extends State<AppShell> {
     }
   }
 
+  Future<void> _showImportPlaylistDialog(
+    BuildContext context,
+    FlumusicController controller,
+  ) async {
+    await showImportPlaylistUrlDialog(
+      context,
+      onImport: controller.importPlaylistFromUrl,
+    );
+  }
+
   Future<void> _showRenamePlaylistDialog(
     BuildContext context,
     FlumusicController controller,
@@ -622,8 +630,9 @@ class _AppShellState extends State<AppShell> {
     final topSafeInset = mediaPadding.top;
     final bottomSafeInset = mediaPadding.bottom;
 
-    final PlaybackState? playbackState =
-        controller != null ? controller.playbackState : widget.playbackState;
+    final PlaybackState? playbackState = controller != null
+        ? controller.playbackStateWithArtwork
+        : widget.playbackState;
     final bool isPowerSaveMode =
         controller != null ? controller.isPowerSaveMode : widget.isPowerSaveMode;
     final bool hasMiniPlayer = playbackState?.currentTrack != null;
@@ -732,7 +741,8 @@ class _AppShellState extends State<AppShell> {
                     onDeletePlaylist: (Playlist playlist) => unawaited(
                       _showDeletePlaylistDialog(context, controller, playlist),
                     ),
-                    onImportPlaylist: () => _showComingSoon(context),
+                    onImportPlaylist: () =>
+                        unawaited(_showImportPlaylistDialog(context, controller)),
                   )
                 : LibraryScreen(
                     contentPadding: contentPadding,

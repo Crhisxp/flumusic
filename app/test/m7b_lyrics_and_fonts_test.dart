@@ -179,6 +179,15 @@ class _FakeGateway implements FlumusicGateway {
   }
 
   @override
+  Future<String?> resolveTrackArtwork({required Track track}) async => null;
+
+  @override
+  Future<PlaylistImportReport> importPlaylistFromUrl({
+    required String url,
+  }) async =>
+      throw UnimplementedError();
+
+  @override
   Future<void> addFavorite({required Track track}) async {}
 
   @override
@@ -907,7 +916,15 @@ void main() {
         expect(find.text('100%'), findsOneWidget);
         expect(find.text('Predeterminada'), findsOneWidget);
         expect(find.text('Inter'), findsOneWidget);
-        expect(find.text('SIL OFL'), findsNWidgets(5));
+        expect(find.text('SIL OFL'), findsWidgets);
+        // The font selector is inside a bounded scrollable ListView.
+        expect(
+          find.descendant(
+            of: find.byType(ListView),
+            matching: find.byKey(const ValueKey<String>('lyrics_font_default')),
+          ),
+          findsOneWidget,
+        );
 
         await tester.tap(find.byKey(const ValueKey<String>('lyrics_offset_plus_100')));
         await tester.pump();

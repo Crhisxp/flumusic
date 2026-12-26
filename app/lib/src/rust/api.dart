@@ -49,6 +49,15 @@ Future<int> getLyricsOffsetMs() =>
 Future<int> setLyricsOffsetMs({required int offsetMs}) =>
     RustLib.instance.api.crateApiSetLyricsOffsetMs(offsetMs: offsetMs);
 
+/// Resolves real square album/single artwork for `track` without holding the runtime mutex across network I/O.
+Future<String?> resolveTrackArtwork({required Track track}) =>
+    RustLib.instance.api.crateApiResolveTrackArtwork(track: track);
+
+/// Imports a public YouTube, YouTube Music, or Spotify playlist URL into local SQLite storage
+/// without holding the runtime mutex across network I/O.
+Future<PlaylistImportReport> importPlaylistFromUrl({required String url}) =>
+    RustLib.instance.api.crateApiImportPlaylistFromUrl(url: url);
+
 /// Adds or updates a track in the user's favorites.
 Future<void> addFavorite({required Track track}) =>
     RustLib.instance.api.crateApiAddFavorite(track: track);

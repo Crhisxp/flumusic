@@ -166,6 +166,17 @@ pub struct Playlist {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlaylistImportReport {
+    pub playlist: Playlist,
+    pub source_name: String,
+    pub total_found: u32,
+    pub imported_count: u32,
+    pub skipped_count: u32,
+    pub not_found_count: u32,
+    pub not_found_titles: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchResult {
     pub tracks: Vec<Track>,
     pub artists: Vec<String>,
@@ -353,5 +364,21 @@ mod tests {
         assert_eq!(search.tracks.len(), 1);
         assert_eq!(search.artists.len(), 1);
         assert_eq!(search.albums.len(), 1);
+
+        let report = PlaylistImportReport {
+            playlist,
+            source_name: "Spotify".to_string(),
+            total_found: 3,
+            imported_count: 1,
+            skipped_count: 1,
+            not_found_count: 1,
+            not_found_titles: vec!["Missing Track".to_string()],
+        };
+        assert_eq!(report.source_name, "Spotify");
+        assert_eq!(report.total_found, 3);
+        assert_eq!(report.imported_count, 1);
+        assert_eq!(report.skipped_count, 1);
+        assert_eq!(report.not_found_count, 1);
+        assert_eq!(report.not_found_titles, vec!["Missing Track"]);
     }
 }

@@ -7,7 +7,7 @@ import '../../../frb_generated.dart';
 import 'error.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `hash`, `hash`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `hash`, `hash`
 
 enum AudioCodec {
   opus,
@@ -272,6 +272,50 @@ class Playlist {
           const DeepCollectionEquality().equals(trackIds, other.trackIds) &&
           createdAtEpochMs == other.createdAtEpochMs &&
           updatedAtEpochMs == other.updatedAtEpochMs;
+}
+
+class PlaylistImportReport {
+  final Playlist playlist;
+  final String sourceName;
+  final int totalFound;
+  final int importedCount;
+  final int skippedCount;
+  final int notFoundCount;
+  final List<String> notFoundTitles;
+
+  const PlaylistImportReport({
+    required this.playlist,
+    required this.sourceName,
+    required this.totalFound,
+    required this.importedCount,
+    required this.skippedCount,
+    required this.notFoundCount,
+    required this.notFoundTitles,
+  });
+
+  @override
+  int get hashCode =>
+      playlist.hashCode ^
+      sourceName.hashCode ^
+      totalFound.hashCode ^
+      importedCount.hashCode ^
+      skippedCount.hashCode ^
+      notFoundCount.hashCode ^
+      const DeepCollectionEquality().hash(notFoundTitles);
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PlaylistImportReport &&
+          runtimeType == other.runtimeType &&
+          playlist == other.playlist &&
+          sourceName == other.sourceName &&
+          totalFound == other.totalFound &&
+          importedCount == other.importedCount &&
+          skippedCount == other.skippedCount &&
+          notFoundCount == other.notFoundCount &&
+          const DeepCollectionEquality()
+              .equals(notFoundTitles, other.notFoundTitles);
 }
 
 enum ProviderId {

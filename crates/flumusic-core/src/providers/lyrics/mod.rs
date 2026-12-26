@@ -1,13 +1,21 @@
 pub mod composite;
 pub mod lrc;
 pub mod lrclib;
+pub mod netease;
 pub mod normalize;
 
 use crate::domain::{LyricsKind, LyricsLine, LyricsPayload, LyricsSource, PlaybackError, Track};
 
+/// Default HTTP connect/read timeout (4 seconds) for individual lyrics providers.
+pub const DEFAULT_LYRICS_PROVIDER_TIMEOUT_MS: u64 = 4_000;
+
 pub use composite::CompositeLyricsProvider;
-pub use lrc::{parse_lrc, parse_lyrics_payload, parse_plain_lyrics};
+pub use lrc::{
+    lyrics_kind_rank, parse_lrc, parse_lyrics_payload, parse_plain_lyrics, parse_ttml_lyrics,
+    parse_yrc_lyrics,
+};
 pub use lrclib::{LrclibProvider, LRCLIB_BASE_URL, LRCLIB_USER_AGENT};
+pub use netease::{NetEaseLyricsProvider, NETEASE_BASE_URL, NETEASE_DURATION_TOLERANCE_MS};
 pub use normalize::{
     canonical_lyrics_cache_key, is_duration_within_tolerance, normalize_artist,
     normalize_artist_for_lyrics, normalize_title, normalize_title_for_lyrics,

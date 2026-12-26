@@ -10,8 +10,10 @@ use crate::domain::{
     LyricsKind, LyricsLine, LyricsPayload, LyricsSource, LyricsWord, PlaybackError, Playlist,
     ProviderId, Track, TrackId,
 };
+use crate::providers::lyrics::lyrics_kind_rank;
 use crate::storage::{
-    clamp_lyrics_offset_ms, MetadataSyncProvider, LYRICS_CACHE_TTL_MS, LYRICS_NEGATIVE_CACHE_TTL_MS,
+    clamp_lyrics_offset_ms, MetadataSyncProvider, ARTWORK_CACHE_TTL_MS,
+    ARTWORK_NEGATIVE_CACHE_TTL_MS, LYRICS_CACHE_TTL_MS, LYRICS_NEGATIVE_CACHE_TTL_MS,
 };
 
 const MIGRATION_001: &str = r#"
@@ -96,7 +98,19 @@ CREATE TABLE IF NOT EXISTS app_settings (
 );
 "#;
 
-const MIGRATIONS: &[(i64, &str)] = &[(1, MIGRATION_001), (2, MIGRATION_002)];
+const MIGRATION_003: &str = r#"
+CREATE TABLE IF NOT EXISTS artwork_cache (
+    canonical_key TEXT PRIMARY KEY,
+    artwork_url TEXT,
+    cached_at_epoch_ms INTEGER NOT NULL,
+    expires_at_epoch_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_artwork_cache_expires_at
+    ON artwork_cache (expires_at_epoch_ms);
+"#;
+
+const MIGRATIONS: &[(i64, &str)] = &[(1, MIGRATION_001), (2, MIGRATION_002), (3, MIGRATION_003)];
 
 const SETTING_LYRICS_OFFSET_MS: &str = "lyrics_offset_ms";
 
@@ -682,8 +696,34 @@ impl MetadataSyncProvider for SqliteMetadataStore {
         let lines_json =
             serde_json::to_string(&dtos).map_err(|err| storage_error(op, err.to_string()))?;
 
-        let conn = self.lock_conn(op)?;
-        conn.execute(
+        let mut conn = self.lock_conn(op)?;
+        let tx = conn
+            .transaction()
+            .map_err(|err| storage_error(op, err.to_string()))?;
+
+        let existing: Option<(String, i64)> = tx
+            .query_row(
+                "SELECT kind, expires_at_epoch_ms
+                 FROM lyrics_cache_v2
+                 WHERE canonical_key = ?1",
+                params![canonical_key],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|err| storage_error(op, err.to_string()))?;
+
+        if let Some((existing_kind_str, existing_expires_at)) = existing {
+            let existing_kind = str_to_lyrics_kind(&existing_kind_str, op)?;
+            if existing_expires_at > cached_at
+                && lyrics_kind_rank(existing_kind) > lyrics_kind_rank(payload.kind)
+            {
+                tx.commit()
+                    .map_err(|err| storage_error(op, err.to_string()))?;
+                return Ok(());
+            }
+        }
+
+        tx.execute(
             "INSERT INTO lyrics_cache_v2 (
                  canonical_key, kind, source, lines_json, cached_at_epoch_ms, expires_at_epoch_ms
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -704,6 +744,8 @@ impl MetadataSyncProvider for SqliteMetadataStore {
         )
         .map_err(|err| storage_error(op, err.to_string()))?;
 
+        tx.commit()
+            .map_err(|err| storage_error(op, err.to_string()))?;
         Ok(())
     }
 
@@ -796,6 +838,83 @@ impl MetadataSyncProvider for SqliteMetadataStore {
         )
         .map_err(|err| storage_error(op, err.to_string()))?;
         Ok(clamped)
+    }
+
+    fn save_artwork_cache(
+        &self,
+        canonical_key: &str,
+        artwork_url: Option<&str>,
+        cached_at_epoch_ms: u64,
+    ) -> Result<(), PlaybackError> {
+        let op = "save_artwork_cache";
+        let ttl_ms = if artwork_url.is_some() {
+            ARTWORK_CACHE_TTL_MS
+        } else {
+            ARTWORK_NEGATIVE_CACHE_TTL_MS
+        };
+        let expires_at_epoch_ms = cached_at_epoch_ms.saturating_add(ttl_ms);
+        let cached_at = u64_to_i64(cached_at_epoch_ms, op)?;
+        let expires_at = u64_to_i64(expires_at_epoch_ms, op)?;
+
+        let conn = self.lock_conn(op)?;
+        conn.execute(
+            "INSERT INTO artwork_cache (
+                 canonical_key, artwork_url, cached_at_epoch_ms, expires_at_epoch_ms
+             ) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(canonical_key) DO UPDATE SET
+                 artwork_url = excluded.artwork_url,
+                 cached_at_epoch_ms = excluded.cached_at_epoch_ms,
+                 expires_at_epoch_ms = excluded.expires_at_epoch_ms",
+            params![canonical_key, artwork_url, cached_at, expires_at],
+        )
+        .map_err(|err| storage_error(op, err.to_string()))?;
+
+        Ok(())
+    }
+
+    fn load_artwork_cache(
+        &self,
+        canonical_key: &str,
+        now_epoch_ms: u64,
+    ) -> Result<Option<Option<String>>, PlaybackError> {
+        let op = "load_artwork_cache";
+        let mut conn = self.lock_conn(op)?;
+        let tx = conn
+            .transaction()
+            .map_err(|err| storage_error(op, err.to_string()))?;
+
+        let row_opt: Option<(Option<String>, i64)> = tx
+            .query_row(
+                "SELECT artwork_url, expires_at_epoch_ms
+                 FROM artwork_cache
+                 WHERE canonical_key = ?1",
+                params![canonical_key],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|err| storage_error(op, err.to_string()))?;
+
+        let Some((artwork_url, expires_at_i64)) = row_opt else {
+            tx.commit()
+                .map_err(|err| storage_error(op, err.to_string()))?;
+            return Ok(None);
+        };
+
+        let expires_at = i64_to_u64(expires_at_i64, op)?;
+        if now_epoch_ms >= expires_at {
+            tx.execute(
+                "DELETE FROM artwork_cache WHERE canonical_key = ?1",
+                params![canonical_key],
+            )
+            .map_err(|err| storage_error(op, err.to_string()))?;
+            tx.commit()
+                .map_err(|err| storage_error(op, err.to_string()))?;
+            return Ok(None);
+        }
+
+        tx.commit()
+            .map_err(|err| storage_error(op, err.to_string()))?;
+        Ok(Some(artwork_url))
     }
 }
 
@@ -1265,7 +1384,7 @@ mod tests {
                     row.get(0)
                 })
                 .expect("count migrations");
-            assert_eq!(migration_count, 2);
+            assert_eq!(migration_count, 3);
             drop(conn);
 
             store.add_favorite(&track, 1000).expect("add favorite");
@@ -1915,5 +2034,147 @@ mod tests {
             store.load_canonical_lyrics_cache("plain_k", 200).unwrap(),
             Some(plain)
         );
+    }
+
+    #[test]
+    fn canonical_lyrics_cache_prevents_downgrade_when_unexpired_and_allows_upgrade() {
+        let store = SqliteMetadataStore::open_in_memory().expect("in-memory store");
+        let key = "artist::song::40";
+
+        let enhanced = LyricsPayload {
+            kind: LyricsKind::Enhanced,
+            source: LyricsSource::Embedded,
+            lines: vec![LyricsLine {
+                start_ms: 1_000,
+                end_ms: Some(2_000),
+                text: "Word".to_string(),
+                words: Some(vec![LyricsWord {
+                    start_ms: 1_000,
+                    end_ms: 2_000,
+                    text: "Word".to_string(),
+                }]),
+            }],
+        };
+        let synced = LyricsPayload {
+            kind: LyricsKind::Synced,
+            source: LyricsSource::Lrclib,
+            lines: vec![LyricsLine {
+                start_ms: 1_000,
+                end_ms: None,
+                text: "Synced".to_string(),
+                words: None,
+            }],
+        };
+        let plain = LyricsPayload {
+            kind: LyricsKind::Plain,
+            source: LyricsSource::Lrclib,
+            lines: vec![LyricsLine {
+                start_ms: 0,
+                end_ms: None,
+                text: "Plain".to_string(),
+                words: None,
+            }],
+        };
+        let none = LyricsPayload {
+            kind: LyricsKind::None,
+            source: LyricsSource::None,
+            lines: Vec::new(),
+        };
+
+        // Plain -> Synced -> Enhanced upgrades are allowed
+        store
+            .save_canonical_lyrics_cache(key, &plain, 1_000)
+            .unwrap();
+        store
+            .save_canonical_lyrics_cache(key, &synced, 2_000)
+            .unwrap();
+        assert_eq!(
+            store.load_canonical_lyrics_cache(key, 2_500).unwrap(),
+            Some(synced.clone())
+        );
+
+        // Synced cannot be downgraded to Plain or None while unexpired
+        store
+            .save_canonical_lyrics_cache(key, &plain, 3_000)
+            .unwrap();
+        store
+            .save_canonical_lyrics_cache(key, &none, 4_000)
+            .unwrap();
+        assert_eq!(
+            store.load_canonical_lyrics_cache(key, 4_500).unwrap(),
+            Some(synced.clone())
+        );
+
+        // Upgrade Synced -> Enhanced
+        store
+            .save_canonical_lyrics_cache(key, &enhanced, 5_000)
+            .unwrap();
+        assert_eq!(
+            store.load_canonical_lyrics_cache(key, 5_500).unwrap(),
+            Some(enhanced.clone())
+        );
+
+        // Enhanced cannot be downgraded to Synced, Plain, or None while unexpired
+        store
+            .save_canonical_lyrics_cache(key, &synced, 6_000)
+            .unwrap();
+        store
+            .save_canonical_lyrics_cache(key, &plain, 7_000)
+            .unwrap();
+        store
+            .save_canonical_lyrics_cache(key, &none, 8_000)
+            .unwrap();
+        assert_eq!(
+            store.load_canonical_lyrics_cache(key, 8_500).unwrap(),
+            Some(enhanced)
+        );
+
+        // After expiry, a new entry can overwrite
+        let after_ttl = 5_000 + LYRICS_CACHE_TTL_MS;
+        store
+            .save_canonical_lyrics_cache(key, &synced, after_ttl)
+            .unwrap();
+        assert_eq!(
+            store
+                .load_canonical_lyrics_cache(key, after_ttl + 1)
+                .unwrap(),
+            Some(synced)
+        );
+    }
+
+    #[test]
+    fn artwork_cache_supports_positive_negative_and_expiry() {
+        let store = SqliteMetadataStore::open_in_memory().expect("in-memory store");
+        let pos_key = "artist::hit::36";
+        let neg_key = "artist::miss::36";
+
+        assert!(store.load_artwork_cache(pos_key, 1_000).unwrap().is_none());
+
+        store
+            .save_artwork_cache(pos_key, Some("https://cdn.test/600x600bb.jpg"), 1_000)
+            .unwrap();
+        store.save_artwork_cache(neg_key, None, 1_000).unwrap();
+
+        assert_eq!(
+            store
+                .load_artwork_cache(pos_key, 1_000 + ARTWORK_CACHE_TTL_MS - 1)
+                .unwrap(),
+            Some(Some("https://cdn.test/600x600bb.jpg".to_string()))
+        );
+        assert!(store
+            .load_artwork_cache(pos_key, 1_000 + ARTWORK_CACHE_TTL_MS)
+            .unwrap()
+            .is_none());
+
+        assert_eq!(
+            store
+                .load_artwork_cache(neg_key, 1_000 + ARTWORK_NEGATIVE_CACHE_TTL_MS - 1)
+                .unwrap(),
+            Some(None)
+        );
+        assert!(store
+            .load_artwork_cache(neg_key, 1_000 + ARTWORK_NEGATIVE_CACHE_TTL_MS)
+            .unwrap()
+            .is_none());
     }
 }

@@ -16,8 +16,8 @@ use flumusic_core::domain::{
 use flumusic_core::logging;
 use flumusic_core::providers::{
     AudioSourceProvider, CompositeLyricsProvider, HttpClient, LrclibProvider, LyricsProvider,
-    RadioSessionState, ResolutionLimiter, RustlsHttpClient, YouTubeAudioSourceProvider,
-    RADIO_EARLY_SKIP_THRESHOLD_MS,
+    NetEaseLyricsProvider, RadioSessionState, ResolutionLimiter, RustlsHttpClient,
+    YouTubeAudioSourceProvider, RADIO_EARLY_SKIP_THRESHOLD_MS,
 };
 use flumusic_core::storage::{MetadataSyncProvider, SqliteMetadataStore};
 
@@ -133,6 +133,16 @@ pub type RadioAnchorContext = (
     RadioSessionState,
 );
 
+/// Handles returned by [`FfiRuntime::artwork_handles`] for off-lock artwork resolution.
+pub type ArtworkHandles = (Arc<dyn HttpClient>, Arc<dyn MetadataSyncProvider>);
+
+/// Handles returned by [`FfiRuntime::playlist_import_handles`] for off-lock playlist importing.
+pub type PlaylistImportHandles = (
+    Arc<dyn HttpClient>,
+    Arc<dyn AudioSourceProvider>,
+    Arc<dyn MetadataSyncProvider>,
+);
+
 /// Shared FFI playback runtime owning the [`AudioEngine`], storage/provider handles,
 /// concurrency limiters, producer worker coordination, and throttled state subscribers.
 pub struct FfiRuntime {
@@ -142,6 +152,7 @@ pub struct FfiRuntime {
     last_emit_timestamp_ms: Option<u64>,
     last_emitted_status: PlaybackStatus,
     store: Option<Arc<dyn MetadataSyncProvider>>,
+    http: Arc<dyn HttpClient>,
     audio_source: Option<Arc<dyn AudioSourceProvider>>,
     lyrics_provider: Option<Arc<dyn LyricsProvider>>,
     decoder_factory: Arc<dyn DecoderFactory>,
@@ -177,7 +188,8 @@ impl FfiRuntime {
         let engine = AudioEngine::with_default_config(backend, NoOpDspProcessor {});
         let initial_status = engine.state().status;
         let http: Arc<dyn HttpClient> = Arc::new(RustlsHttpClient::new());
-        let decoder_factory: Arc<dyn DecoderFactory> = Arc::new(SymphoniaDecoderFactory::new(http));
+        let decoder_factory: Arc<dyn DecoderFactory> =
+            Arc::new(SymphoniaDecoderFactory::new(Arc::clone(&http)));
         Self {
             engine,
             subscribers: Vec::new(),
@@ -185,6 +197,7 @@ impl FfiRuntime {
             last_emit_timestamp_ms: None,
             last_emitted_status: initial_status,
             store: None,
+            http,
             audio_source: None,
             lyrics_provider: None,
             decoder_factory,
@@ -211,15 +224,20 @@ impl FfiRuntime {
 
         let store: Arc<dyn MetadataSyncProvider> =
             Arc::new(SqliteMetadataStore::open_file(trimmed)?);
-        let http = Arc::new(RustlsHttpClient::new());
+        let http: Arc<dyn HttpClient> = Arc::new(RustlsHttpClient::new());
         let lrclib: Arc<dyn LyricsProvider> = Arc::new(LrclibProvider::new(http.clone()));
-        let lyrics_provider: Arc<dyn LyricsProvider> =
-            Arc::new(CompositeLyricsProvider::new(vec![lrclib], store.clone()));
+        let netease: Arc<dyn LyricsProvider> = Arc::new(NetEaseLyricsProvider::new(http.clone()));
+        let lyrics_provider: Arc<dyn LyricsProvider> = Arc::new(CompositeLyricsProvider::new(
+            vec![lrclib, netease],
+            store.clone(),
+        ));
         let audio_source: Arc<dyn AudioSourceProvider> =
             Arc::new(YouTubeAudioSourceProvider::new(http.clone()));
-        let decoder_factory: Arc<dyn DecoderFactory> = Arc::new(SymphoniaDecoderFactory::new(http));
+        let decoder_factory: Arc<dyn DecoderFactory> =
+            Arc::new(SymphoniaDecoderFactory::new(http.clone()));
 
         self.store = Some(store);
+        self.http = http;
         self.audio_source = Some(audio_source);
         self.lyrics_provider = Some(lyrics_provider);
         self.decoder_factory = decoder_factory;
@@ -236,6 +254,11 @@ impl FfiRuntime {
         self.store = Some(store);
         self.audio_source = Some(audio_source);
         self.lyrics_provider = Some(lyrics_provider);
+    }
+
+    /// Replaces the active HTTP client used by runtime-managed helpers (used by tests and custom hosts).
+    pub fn set_http_client(&mut self, http: Arc<dyn HttpClient>) {
+        self.http = http;
     }
 
     /// Replaces the active [`DecoderFactory`] (used by tests and custom hosts).
@@ -263,9 +286,8 @@ impl FfiRuntime {
         if let Some(ref provider) = self.audio_source {
             return Ok(provider.clone());
         }
-        let http = Arc::new(RustlsHttpClient::new());
         let provider: Arc<dyn AudioSourceProvider> =
-            Arc::new(YouTubeAudioSourceProvider::new(http));
+            Arc::new(YouTubeAudioSourceProvider::new(Arc::clone(&self.http)));
         self.audio_source = Some(provider.clone());
         Ok(provider)
     }
@@ -275,10 +297,11 @@ impl FfiRuntime {
             return Ok(provider.clone());
         }
         let store = self.ensure_store()?;
-        let http = Arc::new(RustlsHttpClient::new());
-        let lrclib: Arc<dyn LyricsProvider> = Arc::new(LrclibProvider::new(http));
+        let lrclib: Arc<dyn LyricsProvider> = Arc::new(LrclibProvider::new(Arc::clone(&self.http)));
+        let netease: Arc<dyn LyricsProvider> =
+            Arc::new(NetEaseLyricsProvider::new(Arc::clone(&self.http)));
         let provider: Arc<dyn LyricsProvider> =
-            Arc::new(CompositeLyricsProvider::new(vec![lrclib], store));
+            Arc::new(CompositeLyricsProvider::new(vec![lrclib, netease], store));
         self.lyrics_provider = Some(provider.clone());
         Ok(provider)
     }
@@ -297,6 +320,19 @@ impl FfiRuntime {
     ) -> Result<(Arc<dyn LyricsProvider>, Arc<ResolutionLimiter>), PlaybackError> {
         let provider = self.ensure_lyrics_provider()?;
         Ok((provider, self.lyrics_limiter.clone()))
+    }
+
+    /// Returns cloned HTTP and metadata store handles for resolving artwork outside the runtime lock.
+    pub fn artwork_handles(&mut self) -> Result<ArtworkHandles, PlaybackError> {
+        let store = self.ensure_store()?;
+        Ok((Arc::clone(&self.http), store))
+    }
+
+    /// Returns cloned HTTP, audio source, and metadata store handles for importing playlists outside the runtime lock.
+    pub fn playlist_import_handles(&mut self) -> Result<PlaylistImportHandles, PlaybackError> {
+        let store = self.ensure_store()?;
+        let audio_source = self.ensure_audio_source()?;
+        Ok((Arc::clone(&self.http), audio_source, store))
     }
 
     /// Searches for tracks using the configured [`AudioSourceProvider`] under the search limiter.

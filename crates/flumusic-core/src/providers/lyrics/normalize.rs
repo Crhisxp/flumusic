@@ -275,6 +275,42 @@ fn strip_unbracketed_collaborators(input: &str) -> String {
     cleaned.to_string()
 }
 
+pub(crate) fn fallback_non_empty(preferred: &str, fallback: &str) -> String {
+    let trimmed = preferred.trim();
+    if trimmed.is_empty() {
+        fallback.trim().to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub(crate) fn text_similarity_score(target: &str, candidate: &str) -> i64 {
+    if target.is_empty() || candidate.is_empty() {
+        return 0;
+    }
+    if target == candidate {
+        return 100;
+    }
+    if candidate.contains(target) || target.contains(candidate) {
+        return 65;
+    }
+
+    let target_words: Vec<&str> = target.split_whitespace().collect();
+    let candidate_words: Vec<&str> = candidate.split_whitespace().collect();
+    if target_words.is_empty() || candidate_words.is_empty() {
+        return 0;
+    }
+    let overlap = target_words
+        .iter()
+        .filter(|w| candidate_words.contains(w))
+        .count();
+    if overlap == 0 {
+        0
+    } else {
+        i64::try_from(overlap.saturating_mul(40) / target_words.len()).unwrap_or(0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

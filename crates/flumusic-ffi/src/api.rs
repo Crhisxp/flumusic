@@ -1,8 +1,9 @@
 use flumusic_core::domain::{
     AudioQueue, LyricsLine, LyricsPayload, LyricsSource, PlaybackError, PlaybackState, Playlist,
-    ProviderId, RepeatMode, SearchResult, StreamSource, Track, TrackId,
+    PlaylistImportReport, ProviderId, RepeatMode, SearchResult, StreamSource, Track, TrackId,
 };
 use flumusic_core::logging;
+use flumusic_core::providers::{AlbumArtworkResolver, PublicPlaylistImporter};
 
 use crate::frb_generated::StreamSink;
 use crate::runtime::{
@@ -95,6 +96,32 @@ pub fn set_lyrics_offset_ms(offset_ms: i32) -> Result<i32, PlaybackError> {
     observe_api(
         "set_lyrics_offset_ms",
         with_runtime_result(|rt| rt.set_lyrics_offset_ms(offset_ms)),
+    )
+}
+
+/// Resolves real square album/single artwork for `track` without holding the runtime mutex across network I/O.
+pub fn resolve_track_artwork(track: Track) -> Result<Option<String>, PlaybackError> {
+    crate::logger::ensure_initialized();
+    let (http, store) = observe_api(
+        "resolve_track_artwork",
+        with_runtime_result(FfiRuntime::artwork_handles),
+    )?;
+    let resolver = AlbumArtworkResolver::new(http, store);
+    Ok(resolver.resolve_artwork(&track))
+}
+
+/// Imports a public YouTube, YouTube Music, or Spotify playlist URL into local SQLite storage
+/// without holding the runtime mutex across network I/O.
+pub fn import_playlist_from_url(url: String) -> Result<PlaylistImportReport, PlaybackError> {
+    crate::logger::ensure_initialized();
+    let (http, audio_source, store) = observe_api(
+        "import_playlist_from_url",
+        with_runtime_result(FfiRuntime::playlist_import_handles),
+    )?;
+    let importer = PublicPlaylistImporter::new(http, audio_source, store);
+    observe_api(
+        "import_playlist_from_url",
+        importer.import_url(&url, wall_clock_epoch_ms()),
     )
 }
 

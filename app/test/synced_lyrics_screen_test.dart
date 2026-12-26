@@ -237,26 +237,26 @@ void main() {
           ),
         );
 
-        expect(find.text('Sync'), findsNothing);
+        expect(find.text('Volver a la línea actual'), findsNothing);
 
         // Trigger a manual drag on the lyrics ListView.
         await tester.drag(find.byType(ListView), const Offset(0, -240));
         await tester.pump();
-        expect(find.text('Sync'), findsOneWidget);
+        expect(find.text('Volver a la línea actual'), findsOneWidget);
 
-        // Tapping Sync dismisses the button and resumes auto-scroll immediately.
-        await tester.tap(find.text('Sync'));
+        // Tapping the resume button dismisses it and resumes auto-scroll immediately.
+        await tester.tap(find.text('Volver a la línea actual'));
         await tester.pumpAndSettle();
-        expect(find.text('Sync'), findsNothing);
+        expect(find.text('Volver a la línea actual'), findsNothing);
 
         // Drag again and let the 3.5s timer expire automatically.
         await tester.drag(find.byType(ListView), const Offset(0, -240));
         await tester.pump();
-        expect(find.text('Sync'), findsOneWidget);
+        expect(find.text('Volver a la línea actual'), findsOneWidget);
 
         await tester.pump(const Duration(milliseconds: 3550));
         await tester.pumpAndSettle();
-        expect(find.text('Sync'), findsNothing);
+        expect(find.text('Volver a la línea actual'), findsNothing);
       },
     );
 

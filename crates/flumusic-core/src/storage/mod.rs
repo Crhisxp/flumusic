@@ -12,6 +12,12 @@ pub const LYRICS_CACHE_TTL_MS: u64 = 2_592_000_000;
 /// Negative lyrics cache time-to-live: 7 days in milliseconds (`7 * 24 * 60 * 60 * 1000`).
 pub const LYRICS_NEGATIVE_CACHE_TTL_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
 
+/// Artwork cache time-to-live: 30 days in milliseconds (`30 * 24 * 60 * 60 * 1000`).
+pub const ARTWORK_CACHE_TTL_MS: u64 = 2_592_000_000;
+
+/// Negative artwork cache time-to-live: 7 days in milliseconds (`7 * 24 * 60 * 60 * 1000`).
+pub const ARTWORK_NEGATIVE_CACHE_TTL_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
+
 /// Minimum user-configurable lyrics synchronization offset in milliseconds.
 pub const LYRICS_OFFSET_MIN_MS: i32 = -1_500;
 
@@ -107,6 +113,23 @@ pub trait MetadataSyncProvider: Send + Sync {
     }
     fn set_lyrics_offset_ms(&self, offset_ms: i32) -> Result<i32, PlaybackError> {
         Ok(clamp_lyrics_offset_ms(offset_ms))
+    }
+
+    // Album/single artwork cache (30-day TTL positive, 7-day TTL negative)
+    fn save_artwork_cache(
+        &self,
+        _canonical_key: &str,
+        _artwork_url: Option<&str>,
+        _cached_at_epoch_ms: u64,
+    ) -> Result<(), PlaybackError> {
+        Ok(())
+    }
+    fn load_artwork_cache(
+        &self,
+        _canonical_key: &str,
+        _now_epoch_ms: u64,
+    ) -> Result<Option<Option<String>>, PlaybackError> {
+        Ok(None)
     }
 }
 
@@ -287,5 +310,9 @@ mod tests {
             .is_none());
         assert_eq!(store.get_lyrics_offset_ms().unwrap(), 0);
         assert_eq!(store.set_lyrics_offset_ms(-3_000).unwrap(), -1_500);
+        store
+            .save_artwork_cache("k", Some("https://example.com/art.jpg"), 1_000)
+            .unwrap();
+        assert!(store.load_artwork_cache("k", 2_000).unwrap().is_none());
     }
 }

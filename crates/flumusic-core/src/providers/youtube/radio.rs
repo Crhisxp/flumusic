@@ -421,7 +421,9 @@ fn collect_radio_tracks(value: &Value, tracks: &mut Vec<Track>) {
     }
 }
 
-fn parse_playlist_panel_video_renderer(renderer: &serde_json::Map<String, Value>) -> Option<Track> {
+pub(crate) fn parse_playlist_panel_video_renderer(
+    renderer: &serde_json::Map<String, Value>,
+) -> Option<Track> {
     let external_id = renderer
         .get("videoId")
         .and_then(Value::as_str)
