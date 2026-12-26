@@ -30,6 +30,8 @@ class NowPlayingScreen extends StatefulWidget {
     this.lyricsState = FlumusicViewState.active,
     this.queueState = FlumusicViewState.active,
     this.isFavorite = false,
+    this.autoplayEnabled = false,
+    this.isLoadingAutoplay = false,
     this.qualityBadgeOverride,
     this.ambientColor,
     this.ambientPalette,
@@ -43,6 +45,7 @@ class NowPlayingScreen extends StatefulWidget {
     this.onPlayPause,
     this.onToggleShuffle,
     this.onCycleRepeat,
+    this.onToggleAutoplay,
     this.onToggleFavorite,
     this.onSeek,
     this.onOpenLyrics,
@@ -65,6 +68,8 @@ class NowPlayingScreen extends StatefulWidget {
   final FlumusicViewState lyricsState;
   final FlumusicViewState queueState;
   final bool isFavorite;
+  final bool autoplayEnabled;
+  final bool isLoadingAutoplay;
   final String? qualityBadgeOverride;
   final Color? ambientColor;
   final AlbumPalette? ambientPalette;
@@ -78,6 +83,7 @@ class NowPlayingScreen extends StatefulWidget {
   final VoidCallback? onPlayPause;
   final VoidCallback? onToggleShuffle;
   final VoidCallback? onCycleRepeat;
+  final ValueChanged<bool>? onToggleAutoplay;
   final VoidCallback? onToggleFavorite;
   final ValueChanged<BigInt>? onSeek;
   final VoidCallback? onOpenLyrics;
@@ -178,10 +184,13 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
       queue: widget.queue,
       isPlaying: isPlaying,
       isPowerSaveMode: widget.isPowerSaveMode,
+      autoplayEnabled: widget.autoplayEnabled,
+      isLoadingAutoplay: widget.isLoadingAutoplay,
       onRetry: widget.onRetry,
       onExplore: widget.onExplore,
       onToggleShuffle: widget.onToggleShuffle,
       onCycleRepeat: widget.onCycleRepeat,
+      onToggleAutoplay: widget.onToggleAutoplay,
     );
   }
 

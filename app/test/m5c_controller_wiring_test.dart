@@ -68,6 +68,8 @@ class FakePlatformMediaBridge implements PlatformMediaBridge {
 
   String? appDataDir;
   bool powerSaveMode;
+  String appIcon = 'vinyl';
+  final List<String> setAppIconCalls = <String>[];
   final List<PlaybackState> projections = <PlaybackState>[];
   final StreamController<PlatformMediaEvent> eventsController =
       StreamController<PlatformMediaEvent>.broadcast();
@@ -97,6 +99,16 @@ class FakePlatformMediaBridge implements PlatformMediaBridge {
   Future<void> abandonAudioFocus() async {}
 
   @override
+  Future<String> getAppIcon() async => appIcon;
+
+  @override
+  Future<bool> setAppIcon(String iconKey) async {
+    setAppIconCalls.add(iconKey);
+    appIcon = iconKey;
+    return true;
+  }
+
+  @override
   Stream<PlatformMediaEvent> get events => eventsController.stream;
 }
 
@@ -114,6 +126,11 @@ class FakeFlumusicGateway implements FlumusicGateway {
   int playCalls = 0;
   int nextCalls = 0;
   int previousCalls = 0;
+  bool autoplayEnabled = false;
+  final List<Track> autoplaySuggestions = <Track>[];
+  final List<(Track, int)> fetchAutoplayCalls = <(Track, int)>[];
+  final List<(Track, BigInt)> autoplaySkipCalls = <(Track, BigInt)>[];
+  final List<(Track, BigInt)> listenProgressCalls = <(Track, BigInt)>[];
   final List<int> latencyUpdates = <int>[];
   final List<String> searchQueries = <String>[];
   Object? searchError;
@@ -320,6 +337,42 @@ class FakeFlumusicGateway implements FlumusicGateway {
   Future<BigInt> clearExpiredLyricsCache({required BigInt nowEpochMs}) async {
     clearExpiredLyricsCalls++;
     return BigInt.from(3);
+  }
+
+  @override
+  Future<bool> setAutoplayEnabled({required bool enabled}) async {
+    autoplayEnabled = enabled;
+    return autoplayEnabled;
+  }
+
+  @override
+  Future<bool> isAutoplayEnabled() async => autoplayEnabled;
+
+  @override
+  Future<List<Track>> fetchAutoplaySuggestions({
+    required Track seedTrack,
+    required int limit,
+  }) async {
+    fetchAutoplayCalls.add((seedTrack, limit));
+    return autoplaySuggestions.take(limit).toList();
+  }
+
+  @override
+  Future<bool> recordAutoplaySkip({
+    required Track track,
+    required BigInt positionMs,
+  }) async {
+    autoplaySkipCalls.add((track, positionMs));
+    return true;
+  }
+
+  @override
+  Future<bool> recordTrackListenProgress({
+    required Track track,
+    required BigInt listenedMs,
+  }) async {
+    listenProgressCalls.add((track, listenedMs));
+    return true;
   }
 
   @override

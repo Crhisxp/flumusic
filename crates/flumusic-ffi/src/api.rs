@@ -137,6 +137,86 @@ pub fn clear_expired_lyrics_cache(now_epoch_ms: u64) -> Result<u64, PlaybackErro
     with_runtime_result(|rt| rt.clear_expired_lyrics_cache(now_epoch_ms))
 }
 
+/// Enables or disables autoplay radio suggestions for the current runtime session.
+pub fn set_autoplay_enabled(enabled: bool) -> Result<bool, PlaybackError> {
+    with_runtime_result(|rt| Ok(rt.set_autoplay_enabled(enabled)))
+}
+
+/// Returns whether autoplay radio suggestions are currently enabled.
+pub fn is_autoplay_enabled() -> Result<bool, PlaybackError> {
+    with_runtime_result(|rt| Ok(rt.is_autoplay_enabled()))
+}
+
+/// Fetches filtered autoplay radio suggestions anchored to the active session without holding the mutex across network I/O.
+pub fn fetch_autoplay_suggestions(
+    seed_track: Track,
+    limit: u32,
+) -> Result<Vec<Track>, PlaybackError> {
+    crate::logger::ensure_initialized();
+    let target_limit = limit as usize;
+    if target_limit == 0 {
+        return Ok(Vec::new());
+    }
+
+    let (provider, anchor_ids, existing_queue, session_snapshot) = observe_api(
+        "fetch_autoplay_suggestions",
+        with_runtime_result(|rt| rt.radio_anchor_context(&seed_track)),
+    )?;
+
+    let mut accepted = Vec::new();
+    let mut combined_existing = existing_queue;
+    let mut last_error: Option<PlaybackError> = None;
+    let mut had_success = false;
+
+    for anchor_id in anchor_ids {
+        if accepted.len() >= target_limit {
+            break;
+        }
+        match provider.fetch_radio_tracks(&anchor_id) {
+            Ok(candidates) => {
+                had_success = true;
+                let remaining = target_limit.saturating_sub(accepted.len());
+                let batch =
+                    session_snapshot.filter_candidates(candidates, &combined_existing, remaining);
+                combined_existing.extend(batch.iter().cloned());
+                accepted.extend(batch);
+            }
+            Err(err @ PlaybackError::RateLimited { .. }) => {
+                return observe_api("fetch_autoplay_suggestions", Err(err));
+            }
+            Err(err) => {
+                last_error = Some(err);
+            }
+        }
+    }
+
+    if !had_success {
+        if let Some(err) = last_error {
+            return observe_api("fetch_autoplay_suggestions", Err(err));
+        }
+    }
+
+    observe_api(
+        "fetch_autoplay_suggestions",
+        with_runtime_result(|rt| {
+            rt.commit_autoplay_suggestions(&accepted);
+            Ok(())
+        }),
+    )?;
+
+    Ok(accepted)
+}
+
+/// Records an early skip for an autoplay suggestion and returns `true` if penalized.
+pub fn record_autoplay_skip(track: Track, position_ms: u64) -> Result<bool, PlaybackError> {
+    with_runtime_result(|rt| Ok(rt.record_autoplay_skip(&track, position_ms)))
+}
+
+/// Records listening progress for `track` and returns `true` if anchored (`>= 60%`).
+pub fn record_track_listen_progress(track: Track, listened_ms: u64) -> Result<bool, PlaybackError> {
+    with_runtime_result(|rt| Ok(rt.record_track_listen_progress(&track, listened_ms)))
+}
+
 /// Replaces the queue with a single `track` and starts playback via the producer worker.
 pub fn play_track(track: Track) -> Result<PlaybackState, PlaybackError> {
     observe_api("play_track", RuntimeHandle::global().play_track(track))

@@ -55,6 +55,25 @@ abstract class FlumusicGateway {
 
   Future<BigInt> clearExpiredLyricsCache({required BigInt nowEpochMs});
 
+  Future<bool> setAutoplayEnabled({required bool enabled});
+
+  Future<bool> isAutoplayEnabled();
+
+  Future<List<Track>> fetchAutoplaySuggestions({
+    required Track seedTrack,
+    required int limit,
+  });
+
+  Future<bool> recordAutoplaySkip({
+    required Track track,
+    required BigInt positionMs,
+  });
+
+  Future<bool> recordTrackListenProgress({
+    required Track track,
+    required BigInt listenedMs,
+  });
+
   Future<PlaybackState> playTrack({required Track track});
 
   Future<PlaybackState> playTracks({
@@ -185,6 +204,34 @@ class RustFlumusicGateway implements FlumusicGateway {
   @override
   Future<BigInt> clearExpiredLyricsCache({required BigInt nowEpochMs}) =>
       rust_api.clearExpiredLyricsCache(nowEpochMs: nowEpochMs);
+
+  @override
+  Future<bool> setAutoplayEnabled({required bool enabled}) =>
+      rust_api.setAutoplayEnabled(enabled: enabled);
+
+  @override
+  Future<bool> isAutoplayEnabled() => rust_api.isAutoplayEnabled();
+
+  @override
+  Future<List<Track>> fetchAutoplaySuggestions({
+    required Track seedTrack,
+    required int limit,
+  }) =>
+      rust_api.fetchAutoplaySuggestions(seedTrack: seedTrack, limit: limit);
+
+  @override
+  Future<bool> recordAutoplaySkip({
+    required Track track,
+    required BigInt positionMs,
+  }) =>
+      rust_api.recordAutoplaySkip(track: track, positionMs: positionMs);
+
+  @override
+  Future<bool> recordTrackListenProgress({
+    required Track track,
+    required BigInt listenedMs,
+  }) =>
+      rust_api.recordTrackListenProgress(track: track, listenedMs: listenedMs);
 
   @override
   Future<PlaybackState> playTrack({required Track track}) =>

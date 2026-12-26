@@ -125,6 +125,8 @@ class _AppShellState extends State<AppShell> {
                 queueState: controller.queueState,
                 isFavorite: currentTrack != null &&
                     controller.isFavorite(currentTrack.id),
+                autoplayEnabled: controller.autoplayEnabled,
+                isLoadingAutoplay: controller.isPreloadingAutoplay,
                 ambientColor: widget.ambientColor,
                 ambientPalette: controller.currentPalette,
                 isPowerSaveMode: controller.isPowerSaveMode,
@@ -137,6 +139,8 @@ class _AppShellState extends State<AppShell> {
                     unawaited(controller.seekTo(positionMs)),
                 onToggleShuffle: () => unawaited(controller.toggleShuffle()),
                 onCycleRepeat: () => unawaited(controller.cycleRepeatMode()),
+                onToggleAutoplay: (bool value) =>
+                    unawaited(controller.setAutoplayEnabled(value)),
                 onToggleFavorite: currentTrack == null
                     ? null
                     : () => unawaited(controller.toggleFavorite(currentTrack)),
@@ -243,8 +247,12 @@ class _AppShellState extends State<AppShell> {
                 isPlaying:
                     controller.playbackState.status == PlaybackStatus.playing,
                 isPowerSaveMode: controller.isPowerSaveMode,
+                autoplayEnabled: controller.autoplayEnabled,
+                isLoadingAutoplay: controller.isPreloadingAutoplay,
                 onToggleShuffle: () => unawaited(controller.toggleShuffle()),
                 onCycleRepeat: () => unawaited(controller.cycleRepeatMode()),
+                onToggleAutoplay: (bool value) =>
+                    unawaited(controller.setAutoplayEnabled(value)),
                 onReorder: (int oldIndex, int newIndex) => unawaited(
                   controller.reorderUpcomingQueue(oldIndex, newIndex),
                 ),
@@ -273,9 +281,12 @@ class _AppShellState extends State<AppShell> {
               isPowerSaveMode: controller.isPowerSaveMode,
               isBatteryOptimizationExempt: !controller.isPowerSaveMode,
               initialQuality: controller.selectedQuality,
+              initialAppIcon: controller.selectedAppIcon,
               ambientColor: widget.ambientColor,
               allowClearWhenZero: true,
               onQualityChanged: controller.setStreamingQuality,
+              onAppIconChanged: (AppIconOption icon) =>
+                  unawaited(controller.setAppIcon(icon)),
               onClearCache: () async {
                 final int cleared = await controller.clearExpiredCache();
                 if (!settingsContext.mounted) return;

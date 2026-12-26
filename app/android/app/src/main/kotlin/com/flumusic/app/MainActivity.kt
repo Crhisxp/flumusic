@@ -1,6 +1,7 @@
 package com.flumusic.app
 
 import android.Manifest
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -61,6 +62,18 @@ class MainActivity : FlutterActivity() {
                         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
                         result.success(pm.isPowerSaveMode)
                     }
+                    "getAppIcon" -> {
+                        result.success(getCurrentAppIcon())
+                    }
+                    "setAppIcon" -> {
+                        val icon = call.argument<String>("icon")
+                        if (icon == null || !iconAliases.containsKey(icon)) {
+                            result.error("INVALID_ICON", "Unknown icon: $icon", null)
+                        } else {
+                            setCurrentAppIcon(icon)
+                            result.success(true)
+                        }
+                    }
                     else -> result.notImplemented()
                 }
             }
@@ -75,6 +88,41 @@ class MainActivity : FlutterActivity() {
                     FlumusicPlaybackService.eventSink = null
                 }
             })
+    }
+
+    private val iconAliases = linkedMapOf(
+        "vinyl" to "com.flumusic.app.MainActivityVinyl",
+        "cassette" to "com.flumusic.app.MainActivityCassette",
+        "banana" to "com.flumusic.app.MainActivityBanana",
+    )
+
+    private fun getCurrentAppIcon(): String {
+        for ((key, className) in iconAliases) {
+            val state = packageManager.getComponentEnabledSetting(ComponentName(this, className))
+            if (state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED) {
+                return key
+            }
+        }
+        return "vinyl"
+    }
+
+    private fun setCurrentAppIcon(targetIcon: String) {
+        val targetClass = iconAliases[targetIcon] ?: return
+        // Enable target alias first so launcher never sees zero enabled launcher icons
+        packageManager.setComponentEnabledSetting(
+            ComponentName(this, targetClass),
+            PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+            PackageManager.DONT_KILL_APP,
+        )
+        for ((key, className) in iconAliases) {
+            if (key != targetIcon) {
+                packageManager.setComponentEnabledSetting(
+                    ComponentName(this, className),
+                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                    PackageManager.DONT_KILL_APP,
+                )
+            }
+        }
     }
 
     override fun onDestroy() {

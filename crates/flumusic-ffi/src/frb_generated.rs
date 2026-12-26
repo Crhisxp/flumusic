@@ -40,7 +40,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -923080154;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1129077779;
 
 // Section: executor
 
@@ -311,6 +311,42 @@ fn wire__crate__api__delete_playlist_impl(
         },
     )
 }
+fn wire__crate__api__fetch_autoplay_suggestions_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "fetch_autoplay_suggestions",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_seed_track =
+                <flumusic_core::domain::types::Track>::sse_decode(&mut deserializer);
+            let api_limit = <u32>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, PlaybackError>((move || {
+                    let output_ok =
+                        crate::api::fetch_autoplay_suggestions(api_seed_track, api_limit)?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__api__get_lyrics_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -404,6 +440,38 @@ fn wire__crate__api__insert_next_impl(
             move |context| {
                 transform_result_sse::<_, PlaybackError>((move || {
                     let output_ok = crate::api::insert_next(api_track)?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__api__is_autoplay_enabled_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "is_autoplay_enabled",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, PlaybackError>((move || {
+                    let output_ok = crate::api::is_autoplay_enabled()?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
@@ -804,6 +872,40 @@ fn wire__crate__api__previous_impl(
         },
     )
 }
+fn wire__crate__api__record_autoplay_skip_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "record_autoplay_skip",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_track = <flumusic_core::domain::types::Track>::sse_decode(&mut deserializer);
+            let api_position_ms = <u64>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, PlaybackError>((move || {
+                    let output_ok = crate::api::record_autoplay_skip(api_track, api_position_ms)?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__api__record_play_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -832,6 +934,41 @@ fn wire__crate__api__record_play_impl(
             move |context| {
                 transform_result_sse::<_, PlaybackError>((move || {
                     let output_ok = crate::api::record_play(api_track, api_played_at_epoch_ms)?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__api__record_track_listen_progress_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "record_track_listen_progress",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_track = <flumusic_core::domain::types::Track>::sse_decode(&mut deserializer);
+            let api_listened_ms = <u64>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, PlaybackError>((move || {
+                    let output_ok =
+                        crate::api::record_track_listen_progress(api_track, api_listened_ms)?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
@@ -1107,6 +1244,39 @@ fn wire__crate__api__seek_impl(
             move |context| {
                 transform_result_sse::<_, PlaybackError>((move || {
                     let output_ok = crate::api::seek(api_position_ms)?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__api__set_autoplay_enabled_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "set_autoplay_enabled",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_enabled = <bool>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, PlaybackError>((move || {
+                    let output_ok = crate::api::set_autoplay_enabled(api_enabled)?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
@@ -2142,44 +2312,51 @@ fn pde_ffi_dispatcher_primary_impl(
         6 => wire__crate__api__current_playback_state_impl(port, ptr, rust_vec_len, data_len),
         7 => wire__crate__api__current_queue_impl(port, ptr, rust_vec_len, data_len),
         8 => wire__crate__api__delete_playlist_impl(port, ptr, rust_vec_len, data_len),
-        9 => wire__crate__api__get_lyrics_impl(port, ptr, rust_vec_len, data_len),
-        10 => wire__crate__api__init_runtime_impl(port, ptr, rust_vec_len, data_len),
-        11 => wire__crate__api__insert_next_impl(port, ptr, rust_vec_len, data_len),
-        12 => wire__crate__api__is_favorite_impl(port, ptr, rust_vec_len, data_len),
-        13 => wire__crate__api__list_favorites_impl(port, ptr, rust_vec_len, data_len),
-        14 => wire__crate__api__list_playlists_impl(port, ptr, rust_vec_len, data_len),
-        15 => wire__crate__api__list_recent_history_impl(port, ptr, rust_vec_len, data_len),
-        16 => wire__crate__api__load_queue_impl(port, ptr, rust_vec_len, data_len),
-        17 => wire__crate__api__next_impl(port, ptr, rust_vec_len, data_len),
-        18 => wire__crate__api__pause_impl(port, ptr, rust_vec_len, data_len),
-        19 => wire__crate__api__play_impl(port, ptr, rust_vec_len, data_len),
-        20 => wire__crate__api__play_track_impl(port, ptr, rust_vec_len, data_len),
-        21 => wire__crate__api__play_tracks_impl(port, ptr, rust_vec_len, data_len),
-        22 => wire__flumusic_core__domain__types__playback_state_default_impl(
+        9 => wire__crate__api__fetch_autoplay_suggestions_impl(port, ptr, rust_vec_len, data_len),
+        10 => wire__crate__api__get_lyrics_impl(port, ptr, rust_vec_len, data_len),
+        11 => wire__crate__api__init_runtime_impl(port, ptr, rust_vec_len, data_len),
+        12 => wire__crate__api__insert_next_impl(port, ptr, rust_vec_len, data_len),
+        13 => wire__crate__api__is_autoplay_enabled_impl(port, ptr, rust_vec_len, data_len),
+        14 => wire__crate__api__is_favorite_impl(port, ptr, rust_vec_len, data_len),
+        15 => wire__crate__api__list_favorites_impl(port, ptr, rust_vec_len, data_len),
+        16 => wire__crate__api__list_playlists_impl(port, ptr, rust_vec_len, data_len),
+        17 => wire__crate__api__list_recent_history_impl(port, ptr, rust_vec_len, data_len),
+        18 => wire__crate__api__load_queue_impl(port, ptr, rust_vec_len, data_len),
+        19 => wire__crate__api__next_impl(port, ptr, rust_vec_len, data_len),
+        20 => wire__crate__api__pause_impl(port, ptr, rust_vec_len, data_len),
+        21 => wire__crate__api__play_impl(port, ptr, rust_vec_len, data_len),
+        22 => wire__crate__api__play_track_impl(port, ptr, rust_vec_len, data_len),
+        23 => wire__crate__api__play_tracks_impl(port, ptr, rust_vec_len, data_len),
+        24 => wire__flumusic_core__domain__types__playback_state_default_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        23 => wire__crate__api__previous_impl(port, ptr, rust_vec_len, data_len),
-        24 => wire__crate__api__record_play_impl(port, ptr, rust_vec_len, data_len),
-        25 => wire__crate__api__remove_favorite_impl(port, ptr, rust_vec_len, data_len),
-        26 => wire__crate__api__remove_from_queue_impl(port, ptr, rust_vec_len, data_len),
-        27 => wire__crate__api__remove_track_from_playlist_impl(port, ptr, rust_vec_len, data_len),
-        28 => wire__crate__api__rename_playlist_impl(port, ptr, rust_vec_len, data_len),
-        29 => wire__crate__api__reorder_playlist_tracks_impl(port, ptr, rust_vec_len, data_len),
-        30 => wire__crate__api__reorder_queue_impl(port, ptr, rust_vec_len, data_len),
-        31 => wire__crate__api__search_impl(port, ptr, rust_vec_len, data_len),
-        32 => wire__crate__api__seek_impl(port, ptr, rust_vec_len, data_len),
-        33 => wire__crate__api__set_repeat_mode_impl(port, ptr, rust_vec_len, data_len),
-        34 => wire__crate__api__set_shuffle_impl(port, ptr, rust_vec_len, data_len),
-        35 => wire__crate__api__subscribe_playback_state_impl(port, ptr, rust_vec_len, data_len),
-        36 => wire__crate__api__update_output_latency_ms_impl(port, ptr, rust_vec_len, data_len),
-        37 => wire__crate__api__validate_lyrics_line_impl(port, ptr, rust_vec_len, data_len),
-        38 => wire__crate__api__validate_playlist_impl(port, ptr, rust_vec_len, data_len),
-        39 => wire__crate__api__validate_search_result_impl(port, ptr, rust_vec_len, data_len),
-        40 => wire__crate__api__validate_stream_source_impl(port, ptr, rust_vec_len, data_len),
-        41 => wire__crate__api__validate_track_impl(port, ptr, rust_vec_len, data_len),
+        25 => wire__crate__api__previous_impl(port, ptr, rust_vec_len, data_len),
+        26 => wire__crate__api__record_autoplay_skip_impl(port, ptr, rust_vec_len, data_len),
+        27 => wire__crate__api__record_play_impl(port, ptr, rust_vec_len, data_len),
+        28 => {
+            wire__crate__api__record_track_listen_progress_impl(port, ptr, rust_vec_len, data_len)
+        }
+        29 => wire__crate__api__remove_favorite_impl(port, ptr, rust_vec_len, data_len),
+        30 => wire__crate__api__remove_from_queue_impl(port, ptr, rust_vec_len, data_len),
+        31 => wire__crate__api__remove_track_from_playlist_impl(port, ptr, rust_vec_len, data_len),
+        32 => wire__crate__api__rename_playlist_impl(port, ptr, rust_vec_len, data_len),
+        33 => wire__crate__api__reorder_playlist_tracks_impl(port, ptr, rust_vec_len, data_len),
+        34 => wire__crate__api__reorder_queue_impl(port, ptr, rust_vec_len, data_len),
+        35 => wire__crate__api__search_impl(port, ptr, rust_vec_len, data_len),
+        36 => wire__crate__api__seek_impl(port, ptr, rust_vec_len, data_len),
+        37 => wire__crate__api__set_autoplay_enabled_impl(port, ptr, rust_vec_len, data_len),
+        38 => wire__crate__api__set_repeat_mode_impl(port, ptr, rust_vec_len, data_len),
+        39 => wire__crate__api__set_shuffle_impl(port, ptr, rust_vec_len, data_len),
+        40 => wire__crate__api__subscribe_playback_state_impl(port, ptr, rust_vec_len, data_len),
+        41 => wire__crate__api__update_output_latency_ms_impl(port, ptr, rust_vec_len, data_len),
+        42 => wire__crate__api__validate_lyrics_line_impl(port, ptr, rust_vec_len, data_len),
+        43 => wire__crate__api__validate_playlist_impl(port, ptr, rust_vec_len, data_len),
+        44 => wire__crate__api__validate_search_result_impl(port, ptr, rust_vec_len, data_len),
+        45 => wire__crate__api__validate_stream_source_impl(port, ptr, rust_vec_len, data_len),
+        46 => wire__crate__api__validate_track_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }

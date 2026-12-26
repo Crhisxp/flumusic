@@ -14,7 +14,13 @@ use flumusic_core::providers::{
     RustlsHttpClient,
 };
 use flumusic_core::storage::{MetadataSyncProvider, SqliteMetadataStore, LYRICS_CACHE_TTL_MS};
-use flumusic_ffi::runtime::{FfiRuntime, MAX_CONCURRENT_LYRICS, MAX_CONCURRENT_SEARCHES};
+use flumusic_ffi::api::{
+    fetch_autoplay_suggestions, is_autoplay_enabled, record_autoplay_skip,
+    record_track_listen_progress, set_autoplay_enabled,
+};
+use flumusic_ffi::runtime::{
+    with_runtime_result, FfiRuntime, MAX_CONCURRENT_LYRICS, MAX_CONCURRENT_SEARCHES,
+};
 
 struct TempDbPath {
     path: PathBuf,
@@ -430,4 +436,203 @@ fn concurrency_limits_cap_in_flight_searches_and_lyrics() {
         lyrics.max_observed()
     );
     assert!(lyrics.max_observed() >= 1);
+}
+
+struct RadioStubAudioSource {
+    requested_seeds: Mutex<Vec<String>>,
+    candidates_by_seed: std::collections::HashMap<String, Vec<Track>>,
+}
+
+impl RadioStubAudioSource {
+    fn new(candidates_by_seed: std::collections::HashMap<String, Vec<Track>>) -> Self {
+        Self {
+            requested_seeds: Mutex::new(Vec::new()),
+            candidates_by_seed,
+        }
+    }
+
+    fn requested_seeds(&self) -> Vec<String> {
+        self.requested_seeds.lock().unwrap().clone()
+    }
+}
+
+impl AudioSourceProvider for RadioStubAudioSource {
+    fn provider_id(&self) -> ProviderId {
+        ProviderId::YouTube
+    }
+
+    fn search(&self, _query: &str) -> Result<SearchResult, PlaybackError> {
+        Ok(SearchResult {
+            tracks: Vec::new(),
+            artists: Vec::new(),
+            albums: Vec::new(),
+        })
+    }
+
+    fn resolve_stream(&self, track_id: &TrackId) -> Result<StreamSource, PlaybackError> {
+        Err(PlaybackError::StreamExpired {
+            track_id: track_id.clone(),
+            recoverable: true,
+        })
+    }
+
+    fn fetch_radio_tracks(&self, seed_video_id: &str) -> Result<Vec<Track>, PlaybackError> {
+        self.requested_seeds
+            .lock()
+            .unwrap()
+            .push(seed_video_id.to_string());
+        Ok(self
+            .candidates_by_seed
+            .get(seed_video_id)
+            .cloned()
+            .unwrap_or_default())
+    }
+}
+
+fn radio_track(id: &str, title: &str, artist: &str, duration_ms: u64) -> Track {
+    Track {
+        id: TrackId {
+            provider: ProviderId::YouTube,
+            external_id: id.to_string(),
+        },
+        title: title.to_string(),
+        artist: artist.to_string(),
+        album: Some("Album".to_string()),
+        duration_ms,
+        artwork_url: None,
+        explicit: false,
+    }
+}
+
+#[test]
+fn runtime_radio_session_resets_anchors_and_penalizes_early_next_skip() {
+    let mut rt = FfiRuntime::new();
+    assert!(!rt.is_autoplay_enabled());
+    assert!(rt.set_autoplay_enabled(true));
+    assert!(rt.is_autoplay_enabled());
+
+    let seed = radio_track("seed-1", "Seed Song", "Seed Artist", 200_000);
+    let sug_early = radio_track(
+        "sug-1",
+        "Autoplay Track 1",
+        "Skipped Artist - Topic",
+        180_000,
+    );
+    let sug_late = radio_track("sug-2", "Autoplay Track 2", "Kept Artist", 180_000);
+
+    rt.play_track(seed.clone(), 0).unwrap();
+    assert_eq!(
+        rt.radio_session()
+            .seed_track()
+            .map(|t| t.id.external_id.as_str()),
+        Some("seed-1")
+    );
+
+    // Register autoplay suggestions and add them to queue
+    rt.commit_autoplay_suggestions(&[sug_early.clone(), sug_late.clone()]);
+    rt.add_to_queue(sug_early.clone(), 10).unwrap();
+    rt.add_to_queue(sug_late.clone(), 20).unwrap();
+
+    // Advance from seed (not an autoplay suggestion) at pos 0 -> no artist penalty
+    rt.next(30).unwrap();
+    assert!(rt.radio_session().penalized_artists().is_empty());
+
+    // Now on sug_early at position 0 (< 20s): calling next() penalizes "skipped artist"
+    rt.next(40).unwrap();
+    assert!(rt
+        .radio_session()
+        .penalized_artists()
+        .contains("skipped artist"));
+
+    // Listen >= 60% of sug_late anchors it in session
+    assert!(!rt.record_track_listen_progress(&sug_late, 100_000));
+    assert!(rt.record_track_listen_progress(&sug_late, 108_000));
+    let (_, anchors, _, _) = rt.radio_anchor_context(&seed).unwrap();
+    assert_eq!(anchors, vec!["sug-2", "seed-1"]);
+
+    // play_tracks resets seed to start_index track and clears penalties/anchors
+    let t_other = radio_track("other-1", "Other", "Other Artist", 200_000);
+    let t_start = radio_track("start-2", "Start Two", "Start Artist", 200_000);
+    rt.play_tracks(vec![t_other, t_start], 1, 50).unwrap();
+    assert_eq!(
+        rt.radio_session()
+            .seed_track()
+            .map(|t| t.id.external_id.as_str()),
+        Some("start-2")
+    );
+    assert!(rt.radio_session().anchored_tracks().is_empty());
+    assert!(rt.radio_session().penalized_artists().is_empty());
+}
+
+#[test]
+fn ffi_api_autoplay_suggestions_and_skip_progress_flow() {
+    let seed = radio_track("api-seed", "Seed Track", "Seed Artist", 200_000);
+    let anchor = radio_track("api-anchor", "Anchored Song", "Anchor Artist", 200_000);
+
+    let mut map = std::collections::HashMap::new();
+    map.insert(
+        "api-anchor".to_string(),
+        vec![
+            radio_track("api-seed", "Seed Track", "Seed Artist", 200_000),
+            radio_track("bad-dur", "Too Short", "X", 30_000),
+            radio_track("bad-mix", "MegaMix 2025", "Y", 180_000),
+            radio_track("sug-a", "Fresh One (Official Video)", "Artist One", 190_000),
+            radio_track(
+                "sug-a-dup",
+                "Fresh One - Lyrics",
+                "Artist One - Topic",
+                190_000,
+            ),
+        ],
+    );
+    map.insert(
+        "api-seed".to_string(),
+        vec![
+            radio_track("sug-b", "Fresh Two", "Artist Two", 210_000),
+            radio_track("sug-c", "Fresh Three", "Artist Two", 215_000),
+        ],
+    );
+
+    let audio = Arc::new(RadioStubAudioSource::new(map));
+    let store: Arc<dyn MetadataSyncProvider> =
+        Arc::new(SqliteMetadataStore::open_in_memory().unwrap());
+    let lyrics: Arc<dyn LyricsProvider> = Arc::new(CountingLyricsProvider::new(Duration::ZERO));
+
+    with_runtime_result(|rt| {
+        rt.configure_providers(store, audio.clone(), lyrics);
+        rt.play_track(seed.clone(), 0)?;
+        Ok(())
+    })
+    .unwrap();
+
+    assert!(!is_autoplay_enabled().unwrap());
+    assert!(set_autoplay_enabled(true).unwrap());
+    assert!(is_autoplay_enabled().unwrap());
+
+    assert!(!record_track_listen_progress(anchor.clone(), 119_000).unwrap());
+    assert!(record_track_listen_progress(anchor, 120_000).unwrap());
+
+    assert!(fetch_autoplay_suggestions(seed.clone(), 0)
+        .unwrap()
+        .is_empty());
+
+    let suggestions = fetch_autoplay_suggestions(seed.clone(), 2).unwrap();
+    let sug_ids: Vec<&str> = suggestions
+        .iter()
+        .map(|t| t.id.external_id.as_str())
+        .collect();
+    assert_eq!(sug_ids, vec!["sug-a", "sug-b"]);
+    assert_eq!(
+        audio.requested_seeds(),
+        vec!["api-anchor".to_string(), "api-seed".to_string()]
+    );
+
+    // Skipping sug-b before 20s penalizes Artist Two, so sug-c won't be suggested next
+    assert!(!record_autoplay_skip(suggestions[0].clone(), 20_000).unwrap());
+    assert!(record_autoplay_skip(suggestions[1].clone(), 5_000).unwrap());
+
+    let next_suggestions = fetch_autoplay_suggestions(seed, 5).unwrap();
+    assert!(next_suggestions.is_empty());
+    assert!(!set_autoplay_enabled(false).unwrap());
+    assert!(!is_autoplay_enabled().unwrap());
 }

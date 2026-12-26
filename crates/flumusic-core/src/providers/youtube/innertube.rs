@@ -992,7 +992,7 @@ fn parse_video_renderer(renderer: &serde_json::Map<String, Value>) -> Option<Tra
     })
 }
 
-fn extract_text(value: &Value) -> Option<String> {
+pub(crate) fn extract_text(value: &Value) -> Option<String> {
     if let Some(simple) = value.get("simpleText").and_then(Value::as_str) {
         return Some(simple.trim().to_string());
     }
@@ -1011,7 +1011,7 @@ fn extract_text(value: &Value) -> Option<String> {
     }
 }
 
-fn parse_duration_text_ms(text: &str) -> Option<u64> {
+pub(crate) fn parse_duration_text_ms(text: &str) -> Option<u64> {
     let mut total_secs: u64 = 0;
     let mut count = 0_usize;
     for part in text.trim().split(':') {

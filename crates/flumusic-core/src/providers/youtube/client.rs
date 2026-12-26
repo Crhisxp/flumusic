@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
-use crate::domain::{PlaybackError, ProviderId, SearchResult, StreamSource, TrackId};
+use crate::domain::{PlaybackError, ProviderId, SearchResult, StreamSource, Track, TrackId};
 use crate::logging;
 use crate::providers::http::{
     is_internal_stream_header, set_stream_ip_mode, set_stream_winning_client, stream_ip_mode,
@@ -18,6 +18,10 @@ use super::innertube::{
     PlayerResponseDiagnostics, DEFAULT_VISITOR_DATA_TTL_MS, INNERTUBE_BASE_URL, INNERTUBE_CASCADE,
     INNERTUBE_PLAYER_PATH, INNERTUBE_SEARCH_PATH, INNERTUBE_VISITOR_ID_PATH,
     YOUTUBE_SW_JS_DATA_PATH,
+};
+use super::radio::{
+    build_music_next_payload, build_music_next_request, parse_music_next_response,
+    YOUTUBE_MUSIC_BASE_URL,
 };
 use super::resilience::{
     is_stream_usable, rate_limited_error, retry_with_backoff, send_with_backoff, Clock,
@@ -55,6 +59,7 @@ pub struct YouTubeAudioSourceProvider {
     po_token_provider: Option<Arc<dyn PoTokenProvider>>,
     session_config: YouTubeSessionConfig,
     base_url: String,
+    music_base_url: String,
     clock: Arc<dyn Clock>,
     sleeper: Arc<dyn Sleeper>,
     jitter: Arc<dyn JitterStrategy>,
@@ -74,6 +79,7 @@ impl YouTubeAudioSourceProvider {
             po_token_provider: None,
             session_config: YouTubeSessionConfig::default(),
             base_url: INNERTUBE_BASE_URL.to_string(),
+            music_base_url: YOUTUBE_MUSIC_BASE_URL.to_string(),
             clock: Arc::new(SystemClock {}),
             sleeper: Arc::new(StdSleeper {}),
             jitter: Arc::new(DefaultJitter {}),
@@ -88,7 +94,14 @@ impl YouTubeAudioSourceProvider {
     }
 
     pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
-        self.base_url = base_url.into().trim_end_matches('/').to_string();
+        let normalized = base_url.into().trim_end_matches('/').to_string();
+        self.base_url = normalized.clone();
+        self.music_base_url = normalized;
+        self
+    }
+
+    pub fn with_music_base_url(mut self, music_base_url: impl Into<String>) -> Self {
+        self.music_base_url = music_base_url.into().trim_end_matches('/').to_string();
         self
     }
 
@@ -768,6 +781,41 @@ impl AudioSourceProvider for YouTubeAudioSourceProvider {
             }
         }
         self.resolve_stream_with_blacklist(track_id, &blacklisted)
+    }
+
+    fn fetch_radio_tracks(&self, seed_video_id: &str) -> Result<Vec<Track>, PlaybackError> {
+        let trimmed = seed_video_id.trim();
+        if trimmed.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let visitor_data = self
+            .cached_visitor_data()
+            .or_else(|| self.resolve_visitor_data(IpMode::Auto));
+        let payload = build_music_next_payload(trimmed, visitor_data.as_deref());
+        let request = build_music_next_request(
+            &self.music_base_url,
+            payload,
+            visitor_data.as_deref(),
+            self.normalized_cookie(),
+        );
+        let (response, effective_ip_mode) = self.execute_with_ip_fallback(&request)?;
+
+        logging::info(&format!(
+            "innertube /next radio seed_id={trimmed} ip_mode={effective_ip_mode:?} http_status={} has_visitor_data={}",
+            response.status,
+            visitor_data.is_some(),
+        ));
+
+        match response.status {
+            429 => Err(rate_limited_error(ProviderId::YouTube, &response)),
+            200 => parse_music_next_response(&response.body),
+            status => Err(PlaybackError::SourceResolutionFailed {
+                provider: ProviderId::YouTube,
+                detail: format!("innertube /next returned HTTP {status}"),
+                recoverable: matches!(status, 500 | 502 | 503 | 504),
+            }),
+        }
     }
 }
 
@@ -2051,5 +2099,90 @@ mod tests {
             .headers
             .iter()
             .any(|(k, _)| is_internal_stream_header(k)));
+    }
+
+    #[test]
+    fn fetch_radio_tracks_queries_music_next_handles_429_and_ip_fallback() {
+        assert!(make_provider(Arc::new(MockHttpClient::new(vec![])))
+            .0
+            .fetch_radio_tracks("   ")
+            .unwrap()
+            .is_empty());
+
+        let next_ok = r#"{
+            "contents": [{
+                "playlistPanelVideoRenderer": {
+                    "videoId": "rec-1",
+                    "title": {"runs": [{"text": "Midnight City"}]},
+                    "longBylineText": {"runs": [{"text": "M83 • Hurry Up, We're Dreaming • 2011"}]},
+                    "lengthText": {"runs": [{"text": "4:03"}]},
+                    "thumbnail": {"thumbnails": [{"url": "https://img.test/m83.jpg"}]}
+                }
+            }]
+        }"#;
+        let http = Arc::new(MockHttpClient::new(vec![
+            ok_json(r#"{"responseContext":{"visitorData":"CgtMusicVisitor"}}"#),
+            ok_json(next_ok),
+        ]));
+        let provider = YouTubeAudioSourceProvider::new(http.clone())
+            .with_sleeper(Arc::new(MockSleeper::new()))
+            .with_base_url("https://yt.test")
+            .with_music_base_url("https://music.test/")
+            .with_session_cookie(Some("SID=secret".to_string()));
+
+        let tracks = provider.fetch_radio_tracks("seed-123").unwrap();
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].id.external_id, "rec-1");
+        assert_eq!(tracks[0].artist, "M83");
+        assert_eq!(tracks[0].album.as_deref(), Some("Hurry Up, We're Dreaming"));
+
+        let reqs = http.recorded();
+        assert_eq!(reqs.len(), 2);
+        assert_eq!(reqs[0].url, "https://yt.test/youtubei/v1/visitor_id");
+        assert_eq!(reqs[1].url, "https://music.test/youtubei/v1/next");
+        let body: serde_json::Value =
+            serde_json::from_str(reqs[1].body.as_deref().unwrap()).unwrap();
+        assert_eq!(body["videoId"], "seed-123");
+        assert_eq!(body["playlistId"], "RDAMVMseed-123");
+        assert_eq!(body["context"]["client"]["clientName"], "WEB_REMIX");
+        assert_eq!(body["context"]["client"]["visitorData"], "CgtMusicVisitor");
+
+        let http_429 = Arc::new(MockHttpClient::new(vec![status_resp(
+            429,
+            vec![("Retry-After", "5")],
+        )]));
+        let (provider_429, _) = make_provider(http_429);
+        assert_eq!(
+            provider_429.fetch_radio_tracks("seed-1").unwrap_err(),
+            PlaybackError::RateLimited {
+                provider: ProviderId::YouTube,
+                retry_after_ms: Some(5_000),
+                recoverable: true,
+            }
+        );
+
+        let http_500 = Arc::new(MockHttpClient::new(vec![
+            status_resp(500, vec![]),
+            status_resp(500, vec![]),
+            status_resp(500, vec![]),
+            status_resp(500, vec![]),
+        ]));
+        let (provider_500, _) = make_provider(http_500);
+        assert!(matches!(
+            provider_500.fetch_radio_tracks("seed-1").unwrap_err(),
+            PlaybackError::SourceResolutionFailed {
+                recoverable: true,
+                ..
+            }
+        ));
+
+        let http_403_v4 = Arc::new(MockHttpClient::new(vec![
+            status_resp(403, vec![]),
+            ok_json(next_ok),
+        ]));
+        let (provider_403, _) = make_provider(http_403_v4.clone());
+        let tracks_v4 = provider_403.fetch_radio_tracks("seed-v4").unwrap();
+        assert_eq!(tracks_v4.len(), 1);
+        assert_eq!(http_403_v4.recorded()[1].ip_mode, IpMode::ForceIpv4);
     }
 }

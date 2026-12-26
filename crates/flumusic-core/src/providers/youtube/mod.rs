@@ -1,8 +1,9 @@
 pub mod client;
 pub mod innertube;
+pub mod radio;
 pub mod resilience;
 
-use crate::domain::{PlaybackError, ProviderId, SearchResult, StreamSource, TrackId};
+use crate::domain::{PlaybackError, ProviderId, SearchResult, StreamSource, Track, TrackId};
 
 pub use client::{
     YouTubeAudioSourceProvider, YouTubeSessionConfig, DEFAULT_CLIENT_BLACKLIST_TTL_MS,
@@ -15,6 +16,13 @@ pub use innertube::{
     InnerTubeClient, PlayerResponseDiagnostics, DEFAULT_VISITOR_DATA_TTL_MS, INNERTUBE_BASE_URL,
     INNERTUBE_CASCADE, INNERTUBE_PLAYER_PATH, INNERTUBE_SEARCH_PATH, INNERTUBE_VISITOR_ID_PATH,
     YOUTUBE_SW_JS_DATA_PATH,
+};
+pub use radio::{
+    build_music_next_payload, build_music_next_request, build_radio_playlist_id,
+    canonical_track_key, is_blocked_combined_title, is_valid_radio_duration,
+    parse_music_next_response, RadioSessionState, INNERTUBE_NEXT_PATH, RADIO_ANCHOR_LISTEN_PERCENT,
+    RADIO_EARLY_SKIP_THRESHOLD_MS, RADIO_MAX_ANCHOR_TRACKS, RADIO_MAX_DURATION_MS,
+    RADIO_MIN_DURATION_MS, RADIO_PLAYLIST_PREFIX, YOUTUBE_MUSIC_BASE_URL,
 };
 pub use resilience::{
     backoff_delay_ms, clamp_jitter, is_stream_usable, is_transient_status, parse_retry_after_ms,
@@ -36,6 +44,10 @@ pub trait AudioSourceProvider: Send + Sync {
     ) -> Result<StreamSource, PlaybackError> {
         let _ = excluded_clients;
         self.resolve_stream(track_id)
+    }
+    fn fetch_radio_tracks(&self, seed_video_id: &str) -> Result<Vec<Track>, PlaybackError> {
+        let _ = seed_video_id;
+        Ok(Vec::new())
     }
 }
 
@@ -91,5 +103,9 @@ mod tests {
             .resolve_stream_excluding(&track_id, &["ANDROID_VR"])
             .unwrap();
         assert_eq!(src.uri, "https://cdn.test/default");
+        assert!(provider
+            .fetch_radio_tracks("vid-default")
+            .unwrap()
+            .is_empty());
     }
 }

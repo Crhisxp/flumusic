@@ -8,6 +8,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'third_party/flumusic_core/domain/error.dart';
 import 'third_party/flumusic_core/domain/types.dart';
 
+// These functions are ignored because they are not marked as `pub`: `observe_api`
+
 /// Initializes the global runtime with an on-disk SQLite database and default providers.
 Future<void> initRuntime({required String dbPath}) =>
     RustLib.instance.api.crateApiInitRuntime(dbPath: dbPath);
@@ -92,6 +94,32 @@ Future<List<Track>> listRecentHistory({required int limit}) =>
 Future<BigInt> clearExpiredLyricsCache({required BigInt nowEpochMs}) =>
     RustLib.instance.api
         .crateApiClearExpiredLyricsCache(nowEpochMs: nowEpochMs);
+
+/// Enables or disables autoplay radio suggestions for the current runtime session.
+Future<bool> setAutoplayEnabled({required bool enabled}) =>
+    RustLib.instance.api.crateApiSetAutoplayEnabled(enabled: enabled);
+
+/// Returns whether autoplay radio suggestions are currently enabled.
+Future<bool> isAutoplayEnabled() =>
+    RustLib.instance.api.crateApiIsAutoplayEnabled();
+
+/// Fetches filtered autoplay radio suggestions anchored to the active session without holding the mutex across network I/O.
+Future<List<Track>> fetchAutoplaySuggestions(
+        {required Track seedTrack, required int limit}) =>
+    RustLib.instance.api
+        .crateApiFetchAutoplaySuggestions(seedTrack: seedTrack, limit: limit);
+
+/// Records an early skip for an autoplay suggestion and returns `true` if penalized.
+Future<bool> recordAutoplaySkip(
+        {required Track track, required BigInt positionMs}) =>
+    RustLib.instance.api
+        .crateApiRecordAutoplaySkip(track: track, positionMs: positionMs);
+
+/// Records listening progress for `track` and returns `true` if anchored (`>= 60%`).
+Future<bool> recordTrackListenProgress(
+        {required Track track, required BigInt listenedMs}) =>
+    RustLib.instance.api.crateApiRecordTrackListenProgress(
+        track: track, listenedMs: listenedMs);
 
 /// Replaces the queue with a single `track` and starts playback via the producer worker.
 Future<PlaybackState> playTrack({required Track track}) =>

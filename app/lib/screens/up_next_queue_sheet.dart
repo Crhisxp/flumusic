@@ -14,6 +14,8 @@ Future<void> showUpNextQueueSheet(
   AudioQueue? queue,
   bool isPlaying = true,
   bool isPowerSaveMode = false,
+  bool autoplayEnabled = false,
+  bool isLoadingAutoplay = false,
   String errorTitle = 'Unable to load queue',
   String errorMessage = 'There was a problem updating the playback queue.',
   String? errorCode,
@@ -21,6 +23,7 @@ Future<void> showUpNextQueueSheet(
   VoidCallback? onExplore,
   VoidCallback? onToggleShuffle,
   VoidCallback? onCycleRepeat,
+  ValueChanged<bool>? onToggleAutoplay,
   void Function(int oldIndex, int newIndex)? onReorder,
   ValueChanged<int>? onSelectTrack,
   ValueChanged<int>? onRemoveTrack,
@@ -37,6 +40,8 @@ Future<void> showUpNextQueueSheet(
           queue: queue,
           isPlaying: isPlaying,
           isPowerSaveMode: isPowerSaveMode,
+          autoplayEnabled: autoplayEnabled,
+          isLoadingAutoplay: isLoadingAutoplay,
           errorTitle: errorTitle,
           errorMessage: errorMessage,
           errorCode: errorCode,
@@ -44,6 +49,7 @@ Future<void> showUpNextQueueSheet(
           onExplore: onExplore,
           onToggleShuffle: onToggleShuffle,
           onCycleRepeat: onCycleRepeat,
+          onToggleAutoplay: onToggleAutoplay,
           onReorder: onReorder,
           onSelectTrack: onSelectTrack,
           onRemoveTrack: onRemoveTrack,
@@ -62,6 +68,8 @@ class UpNextQueueSheet extends StatelessWidget {
     this.queue,
     this.isPlaying = true,
     this.isPowerSaveMode = false,
+    this.autoplayEnabled = false,
+    this.isLoadingAutoplay = false,
     this.errorTitle = 'Unable to load queue',
     this.errorMessage = 'There was a problem updating the playback queue.',
     this.errorCode,
@@ -69,6 +77,7 @@ class UpNextQueueSheet extends StatelessWidget {
     this.onExplore,
     this.onToggleShuffle,
     this.onCycleRepeat,
+    this.onToggleAutoplay,
     this.onReorder,
     this.onSelectTrack,
     this.onRemoveTrack,
@@ -78,6 +87,8 @@ class UpNextQueueSheet extends StatelessWidget {
   final AudioQueue? queue;
   final bool isPlaying;
   final bool isPowerSaveMode;
+  final bool autoplayEnabled;
+  final bool isLoadingAutoplay;
   final String errorTitle;
   final String errorMessage;
   final String? errorCode;
@@ -85,6 +96,7 @@ class UpNextQueueSheet extends StatelessWidget {
   final VoidCallback? onExplore;
   final VoidCallback? onToggleShuffle;
   final VoidCallback? onCycleRepeat;
+  final ValueChanged<bool>? onToggleAutoplay;
   final void Function(int oldIndex, int newIndex)? onReorder;
   final ValueChanged<int>? onSelectTrack;
   final ValueChanged<int>? onRemoveTrack;
@@ -238,6 +250,17 @@ class UpNextQueueSheet extends StatelessWidget {
           ),
         ),
         const SizedBox(height: FlumusicSpacing.sm + 4.0),
+        Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: FlumusicSpacing.md,
+          ),
+          child: _AutoplayBar(
+            enabled: autoplayEnabled,
+            isLoading: isLoadingAutoplay,
+            onToggle: onToggleAutoplay,
+          ),
+        ),
+        const SizedBox(height: FlumusicSpacing.sm + 4.0),
         Expanded(
           child: upcomingTracks.isEmpty
               ? const Center(
@@ -361,6 +384,87 @@ class _CurrentTrackCard extends StatelessWidget {
             color: isPlaying
                 ? FlumusicColors.accent
                 : FlumusicColors.onSurfaceVariant,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AutoplayBar extends StatelessWidget {
+  const _AutoplayBar({
+    required this.enabled,
+    required this.isLoading,
+    this.onToggle,
+  });
+
+  final bool enabled;
+  final bool isLoading;
+  final ValueChanged<bool>? onToggle;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(
+        horizontal: FlumusicSpacing.md,
+        vertical: FlumusicSpacing.sm,
+      ),
+      decoration: BoxDecoration(
+        color: FlumusicColors.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(FlumusicRadius.lg),
+        border: Border.all(
+          color: enabled
+              ? FlumusicColors.accent.withValues(alpha: 0.4)
+              : FlumusicColors.glassBorder,
+          width: 1.0,
+        ),
+      ),
+      child: Row(
+        children: <Widget>[
+          Icon(
+            Icons.all_inclusive_rounded,
+            size: 20.0,
+            color: enabled
+                ? FlumusicColors.accent
+                : FlumusicColors.onSurfaceVariant,
+          ),
+          const SizedBox(width: FlumusicSpacing.sm + 4.0),
+          const Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Text(
+                  'Autoplay',
+                  style: FlumusicTypography.titleMd,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                Text(
+                  'Sugerencias coherentes al final de la cola',
+                  style: FlumusicTypography.bodySm,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ),
+          ),
+          if (isLoading) ...<Widget>[
+            const SizedBox(width: FlumusicSpacing.sm),
+            const SizedBox(
+              width: 16.0,
+              height: 16.0,
+              child: CircularProgressIndicator(
+                strokeWidth: 2.0,
+                color: FlumusicColors.accent,
+              ),
+            ),
+          ],
+          const SizedBox(width: FlumusicSpacing.xs),
+          Switch(
+            value: enabled,
+            onChanged: onToggle,
+            activeThumbColor: FlumusicColors.accent,
           ),
         ],
       ),

@@ -129,12 +129,12 @@ fn find_next_bracket(input: &str) -> Option<(usize, char)> {
     })
 }
 
-fn is_noise_tag(inner: &str) -> bool {
+pub(crate) fn is_noise_tag(inner: &str) -> bool {
     let normalized = collapse_whitespace(inner).to_ascii_lowercase();
     NOISE_TAGS.contains(&normalized.as_str())
 }
 
-fn collapse_whitespace(input: &str) -> String {
+pub(crate) fn collapse_whitespace(input: &str) -> String {
     input.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 

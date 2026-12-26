@@ -177,6 +177,10 @@ abstract class PlatformMediaBridge {
 
   Future<void> abandonAudioFocus();
 
+  Future<String> getAppIcon();
+
+  Future<bool> setAppIcon(String iconKey);
+
   Stream<PlatformMediaEvent> get events;
 }
 
@@ -272,6 +276,34 @@ class MethodChannelPlatformMediaBridge implements PlatformMediaBridge {
       // No-op on non-Android hosts and widget tests.
     } on PlatformException {
       // Ignore focus abandon errors.
+    }
+  }
+
+  @override
+  Future<String> getAppIcon() async {
+    try {
+      final String? result =
+          await _controlChannel.invokeMethod<String>('getAppIcon');
+      return result ?? 'vinyl';
+    } on MissingPluginException {
+      return 'vinyl';
+    } on PlatformException {
+      return 'vinyl';
+    }
+  }
+
+  @override
+  Future<bool> setAppIcon(String iconKey) async {
+    try {
+      final bool? result = await _controlChannel.invokeMethod<bool>(
+        'setAppIcon',
+        <String, Object?>{'icon': iconKey},
+      );
+      return result ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
     }
   }
 

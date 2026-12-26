@@ -16,7 +16,8 @@ use flumusic_core::domain::{
 use flumusic_core::logging;
 use flumusic_core::providers::{
     AudioSourceProvider, CompositeLyricsProvider, HttpClient, LrclibProvider, LyricsProvider,
-    ResolutionLimiter, RustlsHttpClient, YouTubeAudioSourceProvider,
+    RadioSessionState, ResolutionLimiter, RustlsHttpClient, YouTubeAudioSourceProvider,
+    RADIO_EARLY_SKIP_THRESHOLD_MS,
 };
 use flumusic_core::storage::{MetadataSyncProvider, SqliteMetadataStore};
 
@@ -124,6 +125,14 @@ impl StateSink for FrbStateSink {
     }
 }
 
+/// Snapshot returned by [`FfiRuntime::radio_anchor_context`] for off-lock radio fetching.
+pub type RadioAnchorContext = (
+    Arc<dyn AudioSourceProvider>,
+    Vec<String>,
+    Vec<Track>,
+    RadioSessionState,
+);
+
 /// Shared FFI playback runtime owning the [`AudioEngine`], storage/provider handles,
 /// concurrency limiters, producer worker coordination, and throttled state subscribers.
 pub struct FfiRuntime {
@@ -141,6 +150,8 @@ pub struct FfiRuntime {
     playlist_seq: AtomicU64,
     worker_epoch: Arc<AtomicU64>,
     worker_handle: Option<JoinHandle<()>>,
+    autoplay_enabled: bool,
+    radio_session: RadioSessionState,
 }
 
 impl Drop for FfiRuntime {
@@ -182,6 +193,8 @@ impl FfiRuntime {
             playlist_seq: AtomicU64::new(1),
             worker_epoch: Arc::new(AtomicU64::new(0)),
             worker_handle: None,
+            autoplay_enabled: false,
+            radio_session: RadioSessionState::new(),
         }
     }
 
@@ -423,6 +436,57 @@ impl FfiRuntime {
         store.clear_expired_lyrics_cache(now_epoch_ms)
     }
 
+    /// Sets whether autoplay radio suggestions are enabled.
+    pub fn set_autoplay_enabled(&mut self, enabled: bool) -> bool {
+        self.autoplay_enabled = enabled;
+        self.autoplay_enabled
+    }
+
+    /// Returns whether autoplay radio suggestions are currently enabled.
+    pub fn is_autoplay_enabled(&self) -> bool {
+        self.autoplay_enabled
+    }
+
+    /// Records listening progress for `track` and anchors it in the radio session at `>= 60%`.
+    pub fn record_track_listen_progress(&mut self, track: &Track, listened_ms: u64) -> bool {
+        self.radio_session
+            .record_listen_progress(track, listened_ms)
+    }
+
+    /// Penalizes an autoplay-suggested `track` and its artist when skipped before `20 s`.
+    pub fn record_autoplay_skip(&mut self, track: &Track, position_ms: u64) -> bool {
+        self.radio_session.record_skip(track, position_ms)
+    }
+
+    /// Extracts the provider, anchor video IDs, queue snapshot, and radio session state
+    /// so network I/O can execute outside the runtime mutex.
+    pub fn radio_anchor_context(
+        &mut self,
+        seed_track: &Track,
+    ) -> Result<RadioAnchorContext, PlaybackError> {
+        let provider = self.ensure_audio_source()?;
+        if self.radio_session.seed_track().is_none() && !seed_track.id.external_id.trim().is_empty()
+        {
+            self.radio_session.reset_with_seed(seed_track.clone());
+        }
+        let anchor_ids = self
+            .radio_session
+            .anchor_video_ids(Some(&seed_track.id.external_id));
+        let existing_queue = self.engine.queue().items.clone();
+        let session_snapshot = self.radio_session.clone();
+        Ok((provider, anchor_ids, existing_queue, session_snapshot))
+    }
+
+    /// Records accepted autoplay suggestions in the active radio session.
+    pub fn commit_autoplay_suggestions(&mut self, tracks: &[Track]) {
+        self.radio_session.record_autoplay_suggestions(tracks);
+    }
+
+    /// Returns a read-only view of the active in-memory radio session state.
+    pub fn radio_session(&self) -> &RadioSessionState {
+        &self.radio_session
+    }
+
     /// Returns monotonic elapsed milliseconds since this runtime was created.
     pub fn now_ms(&self) -> u64 {
         u64::try_from(self.start_instant.elapsed().as_millis()).unwrap_or(u64::MAX)
@@ -483,8 +547,11 @@ impl FfiRuntime {
         track: Track,
         now_ms: u64,
     ) -> Result<PlaybackState, PlaybackError> {
+        let seed = track.clone();
         let queue = AudioQueue::from_tracks(vec![track]);
-        self.load_queue(queue, now_ms)
+        let state = self.load_queue(queue, now_ms)?;
+        self.radio_session.reset_with_seed(seed);
+        Ok(state)
     }
 
     /// Replaces the queue with `tracks`, selects `start_index`, and loads it into the engine.
@@ -502,9 +569,14 @@ impl FfiRuntime {
                 recoverable: true,
             });
         }
+        let seed = tracks.get(idx).cloned();
         let mut queue = AudioQueue::from_tracks(tracks);
         queue.select(idx)?;
-        self.load_queue(queue, now_ms)
+        let state = self.load_queue(queue, now_ms)?;
+        if let Some(seed_track) = seed {
+            self.radio_session.reset_with_seed(seed_track);
+        }
+        Ok(state)
     }
 
     /// Appends `track` to the end of the queue.
@@ -619,6 +691,14 @@ impl FfiRuntime {
 
     /// Advances the queue to the next track and emits immediately.
     pub fn next(&mut self, now_ms: u64) -> Result<PlaybackState, PlaybackError> {
+        let prev_track = self.engine.queue().current_track().cloned();
+        let prev_pos = self.engine.state().position_ms;
+        if let Some(ref track) = prev_track {
+            if prev_pos < RADIO_EARLY_SKIP_THRESHOLD_MS {
+                let _ = self.radio_session.record_skip(track, prev_pos);
+            }
+        }
+
         let mut queue = self.engine.queue().clone();
         let was_playing = self.engine.state().status == PlaybackStatus::Playing;
         let advanced = queue.next().is_some();

@@ -85,7 +85,13 @@ class FlumusicController extends ChangeNotifier {
       <TrackId, (List<LyricsLine>, LyricsSource)>{};
 
   StreamingQualityOption _selectedQuality = StreamingQualityOption.high;
+  AppIconOption _selectedAppIcon = AppIconOption.vinyl;
   int _lastClearedLyricsCount = 0;
+
+  bool _autoplayEnabled = false;
+  bool _isPreloadingAutoplay = false;
+  bool _inQueueTransition = false;
+  TrackId? _anchoredTrackId;
 
   AlbumPalette _currentPalette = AlbumPalette.fallback;
 
@@ -128,7 +134,10 @@ class FlumusicController extends ChangeNotifier {
   LyricsSource get lyricsSource => _lyricsSource;
 
   StreamingQualityOption get selectedQuality => _selectedQuality;
+  AppIconOption get selectedAppIcon => _selectedAppIcon;
   int get lastClearedLyricsCount => _lastClearedLyricsCount;
+  bool get autoplayEnabled => _autoplayEnabled;
+  bool get isPreloadingAutoplay => _isPreloadingAutoplay;
 
   Map<TrackId, Track> _knownTracksById() {
     final Map<TrackId, Track> tracks = <TrackId, Track>{};
@@ -193,12 +202,22 @@ class FlumusicController extends ChangeNotifier {
   /// loads initial library/queue state, and triggers background cache cleanup.
   Future<void> initialize() async {
     _isPowerSaveMode = await _bridge.isPowerSaveMode();
+    _selectedAppIcon = AppIconOption.fromIconKey(await _bridge.getAppIcon());
     final String? dataDir = await _bridge.getAppDataDir();
     final String dbPath = (dataDir != null && dataDir.isNotEmpty)
         ? '$dataDir/flumusic.db'
         : 'flumusic.db';
 
     await _gateway.initRuntime(dbPath: dbPath);
+
+    try {
+      _autoplayEnabled = await _gateway.isAutoplayEnabled();
+    } catch (error) {
+      debugPrint(
+        '[Flumusic] isAutoplayEnabled failed: ${sanitizeErrorForLog(error)}',
+      );
+      _autoplayEnabled = false;
+    }
 
     await _playbackSub?.cancel();
     _playbackSub = _gateway.subscribePlaybackState().listen(
@@ -269,7 +288,10 @@ class FlumusicController extends ChangeNotifier {
         prev.lastError == next.lastError;
   }
 
-  void _handlePlaybackStateUpdate(PlaybackState state) {
+  void _handlePlaybackStateUpdate(
+    PlaybackState state, {
+    bool checkAutoplay = true,
+  }) {
     final PlaybackState prevState = _playbackState;
     final TrackId? prevTrackId = prevState.currentTrack?.id;
     final PlaybackError? prevError = prevState.lastError;
@@ -287,12 +309,30 @@ class FlumusicController extends ChangeNotifier {
     if (current != null) {
       unawaited(_bridge.updatePlaybackProjection(state));
       if (current.id != prevTrackId) {
+        _anchoredTrackId = null;
         unawaited(loadLyricsForCurrentTrack());
         _updatePaletteForTrack(current);
+        if (checkAutoplay && !_inQueueTransition) {
+          unawaited(_refreshQueueThenCheckAutoplay());
+        }
       } else if (current.artworkUrl != prevArtworkUrl) {
         _updatePaletteForTrack(current);
       }
+
+      if (_anchoredTrackId != current.id &&
+          state.durationMs > BigInt.zero &&
+          state.positionMs * BigInt.from(100) >=
+              state.durationMs * BigInt.from(60)) {
+        _anchoredTrackId = current.id;
+        unawaited(
+          _gateway.recordTrackListenProgress(
+            track: current,
+            listenedMs: state.positionMs,
+          ),
+        );
+      }
     } else if (prevTrackId != null) {
+      _anchoredTrackId = null;
       _lyricsLines = <LyricsLine>[];
       _lyricsSource = LyricsSource.none;
       _lyricsState = FlumusicViewState.empty;
@@ -397,36 +437,48 @@ class FlumusicController extends ChangeNotifier {
   }
 
   Future<void> playTrack(Track track) async {
-    final PlaybackState state = await _gateway.playTrack(track: track);
-    _handlePlaybackStateUpdate(state);
-    await _gateway.recordPlay(
-      track: track,
-      playedAtEpochMs: BigInt.from(DateTime.now().millisecondsSinceEpoch),
-    );
-    await Future.wait<void>(<Future<void>>[
-      _refreshQueue(),
-      _refreshHistory(),
-    ]);
-    _safeNotify();
+    _inQueueTransition = true;
+    try {
+      final PlaybackState state = await _gateway.playTrack(track: track);
+      _handlePlaybackStateUpdate(state, checkAutoplay: false);
+      await _gateway.recordPlay(
+        track: track,
+        playedAtEpochMs: BigInt.from(DateTime.now().millisecondsSinceEpoch),
+      );
+      await Future.wait<void>(<Future<void>>[
+        _refreshQueue(),
+        _refreshHistory(),
+      ]);
+      _safeNotify();
+    } finally {
+      _inQueueTransition = false;
+    }
+    unawaited(_maybePreloadAutoplay());
   }
 
   Future<void> playTracks(List<Track> tracks, {int startIndex = 0}) async {
     if (tracks.isEmpty) return;
     final int clampedIndex = startIndex.clamp(0, tracks.length - 1);
-    final PlaybackState state = await _gateway.playTracks(
-      tracks: tracks,
-      startIndex: clampedIndex,
-    );
-    _handlePlaybackStateUpdate(state);
-    await _gateway.recordPlay(
-      track: tracks[clampedIndex],
-      playedAtEpochMs: BigInt.from(DateTime.now().millisecondsSinceEpoch),
-    );
-    await Future.wait<void>(<Future<void>>[
-      _refreshQueue(),
-      _refreshHistory(),
-    ]);
-    _safeNotify();
+    _inQueueTransition = true;
+    try {
+      final PlaybackState state = await _gateway.playTracks(
+        tracks: tracks,
+        startIndex: clampedIndex,
+      );
+      _handlePlaybackStateUpdate(state, checkAutoplay: false);
+      await _gateway.recordPlay(
+        track: tracks[clampedIndex],
+        playedAtEpochMs: BigInt.from(DateTime.now().millisecondsSinceEpoch),
+      );
+      await Future.wait<void>(<Future<void>>[
+        _refreshQueue(),
+        _refreshHistory(),
+      ]);
+      _safeNotify();
+    } finally {
+      _inQueueTransition = false;
+    }
+    unawaited(_maybePreloadAutoplay());
   }
 
   Future<void> togglePlayPause() {
@@ -450,10 +502,26 @@ class FlumusicController extends ChangeNotifier {
   }
 
   Future<void> nextTrack() async {
-    final PlaybackState state = await _gateway.next();
-    _handlePlaybackStateUpdate(state);
-    await _refreshQueue();
-    _safeNotify();
+    final Track? currentTrack = _playbackState.currentTrack;
+    if (currentTrack != null &&
+        _playbackState.positionMs < BigInt.from(20000)) {
+      unawaited(
+        _gateway.recordAutoplaySkip(
+          track: currentTrack,
+          positionMs: _playbackState.positionMs,
+        ),
+      );
+    }
+    _inQueueTransition = true;
+    try {
+      final PlaybackState state = await _gateway.next();
+      _handlePlaybackStateUpdate(state, checkAutoplay: false);
+      await _refreshQueue();
+      _safeNotify();
+    } finally {
+      _inQueueTransition = false;
+    }
+    unawaited(_maybePreloadAutoplay());
   }
 
   Future<void> previousTrack() async {
@@ -508,6 +576,59 @@ class FlumusicController extends ChangeNotifier {
     _queueState =
         _queue.items.isEmpty ? FlumusicViewState.empty : FlumusicViewState.active;
     _safeNotify();
+    unawaited(_maybePreloadAutoplay());
+  }
+
+  Future<void> setAutoplayEnabled(bool enabled) async {
+    final bool updated = await _gateway.setAutoplayEnabled(enabled: enabled);
+    _autoplayEnabled = updated;
+    _safeNotify();
+    if (_autoplayEnabled) {
+      unawaited(_maybePreloadAutoplay());
+    }
+  }
+
+  Future<void> _refreshQueueThenCheckAutoplay() async {
+    await _refreshQueue();
+    if (_disposed) return;
+    await _maybePreloadAutoplay();
+  }
+
+  Future<void> _maybePreloadAutoplay() async {
+    if (!_autoplayEnabled || _isPreloadingAutoplay || _disposed) return;
+    final Track? currentTrack = _playbackState.currentTrack;
+    if (currentTrack == null) return;
+
+    final int? rawIndex = _queue.currentIndex?.toInt();
+    final bool hasValidCurrent =
+        rawIndex != null && rawIndex >= 0 && rawIndex < _queue.items.length;
+    final int upcomingOffset = hasValidCurrent ? rawIndex + 1 : 0;
+    final int upcomingCount = _queue.items.length - upcomingOffset;
+    if (upcomingCount > 2) return;
+
+    _isPreloadingAutoplay = true;
+    _safeNotify();
+    try {
+      final List<Track> suggestions = await _gateway.fetchAutoplaySuggestions(
+        seedTrack: currentTrack,
+        limit: 5,
+      );
+      if (_disposed) return;
+      for (final Track track in suggestions) {
+        if (_disposed) return;
+        _queue = await _gateway.addToQueue(track: track);
+      }
+      _queueState = _queue.items.isEmpty
+          ? FlumusicViewState.empty
+          : FlumusicViewState.active;
+    } catch (error) {
+      debugPrint(
+        '[Flumusic] _maybePreloadAutoplay failed: ${sanitizeErrorForLog(error)}',
+      );
+    } finally {
+      _isPreloadingAutoplay = false;
+      _safeNotify();
+    }
   }
 
   Future<void> reorderUpcomingQueue(
@@ -747,6 +868,13 @@ class FlumusicController extends ChangeNotifier {
     if (_selectedQuality == option) return;
     _selectedQuality = option;
     _safeNotify();
+  }
+
+  Future<bool> setAppIcon(AppIconOption option) async {
+    final bool updated = await _bridge.setAppIcon(option.iconKey);
+    _selectedAppIcon = option;
+    _safeNotify();
+    return updated;
   }
 
   Future<void> refreshPowerSaveMode() async {
