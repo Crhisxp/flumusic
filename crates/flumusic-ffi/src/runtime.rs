@@ -430,10 +430,22 @@ impl FfiRuntime {
         Ok(entries.into_iter().map(|(track, _)| track).collect())
     }
 
-    /// Deletes cached lyrics entries older than the 30-day TTL relative to `now_epoch_ms`.
+    /// Deletes cached lyrics entries older than their TTL relative to `now_epoch_ms`.
     pub fn clear_expired_lyrics_cache(&mut self, now_epoch_ms: u64) -> Result<u64, PlaybackError> {
         let store = self.ensure_store()?;
         store.clear_expired_lyrics_cache(now_epoch_ms)
+    }
+
+    /// Returns the persisted lyrics synchronization offset in milliseconds (`-1500..=1500`).
+    pub fn get_lyrics_offset_ms(&mut self) -> Result<i32, PlaybackError> {
+        let store = self.ensure_store()?;
+        store.get_lyrics_offset_ms()
+    }
+
+    /// Clamps and persists the lyrics synchronization offset in milliseconds (`-1500..=1500`).
+    pub fn set_lyrics_offset_ms(&mut self, offset_ms: i32) -> Result<i32, PlaybackError> {
+        let store = self.ensure_store()?;
+        store.set_lyrics_offset_ms(offset_ms)
     }
 
     /// Sets whether autoplay radio suggestions are enabled.

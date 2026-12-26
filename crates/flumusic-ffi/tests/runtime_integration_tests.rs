@@ -7,7 +7,8 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use flumusic_core::domain::{
-    LyricsLine, LyricsSource, PlaybackError, ProviderId, SearchResult, StreamSource, Track, TrackId,
+    LyricsKind, LyricsLine, LyricsPayload, LyricsSource, LyricsWord, PlaybackError, ProviderId,
+    SearchResult, StreamSource, Track, TrackId,
 };
 use flumusic_core::providers::{
     AudioSourceProvider, CompositeLyricsProvider, HttpClient, HttpRequest, LyricsProvider,
@@ -15,8 +16,8 @@ use flumusic_core::providers::{
 };
 use flumusic_core::storage::{MetadataSyncProvider, SqliteMetadataStore, LYRICS_CACHE_TTL_MS};
 use flumusic_ffi::api::{
-    fetch_autoplay_suggestions, is_autoplay_enabled, record_autoplay_skip,
-    record_track_listen_progress, set_autoplay_enabled,
+    fetch_autoplay_suggestions, fetch_lyrics, get_lyrics_offset_ms, is_autoplay_enabled,
+    record_autoplay_skip, record_track_listen_progress, set_autoplay_enabled, set_lyrics_offset_ms,
 };
 use flumusic_ffi::runtime::{
     with_runtime_result, FfiRuntime, MAX_CONCURRENT_LYRICS, MAX_CONCURRENT_SEARCHES,
@@ -564,8 +565,13 @@ fn runtime_radio_session_resets_anchors_and_penalizes_early_next_skip() {
     assert!(rt.radio_session().penalized_artists().is_empty());
 }
 
+static GLOBAL_API_LOCK: Mutex<()> = Mutex::new(());
+
 #[test]
 fn ffi_api_autoplay_suggestions_and_skip_progress_flow() {
+    let _guard = GLOBAL_API_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let seed = radio_track("api-seed", "Seed Track", "Seed Artist", 200_000);
     let anchor = radio_track("api-anchor", "Anchored Song", "Anchor Artist", 200_000);
 
@@ -635,4 +641,152 @@ fn ffi_api_autoplay_suggestions_and_skip_progress_flow() {
     assert!(next_suggestions.is_empty());
     assert!(!set_autoplay_enabled(false).unwrap());
     assert!(!is_autoplay_enabled().unwrap());
+}
+
+struct PayloadMapLyricsProvider {
+    payloads: std::collections::HashMap<String, LyricsPayload>,
+}
+
+impl LyricsProvider for PayloadMapLyricsProvider {
+    fn fetch_lyrics(
+        &self,
+        track: &Track,
+    ) -> Result<(Vec<LyricsLine>, LyricsSource), PlaybackError> {
+        let payload = self.fetch_lyrics_payload(track)?;
+        Ok((payload.lines, payload.source))
+    }
+
+    fn fetch_lyrics_payload(&self, track: &Track) -> Result<LyricsPayload, PlaybackError> {
+        Ok(self
+            .payloads
+            .get(&track.id.external_id)
+            .cloned()
+            .unwrap_or(LyricsPayload {
+                kind: LyricsKind::None,
+                source: LyricsSource::None,
+                lines: Vec::new(),
+            }))
+    }
+}
+
+#[test]
+fn ffi_api_fetch_lyrics_and_offset_clamping_persist_across_reopen() {
+    let _guard = GLOBAL_API_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let db = TempDbPath::new("lyrics_payload_and_offset");
+    let mut payloads = std::collections::HashMap::new();
+    payloads.insert(
+        "enh-1".to_string(),
+        LyricsPayload {
+            kind: LyricsKind::Enhanced,
+            source: LyricsSource::Lrclib,
+            lines: vec![LyricsLine {
+                start_ms: 1_000,
+                end_ms: Some(2_000),
+                text: "Hello world".to_string(),
+                words: Some(vec![LyricsWord {
+                    start_ms: 1_000,
+                    end_ms: 1_500,
+                    text: "Hello".to_string(),
+                }]),
+            }],
+        },
+    );
+    payloads.insert(
+        "sync-1".to_string(),
+        LyricsPayload {
+            kind: LyricsKind::Synced,
+            source: LyricsSource::Lrclib,
+            lines: vec![LyricsLine {
+                start_ms: 2_000,
+                end_ms: None,
+                text: "Synced line".to_string(),
+                words: None,
+            }],
+        },
+    );
+    payloads.insert(
+        "plain-1".to_string(),
+        LyricsPayload {
+            kind: LyricsKind::Plain,
+            source: LyricsSource::Lrclib,
+            lines: vec![LyricsLine {
+                start_ms: 0,
+                end_ms: None,
+                text: "Plain line".to_string(),
+                words: None,
+            }],
+        },
+    );
+
+    let store: Arc<dyn MetadataSyncProvider> =
+        Arc::new(SqliteMetadataStore::open_file(db.as_str()).unwrap());
+    let audio: Arc<dyn AudioSourceProvider> = Arc::new(StubAudioSource::new(Duration::ZERO));
+    let lyrics: Arc<dyn LyricsProvider> = Arc::new(CompositeLyricsProvider::new(
+        vec![Arc::new(PayloadMapLyricsProvider { payloads })],
+        store.clone(),
+    ));
+
+    with_runtime_result(|rt| {
+        rt.configure_providers(store, audio, lyrics);
+        Ok(())
+    })
+    .unwrap();
+
+    let enh = fetch_lyrics(
+        "enh-1".to_string(),
+        "Enhanced Song".to_string(),
+        "Artist".to_string(),
+        180,
+    )
+    .unwrap();
+    assert_eq!(enh.kind, LyricsKind::Enhanced);
+    assert_eq!(enh.source, LyricsSource::Lrclib);
+    assert!(enh.lines[0].words.is_some());
+
+    let sync = fetch_lyrics(
+        "sync-1".to_string(),
+        "Synced Song".to_string(),
+        "Artist".to_string(),
+        180,
+    )
+    .unwrap();
+    assert_eq!(sync.kind, LyricsKind::Synced);
+
+    let plain = fetch_lyrics(
+        "plain-1".to_string(),
+        "Plain Song".to_string(),
+        "Artist".to_string(),
+        180,
+    )
+    .unwrap();
+    assert_eq!(plain.kind, LyricsKind::Plain);
+
+    let none = fetch_lyrics(
+        "none-1".to_string(),
+        "Missing Song".to_string(),
+        "Artist".to_string(),
+        180,
+    )
+    .unwrap();
+    assert_eq!(none.kind, LyricsKind::None);
+    assert_eq!(none.source, LyricsSource::None);
+    assert!(none.lines.is_empty());
+
+    // Offset clamping and persistence via global FFI API
+    assert_eq!(get_lyrics_offset_ms().unwrap(), 0);
+    assert_eq!(set_lyrics_offset_ms(-2_000).unwrap(), -1_500);
+    assert_eq!(get_lyrics_offset_ms().unwrap(), -1_500);
+    assert_eq!(set_lyrics_offset_ms(2_500).unwrap(), 1_500);
+    assert_eq!(get_lyrics_offset_ms().unwrap(), 1_500);
+    assert_eq!(set_lyrics_offset_ms(350).unwrap(), 350);
+    assert_eq!(get_lyrics_offset_ms().unwrap(), 350);
+
+    // Reopen fresh runtime on same DB and confirm offset persists
+    let mut reopened = FfiRuntime::new();
+    reopened.init_runtime(db.as_str()).unwrap();
+    assert_eq!(reopened.get_lyrics_offset_ms().unwrap(), 350);
+    assert_eq!(reopened.set_lyrics_offset_ms(-3_000).unwrap(), -1_500);
+    assert_eq!(reopened.get_lyrics_offset_ms().unwrap(), -1_500);
 }

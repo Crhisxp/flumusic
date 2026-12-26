@@ -222,10 +222,14 @@ class SyncedLyricsScreen extends StatefulWidget {
     this.track,
     this.lines = const <LyricsLine>[],
     this.source = LyricsSource.lrclib,
+    this.lyricsKind,
     this.positionMs,
     this.positionMsListenable,
     this.playbackStatus = PlaybackStatus.paused,
     this.outputLatencyMs = 0,
+    this.lyricsOffsetMs = 0,
+    this.lyricsFontFamily,
+    this.lyricsFontScale = 1.0,
     this.ambientColor,
     this.ambientPalette,
     this.isPowerSaveMode = false,
@@ -236,16 +240,21 @@ class SyncedLyricsScreen extends StatefulWidget {
     this.onRetry,
     this.onClose,
     this.onLineTap,
+    this.onOpenAppearance,
   });
 
   final FlumusicViewState state;
   final Track? track;
   final List<LyricsLine> lines;
   final LyricsSource source;
+  final LyricsKind? lyricsKind;
   final BigInt? positionMs;
   final ValueListenable<int>? positionMsListenable;
   final PlaybackStatus playbackStatus;
   final int outputLatencyMs;
+  final int lyricsOffsetMs;
+  final String? lyricsFontFamily;
+  final double lyricsFontScale;
   final Color? ambientColor;
   final AlbumPalette? ambientPalette;
   final bool isPowerSaveMode;
@@ -255,6 +264,7 @@ class SyncedLyricsScreen extends StatefulWidget {
   final VoidCallback? onRetry;
   final VoidCallback? onClose;
   final ValueChanged<LyricsLine>? onLineTap;
+  final VoidCallback? onOpenAppearance;
 
   @override
   State<SyncedLyricsScreen> createState() => _SyncedLyricsScreenState();
@@ -300,6 +310,7 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
 
   late List<_LyricListItem> _entries;
   late List<InstrumentalGap> _gaps;
+  late LyricsKind _effectiveKind;
 
   @override
   void initState() {
@@ -334,7 +345,8 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
 
     final bool linesChanged = !identical(oldWidget.lines, widget.lines) &&
         oldWidget.lines != widget.lines;
-    if (linesChanged) {
+    final bool kindChanged = oldWidget.lyricsKind != widget.lyricsKind;
+    if (linesChanged || kindChanged) {
       _rebuildEntries();
     }
 
@@ -345,15 +357,20 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
     final bool positionPropChanged = oldWidget.positionMs != widget.positionMs;
     final bool latencyChanged =
         oldWidget.outputLatencyMs != widget.outputLatencyMs;
+    final bool offsetChanged =
+        oldWidget.lyricsOffsetMs != widget.lyricsOffsetMs;
     final bool statusChanged =
         oldWidget.playbackStatus != widget.playbackStatus;
 
-    if (positionPropChanged || statusChanged || latencyChanged) {
+    if (positionPropChanged ||
+        statusChanged ||
+        latencyChanged ||
+        offsetChanged) {
       final int incomingRaw = _readIncomingPositionMs();
       _reanchor(incomingRaw, restartStopwatch: true);
     }
 
-    if (linesChanged) {
+    if (linesChanged || kindChanged) {
       final int nextIndex =
           _computeActiveIndex(_effectivePositionMsNotifier.value);
       _lastActiveIndex = nextIndex;
@@ -373,19 +390,53 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
     super.dispose();
   }
 
+  LyricsKind _inferLyricsKind(List<LyricsLine> lines) {
+    if (lines.isEmpty) {
+      return LyricsKind.none;
+    }
+    for (final LyricsLine line in lines) {
+      if (resolveEnhancedWords(line) != null) {
+        return LyricsKind.enhanced;
+      }
+    }
+    return LyricsKind.synced;
+  }
+
   void _rebuildEntries() {
+    _effectiveKind = widget.lyricsKind ?? _inferLyricsKind(widget.lines);
+    if (_effectiveKind == LyricsKind.plain ||
+        _effectiveKind == LyricsKind.none) {
+      _gaps = const <InstrumentalGap>[];
+      final List<_LyricListItem> items = <_LyricListItem>[];
+      for (int i = 0; i < widget.lines.length; i++) {
+        final LyricsLine line = widget.lines[i];
+        items.add(
+          _LyricLineEntry(
+            lineIndex: i,
+            line: line,
+            enhancedWords: null,
+            plainText: stripEnhancedLrcTags(line.text),
+          ),
+        );
+      }
+      _entries = items;
+      return;
+    }
+
     _gaps = detectInstrumentalGaps(widget.lines);
     final Map<int, InstrumentalGap> gapByLineIndex = <int, InstrumentalGap>{
       for (final InstrumentalGap gap in _gaps) gap.beforeLineIndex: gap,
     };
     final List<_LyricListItem> items = <_LyricListItem>[];
+    final bool allowEnhanced = _effectiveKind == LyricsKind.enhanced;
     for (int i = 0; i < widget.lines.length; i++) {
       final InstrumentalGap? gap = gapByLineIndex[i];
       if (gap != null) {
         items.add(_InstrumentalGapEntry(gap: gap));
       }
       final LyricsLine line = widget.lines[i];
-      final List<ParsedLyricWord>? enhanced = resolveEnhancedWords(line);
+      final List<ParsedLyricWord>? enhanced =
+          allowEnhanced ? resolveEnhancedWords(line) : null;
       final String plainText =
           enhanced != null ? stripEnhancedLrcTags(line.text) : line.text;
       items.add(
@@ -412,7 +463,7 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
     final int elapsed =
         _anchorStopwatch.isRunning ? _anchorStopwatch.elapsedMilliseconds : 0;
     final int rawPos = rawOverride ?? (_anchorPositionMs + elapsed);
-    final int adjusted = rawPos - widget.outputLatencyMs;
+    final int adjusted = rawPos - widget.outputLatencyMs + widget.lyricsOffsetMs;
     return adjusted > 0 ? adjusted : 0;
   }
 
@@ -430,10 +481,15 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
     _applyEffectivePosition(effective);
   }
 
+  bool get _isSynchronizedMode =>
+      _effectiveKind == LyricsKind.enhanced ||
+      _effectiveKind == LyricsKind.synced;
+
   bool get _shouldInterpolate =>
       mounted &&
       widget.state == FlumusicViewState.active &&
       widget.lines.isNotEmpty &&
+      _isSynchronizedMode &&
       widget.playbackStatus == PlaybackStatus.playing &&
       !_reduceEffects;
 
@@ -483,6 +539,9 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
   void _applyEffectivePosition(int effectiveMs) {
     if (_effectivePositionMsNotifier.value != effectiveMs) {
       _effectivePositionMsNotifier.value = effectiveMs;
+    }
+    if (!_isSynchronizedMode) {
+      return;
     }
 
     final int nextIndex = _computeActiveIndex(effectiveMs);
@@ -594,6 +653,7 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
               _CompactHeader(
                 track: widget.track,
                 onClose: () => _handleClose(context),
+                onOpenAppearance: widget.onOpenAppearance,
               ),
               Expanded(
                 child: _buildBody(context),
@@ -631,7 +691,7 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
           ),
         );
       case FlumusicViewState.active:
-        if (widget.lines.isEmpty) {
+        if (widget.lines.isEmpty || _effectiveKind == LyricsKind.none) {
           return FlumusicEmptyState(
             icon: Icons.lyrics_outlined,
             title: 'No synced lyrics available',
@@ -640,8 +700,99 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
             onAction: () => _handleClose(context),
           );
         }
+        if (_effectiveKind == LyricsKind.plain) {
+          return _buildPlainLyrics(context);
+        }
         return _buildActiveLyrics(context);
     }
+  }
+
+  double get _normalizedFontScale => widget.lyricsFontScale.clamp(0.80, 1.40);
+
+  Widget _buildPlainLyrics(BuildContext context) {
+    final String? attribution = _attributionLabel(widget.source);
+    final double scale = _normalizedFontScale;
+    final TextStyle verseBase = FlumusicTypography.headlineMd.copyWith(
+      color: FlumusicColors.onSurface.withValues(alpha: 0.92),
+      fontFamily: widget.lyricsFontFamily,
+      fontSize: (FlumusicTypography.headlineMd.fontSize ?? 20.0) * scale,
+      height: 1.45,
+      fontWeight: FontWeight.w500,
+    );
+
+    return Column(
+      children: <Widget>[
+        Padding(
+          padding: const EdgeInsets.only(
+            left: FlumusicSpacing.pageMargin,
+            right: FlumusicSpacing.pageMargin,
+            bottom: FlumusicSpacing.sm,
+          ),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: Text(
+              'Texto plano · Sin sincronización',
+              style: FlumusicTypography.labelSm.copyWith(
+                color: FlumusicColors.muted,
+              ),
+            ),
+          ),
+        ),
+        Expanded(
+          child: ShaderMask(
+            shaderCallback: (Rect bounds) {
+              return const LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: <Color>[
+                  Color(0x00FFFFFF),
+                  Color(0xFFFFFFFF),
+                  Color(0xFFFFFFFF),
+                  Color(0x00FFFFFF),
+                ],
+                stops: <double>[0.0, 0.08, 0.92, 1.0],
+              ).createShader(bounds);
+            },
+            blendMode: BlendMode.dstIn,
+            child: ListView.builder(
+              controller: _scrollController,
+              padding: const EdgeInsets.symmetric(
+                horizontal: FlumusicSpacing.pageMargin,
+                vertical: FlumusicSpacing.lg,
+              ),
+              itemCount: _entries.length,
+              itemBuilder: (BuildContext context, int index) {
+                final _LyricLineEntry lineEntry =
+                    _entries[index] as _LyricLineEntry;
+                return Padding(
+                  padding: const EdgeInsets.symmetric(
+                    vertical: FlumusicSpacing.sm,
+                  ),
+                  child: Text(
+                    lineEntry.plainText,
+                    style: verseBase,
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+        if (attribution != null)
+          Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: FlumusicSpacing.pageMargin,
+              vertical: FlumusicSpacing.md,
+            ),
+            child: Text(
+              attribution,
+              style: FlumusicTypography.labelSm.copyWith(
+                color: FlumusicColors.muted,
+              ),
+              textAlign: TextAlign.center,
+            ),
+          ),
+      ],
+    );
   }
 
   Widget _buildActiveLyrics(BuildContext context) {
@@ -709,6 +860,8 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
                         distanceFromActive: distance,
                         positionMsListenable: _effectivePositionMsNotifier,
                         reduceEffects: _reduceEffects,
+                        fontFamily: widget.lyricsFontFamily,
+                        fontScale: _normalizedFontScale,
                         onTap: widget.onLineTap != null
                             ? () {
                                 _resumeAutoScrollNow();
@@ -887,10 +1040,12 @@ class _CompactHeader extends StatelessWidget {
   const _CompactHeader({
     required this.track,
     required this.onClose,
+    this.onOpenAppearance,
   });
 
   final Track? track;
   final VoidCallback onClose;
+  final VoidCallback? onOpenAppearance;
 
   @override
   Widget build(BuildContext context) {
@@ -924,6 +1079,28 @@ class _CompactHeader extends StatelessWidget {
               ],
             ),
           ),
+          if (onOpenAppearance != null) ...<Widget>[
+            const SizedBox(width: FlumusicSpacing.sm),
+            Container(
+              width: 40.0,
+              height: 40.0,
+              decoration: BoxDecoration(
+                color: FlumusicColors.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(FlumusicRadius.full),
+                border: Border.all(color: FlumusicColors.glassBorder),
+              ),
+              child: IconButton(
+                onPressed: onOpenAppearance,
+                tooltip: 'Apariencia de letras',
+                icon: const Icon(
+                  Icons.text_fields_rounded,
+                  size: 20.0,
+                  color: FlumusicColors.onSurface,
+                ),
+                padding: EdgeInsets.zero,
+              ),
+            ),
+          ],
           const SizedBox(width: FlumusicSpacing.sm),
           Container(
             width: 40.0,
@@ -1000,6 +1177,8 @@ class _LyricLineTile extends StatelessWidget {
     required this.distanceFromActive,
     required this.positionMsListenable,
     required this.reduceEffects,
+    this.fontFamily,
+    this.fontScale = 1.0,
     this.onTap,
   });
 
@@ -1007,6 +1186,8 @@ class _LyricLineTile extends StatelessWidget {
   final int distanceFromActive;
   final ValueListenable<int> positionMsListenable;
   final bool reduceEffects;
+  final String? fontFamily;
+  final double fontScale;
   final VoidCallback? onTap;
 
   @override
@@ -1018,10 +1199,14 @@ class _LyricLineTile extends StatelessWidget {
       _ => 0.30,
     };
     final double targetScale = isActive ? 1.0 : 0.94;
-    final TextStyle textStyle = (isActive
-            ? FlumusicTypography.displayLgMobile
-            : FlumusicTypography.headlineLg)
-        .copyWith(color: FlumusicColors.onSurface);
+    final TextStyle baseStyle = isActive
+        ? FlumusicTypography.displayLgMobile
+        : FlumusicTypography.headlineLg;
+    final TextStyle textStyle = baseStyle.copyWith(
+      color: FlumusicColors.onSurface,
+      fontFamily: fontFamily,
+      fontSize: baseStyle.fontSize != null ? baseStyle.fontSize! * fontScale : null,
+    );
 
     final List<ParsedLyricWord>? enhancedWords = entry.enhancedWords;
     final Widget contentWidget;

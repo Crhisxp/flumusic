@@ -27,6 +27,10 @@ class NowPlayingScreen extends StatefulWidget {
     this.queue,
     this.lyrics = const <LyricsLine>[],
     this.lyricsSource = LyricsSource.lrclib,
+    this.lyricsKind,
+    this.lyricsOffsetMs = 0,
+    this.lyricsFontFamily,
+    this.lyricsFontScale = 1.0,
     this.lyricsState = FlumusicViewState.active,
     this.queueState = FlumusicViewState.active,
     this.isFavorite = false,
@@ -49,6 +53,7 @@ class NowPlayingScreen extends StatefulWidget {
     this.onToggleFavorite,
     this.onSeek,
     this.onOpenLyrics,
+    this.onOpenLyricsAppearance,
     this.onOpenQueue,
     this.onExplore,
     this.onClose,
@@ -65,6 +70,10 @@ class NowPlayingScreen extends StatefulWidget {
   final AudioQueue? queue;
   final List<LyricsLine> lyrics;
   final LyricsSource lyricsSource;
+  final LyricsKind? lyricsKind;
+  final int lyricsOffsetMs;
+  final String? lyricsFontFamily;
+  final double lyricsFontScale;
   final FlumusicViewState lyricsState;
   final FlumusicViewState queueState;
   final bool isFavorite;
@@ -87,6 +96,7 @@ class NowPlayingScreen extends StatefulWidget {
   final VoidCallback? onToggleFavorite;
   final ValueChanged<BigInt>? onSeek;
   final VoidCallback? onOpenLyrics;
+  final VoidCallback? onOpenLyricsAppearance;
   final VoidCallback? onOpenQueue;
   final VoidCallback? onExplore;
   final VoidCallback? onClose;
@@ -140,10 +150,14 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
             track: playback?.currentTrack,
             lines: widget.lyrics,
             source: widget.lyricsSource,
+            lyricsKind: widget.lyricsKind,
             positionMs: playback?.positionMs,
             positionMsListenable: widget.positionMsListenable,
             playbackStatus: playback?.status ?? PlaybackStatus.paused,
             outputLatencyMs: playback?.outputLatencyMs ?? 0,
+            lyricsOffsetMs: widget.lyricsOffsetMs,
+            lyricsFontFamily: widget.lyricsFontFamily,
+            lyricsFontScale: widget.lyricsFontScale,
             ambientColor: widget.ambientColor,
             ambientPalette: widget.ambientPalette,
             isPowerSaveMode: widget.isPowerSaveMode,
@@ -152,6 +166,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
             onLineTap: widget.onSeek != null
                 ? (LyricsLine line) => widget.onSeek!(line.startMs)
                 : null,
+            onOpenAppearance: widget.onOpenLyricsAppearance,
           );
         },
         transitionsBuilder: (

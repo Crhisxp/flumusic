@@ -162,6 +162,28 @@ int? _parseInt(Object? value) {
   return null;
 }
 
+/// Immutable descriptor for a user-picked local font file (`.ttf` / `.otf`).
+class PickedFontFile {
+  const PickedFontFile({
+    required this.name,
+    required this.path,
+  });
+
+  final String name;
+  final String path;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PickedFontFile &&
+          runtimeType == other.runtimeType &&
+          name == other.name &&
+          path == other.path;
+
+  @override
+  int get hashCode => Object.hash(name, path);
+}
+
 /// Platform bridge for Android foreground service projection, audio focus,
 /// power-save status, and app data directory discovery.
 abstract class PlatformMediaBridge {
@@ -180,6 +202,8 @@ abstract class PlatformMediaBridge {
   Future<String> getAppIcon();
 
   Future<bool> setAppIcon(String iconKey);
+
+  Future<PickedFontFile?> pickFontFile();
 
   Stream<PlatformMediaEvent> get events;
 }
@@ -304,6 +328,32 @@ class MethodChannelPlatformMediaBridge implements PlatformMediaBridge {
       return false;
     } on PlatformException {
       return false;
+    }
+  }
+
+  @override
+  Future<PickedFontFile?> pickFontFile() async {
+    try {
+      final Map<Object?, Object?>? result =
+          await _controlChannel.invokeMapMethod<Object?, Object?>(
+        'pickFontFile',
+      );
+      if (result == null) {
+        return null;
+      }
+      final Object? rawPath = result['path'];
+      final Object? rawName = result['name'];
+      if (rawPath is! String || rawPath.trim().isEmpty) {
+        return null;
+      }
+      final String name = (rawName is String && rawName.trim().isNotEmpty)
+          ? rawName.trim()
+          : rawPath.split(RegExp(r'[/\\]')).last;
+      return PickedFontFile(name: name, path: rawPath.trim());
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
     }
   }
 

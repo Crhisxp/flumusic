@@ -1,6 +1,6 @@
 use flumusic_core::domain::{
-    AudioQueue, LyricsLine, LyricsSource, PlaybackError, PlaybackState, Playlist, RepeatMode,
-    SearchResult, StreamSource, Track, TrackId,
+    AudioQueue, LyricsLine, LyricsPayload, LyricsSource, PlaybackError, PlaybackState, Playlist,
+    ProviderId, RepeatMode, SearchResult, StreamSource, Track, TrackId,
 };
 use flumusic_core::logging;
 
@@ -51,6 +51,51 @@ pub fn get_lyrics(track: Track) -> Result<(Vec<LyricsLine>, LyricsSource), Playb
         observe_api("get_lyrics", with_runtime_result(FfiRuntime::lyrics_handle))?;
     let _permit = limiter.acquire();
     observe_api("get_lyrics", provider.fetch_lyrics(&track))
+}
+
+/// Fetches a 3-tier [`LyricsPayload`] (`Enhanced` / `Synced` / `Plain` / `None`)
+/// using canonical cache keys and provider fallback without holding the runtime mutex.
+pub fn fetch_lyrics(
+    track_id: String,
+    title: String,
+    artist: String,
+    duration_secs: u64,
+) -> Result<LyricsPayload, PlaybackError> {
+    crate::logger::ensure_initialized();
+    let (provider, limiter) = observe_api(
+        "fetch_lyrics",
+        with_runtime_result(FfiRuntime::lyrics_handle),
+    )?;
+    let _permit = limiter.acquire();
+    let track = Track {
+        id: TrackId {
+            provider: ProviderId::YouTube,
+            external_id: track_id,
+        },
+        title,
+        artist,
+        album: None,
+        duration_ms: duration_secs.saturating_mul(1_000),
+        artwork_url: None,
+        explicit: false,
+    };
+    observe_api("fetch_lyrics", provider.fetch_lyrics_payload(&track))
+}
+
+/// Returns the persisted user lyrics synchronization offset in milliseconds (`-1500..=1500`).
+pub fn get_lyrics_offset_ms() -> Result<i32, PlaybackError> {
+    observe_api(
+        "get_lyrics_offset_ms",
+        with_runtime_result(FfiRuntime::get_lyrics_offset_ms),
+    )
+}
+
+/// Clamps (`-1500..=1500`) and persists the user lyrics synchronization offset in milliseconds.
+pub fn set_lyrics_offset_ms(offset_ms: i32) -> Result<i32, PlaybackError> {
+    observe_api(
+        "set_lyrics_offset_ms",
+        with_runtime_result(|rt| rt.set_lyrics_offset_ms(offset_ms)),
+    )
 }
 
 /// Adds or updates a track in the user's favorites.

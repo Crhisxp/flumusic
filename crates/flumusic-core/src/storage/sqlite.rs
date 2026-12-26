@@ -7,9 +7,12 @@ use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::{
-    LyricsLine, LyricsSource, LyricsWord, PlaybackError, Playlist, ProviderId, Track, TrackId,
+    LyricsKind, LyricsLine, LyricsPayload, LyricsSource, LyricsWord, PlaybackError, Playlist,
+    ProviderId, Track, TrackId,
 };
-use crate::storage::{MetadataSyncProvider, LYRICS_CACHE_TTL_MS};
+use crate::storage::{
+    clamp_lyrics_offset_ms, MetadataSyncProvider, LYRICS_CACHE_TTL_MS, LYRICS_NEGATIVE_CACHE_TTL_MS,
+};
 
 const MIGRATION_001: &str = r#"
 CREATE TABLE IF NOT EXISTS tracks (
@@ -74,7 +77,28 @@ CREATE TABLE IF NOT EXISTS lyrics_cache (
 );
 "#;
 
-const MIGRATIONS: &[(i64, &str)] = &[(1, MIGRATION_001)];
+const MIGRATION_002: &str = r#"
+CREATE TABLE IF NOT EXISTS lyrics_cache_v2 (
+    canonical_key TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    source TEXT NOT NULL,
+    lines_json TEXT NOT NULL,
+    cached_at_epoch_ms INTEGER NOT NULL,
+    expires_at_epoch_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_lyrics_cache_v2_expires_at
+    ON lyrics_cache_v2 (expires_at_epoch_ms);
+
+CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"#;
+
+const MIGRATIONS: &[(i64, &str)] = &[(1, MIGRATION_001), (2, MIGRATION_002)];
+
+const SETTING_LYRICS_OFFSET_MS: &str = "lyrics_offset_ms";
 
 #[derive(Debug, Serialize, Deserialize)]
 struct LyricsWordDto {
@@ -608,20 +632,170 @@ impl MetadataSyncProvider for SqliteMetadataStore {
 
     fn clear_expired_lyrics_cache(&self, now_epoch_ms: u64) -> Result<u64, PlaybackError> {
         let op = "clear_expired_lyrics_cache";
-        if now_epoch_ms < LYRICS_CACHE_TTL_MS {
-            return Ok(0);
-        }
+        let now_i64 = u64_to_i64(now_epoch_ms, op)?;
+        let mut conn = self.lock_conn(op)?;
+        let tx = conn
+            .transaction()
+            .map_err(|err| storage_error(op, err.to_string()))?;
 
-        let cutoff = u64_to_i64(now_epoch_ms - LYRICS_CACHE_TTL_MS, op)?;
-        let conn = self.lock_conn(op)?;
-        let deleted = conn
-            .execute(
+        let deleted_v1 = if now_epoch_ms >= LYRICS_CACHE_TTL_MS {
+            let cutoff = u64_to_i64(now_epoch_ms - LYRICS_CACHE_TTL_MS, op)?;
+            tx.execute(
                 "DELETE FROM lyrics_cache WHERE cached_at_epoch_ms <= ?1",
                 params![cutoff],
             )
+            .map_err(|err| storage_error(op, err.to_string()))?
+        } else {
+            0
+        };
+
+        let deleted_v2 = tx
+            .execute(
+                "DELETE FROM lyrics_cache_v2 WHERE expires_at_epoch_ms <= ?1",
+                params![now_i64],
+            )
             .map_err(|err| storage_error(op, err.to_string()))?;
 
-        u64::try_from(deleted).map_err(|err| storage_error(op, err.to_string()))
+        tx.commit()
+            .map_err(|err| storage_error(op, err.to_string()))?;
+
+        let total = deleted_v1.saturating_add(deleted_v2);
+        u64::try_from(total).map_err(|err| storage_error(op, err.to_string()))
+    }
+
+    fn save_canonical_lyrics_cache(
+        &self,
+        canonical_key: &str,
+        payload: &LyricsPayload,
+        cached_at_epoch_ms: u64,
+    ) -> Result<(), PlaybackError> {
+        let op = "save_canonical_lyrics_cache";
+        let ttl_ms = if payload.kind == LyricsKind::None {
+            LYRICS_NEGATIVE_CACHE_TTL_MS
+        } else {
+            LYRICS_CACHE_TTL_MS
+        };
+        let expires_at_epoch_ms = cached_at_epoch_ms.saturating_add(ttl_ms);
+        let cached_at = u64_to_i64(cached_at_epoch_ms, op)?;
+        let expires_at = u64_to_i64(expires_at_epoch_ms, op)?;
+        let dtos: Vec<LyricsLineDto> = payload.lines.iter().map(LyricsLineDto::from).collect();
+        let lines_json =
+            serde_json::to_string(&dtos).map_err(|err| storage_error(op, err.to_string()))?;
+
+        let conn = self.lock_conn(op)?;
+        conn.execute(
+            "INSERT INTO lyrics_cache_v2 (
+                 canonical_key, kind, source, lines_json, cached_at_epoch_ms, expires_at_epoch_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(canonical_key) DO UPDATE SET
+                 kind = excluded.kind,
+                 source = excluded.source,
+                 lines_json = excluded.lines_json,
+                 cached_at_epoch_ms = excluded.cached_at_epoch_ms,
+                 expires_at_epoch_ms = excluded.expires_at_epoch_ms",
+            params![
+                canonical_key,
+                lyrics_kind_to_str(payload.kind),
+                lyrics_source_to_str(payload.source),
+                lines_json,
+                cached_at,
+                expires_at
+            ],
+        )
+        .map_err(|err| storage_error(op, err.to_string()))?;
+
+        Ok(())
+    }
+
+    fn load_canonical_lyrics_cache(
+        &self,
+        canonical_key: &str,
+        now_epoch_ms: u64,
+    ) -> Result<Option<LyricsPayload>, PlaybackError> {
+        let op = "load_canonical_lyrics_cache";
+        let mut conn = self.lock_conn(op)?;
+        let tx = conn
+            .transaction()
+            .map_err(|err| storage_error(op, err.to_string()))?;
+
+        let row_opt: Option<(String, String, String, i64)> = tx
+            .query_row(
+                "SELECT kind, source, lines_json, expires_at_epoch_ms
+                 FROM lyrics_cache_v2
+                 WHERE canonical_key = ?1",
+                params![canonical_key],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()
+            .map_err(|err| storage_error(op, err.to_string()))?;
+
+        let Some((kind_str, source_str, lines_json, expires_at_i64)) = row_opt else {
+            tx.commit()
+                .map_err(|err| storage_error(op, err.to_string()))?;
+            return Ok(None);
+        };
+
+        let expires_at = i64_to_u64(expires_at_i64, op)?;
+        if now_epoch_ms >= expires_at {
+            tx.execute(
+                "DELETE FROM lyrics_cache_v2 WHERE canonical_key = ?1",
+                params![canonical_key],
+            )
+            .map_err(|err| storage_error(op, err.to_string()))?;
+            tx.commit()
+                .map_err(|err| storage_error(op, err.to_string()))?;
+            return Ok(None);
+        }
+
+        let kind = str_to_lyrics_kind(&kind_str, op)?;
+        let source = str_to_lyrics_source(&source_str, op)?;
+        let dtos: Vec<LyricsLineDto> =
+            serde_json::from_str(&lines_json).map_err(|err| storage_error(op, err.to_string()))?;
+        let lines = dtos.into_iter().map(LyricsLine::from).collect();
+
+        tx.commit()
+            .map_err(|err| storage_error(op, err.to_string()))?;
+        Ok(Some(LyricsPayload {
+            kind,
+            source,
+            lines,
+        }))
+    }
+
+    fn get_lyrics_offset_ms(&self) -> Result<i32, PlaybackError> {
+        let op = "get_lyrics_offset_ms";
+        let conn = self.lock_conn(op)?;
+        let value_opt: Option<String> = conn
+            .query_row(
+                "SELECT value FROM app_settings WHERE key = ?1",
+                params![SETTING_LYRICS_OFFSET_MS],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|err| storage_error(op, err.to_string()))?;
+
+        let Some(raw) = value_opt else {
+            return Ok(0);
+        };
+
+        let parsed = raw
+            .trim()
+            .parse::<i32>()
+            .map_err(|err| storage_error(op, format!("invalid lyrics_offset_ms '{raw}': {err}")))?;
+        Ok(clamp_lyrics_offset_ms(parsed))
+    }
+
+    fn set_lyrics_offset_ms(&self, offset_ms: i32) -> Result<i32, PlaybackError> {
+        let op = "set_lyrics_offset_ms";
+        let clamped = clamp_lyrics_offset_ms(offset_ms);
+        let conn = self.lock_conn(op)?;
+        conn.execute(
+            "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![SETTING_LYRICS_OFFSET_MS, clamped.to_string()],
+        )
+        .map_err(|err| storage_error(op, err.to_string()))?;
+        Ok(clamped)
     }
 }
 
@@ -779,6 +953,28 @@ fn str_to_lyrics_source(value: &str, operation: &str) -> Result<LyricsSource, Pl
         other => Err(storage_error(
             operation,
             format!("unknown lyrics source '{other}'"),
+        )),
+    }
+}
+
+fn lyrics_kind_to_str(kind: LyricsKind) -> &'static str {
+    match kind {
+        LyricsKind::Enhanced => "enhanced",
+        LyricsKind::Synced => "synced",
+        LyricsKind::Plain => "plain",
+        LyricsKind::None => "none",
+    }
+}
+
+fn str_to_lyrics_kind(value: &str, operation: &str) -> Result<LyricsKind, PlaybackError> {
+    match value {
+        "enhanced" => Ok(LyricsKind::Enhanced),
+        "synced" => Ok(LyricsKind::Synced),
+        "plain" => Ok(LyricsKind::Plain),
+        "none" => Ok(LyricsKind::None),
+        other => Err(storage_error(
+            operation,
+            format!("unknown lyrics kind '{other}'"),
         )),
     }
 }
@@ -1069,7 +1265,7 @@ mod tests {
                     row.get(0)
                 })
                 .expect("count migrations");
-            assert_eq!(migration_count, 1);
+            assert_eq!(migration_count, 2);
             drop(conn);
 
             store.add_favorite(&track, 1000).expect("add favorite");
@@ -1564,6 +1760,160 @@ mod tests {
                 .expect("fresh_recent kept")
                 .map(|(_, s)| s),
             Some(LyricsSource::None)
+        );
+    }
+
+    #[test]
+    fn canonical_lyrics_cache_supports_positive_30d_and_negative_7d_ttl() {
+        let store = SqliteMetadataStore::open_in_memory().expect("in-memory store");
+        let pos_key = "artist::song::36";
+        let neg_key = "artist::missing::40";
+
+        let enhanced = LyricsPayload {
+            kind: LyricsKind::Enhanced,
+            source: LyricsSource::Lrclib,
+            lines: vec![LyricsLine {
+                start_ms: 1_000,
+                end_ms: Some(2_000),
+                text: "Word".to_string(),
+                words: Some(vec![LyricsWord {
+                    start_ms: 1_000,
+                    end_ms: 2_000,
+                    text: "Word".to_string(),
+                }]),
+            }],
+        };
+        let none_payload = LyricsPayload {
+            kind: LyricsKind::None,
+            source: LyricsSource::None,
+            lines: Vec::new(),
+        };
+
+        assert!(store
+            .load_canonical_lyrics_cache(pos_key, 1_000)
+            .unwrap()
+            .is_none());
+
+        store
+            .save_canonical_lyrics_cache(pos_key, &enhanced, 1_000)
+            .unwrap();
+        store
+            .save_canonical_lyrics_cache(neg_key, &none_payload, 1_000)
+            .unwrap();
+
+        // Negative entry hits just before 7d TTL, misses at exact 7d TTL
+        let hit_neg = store
+            .load_canonical_lyrics_cache(neg_key, 1_000 + LYRICS_NEGATIVE_CACHE_TTL_MS - 1)
+            .unwrap()
+            .expect("negative hit within 7d");
+        assert_eq!(hit_neg, none_payload);
+        assert!(store
+            .load_canonical_lyrics_cache(neg_key, 1_000 + LYRICS_NEGATIVE_CACHE_TTL_MS)
+            .unwrap()
+            .is_none());
+
+        // Positive entry remains valid past 7d, up to 30d - 1 ms, then expires at 30d
+        let hit_pos = store
+            .load_canonical_lyrics_cache(pos_key, 1_000 + LYRICS_CACHE_TTL_MS - 1)
+            .unwrap()
+            .expect("positive hit within 30d");
+        assert_eq!(hit_pos, enhanced);
+        assert!(store
+            .load_canonical_lyrics_cache(pos_key, 1_000 + LYRICS_CACHE_TTL_MS)
+            .unwrap()
+            .is_none());
+
+        // clear_expired_lyrics_cache evicts expired v2 negative entry even when now < 30d
+        store
+            .save_canonical_lyrics_cache(neg_key, &none_payload, 1_000)
+            .unwrap();
+        store
+            .save_canonical_lyrics_cache(pos_key, &enhanced, 1_000)
+            .unwrap();
+        let evicted = store
+            .clear_expired_lyrics_cache(1_000 + LYRICS_NEGATIVE_CACHE_TTL_MS)
+            .unwrap();
+        assert_eq!(evicted, 1);
+        assert!(store
+            .load_canonical_lyrics_cache(pos_key, 1_000 + LYRICS_NEGATIVE_CACHE_TTL_MS)
+            .unwrap()
+            .is_some());
+    }
+
+    #[test]
+    fn canonical_lyrics_cache_invalid_rows_and_app_settings_offset_clamping() {
+        let store = SqliteMetadataStore::open_in_memory().expect("in-memory store");
+
+        // Default offset is 0
+        assert_eq!(store.get_lyrics_offset_ms().unwrap(), 0);
+
+        // Clamping + persistence
+        assert_eq!(store.set_lyrics_offset_ms(-3_000).unwrap(), -1_500);
+        assert_eq!(store.get_lyrics_offset_ms().unwrap(), -1_500);
+        assert_eq!(store.set_lyrics_offset_ms(3_000).unwrap(), 1_500);
+        assert_eq!(store.get_lyrics_offset_ms().unwrap(), 1_500);
+        assert_eq!(store.set_lyrics_offset_ms(-350).unwrap(), -350);
+        assert_eq!(store.get_lyrics_offset_ms().unwrap(), -350);
+
+        // Corrupt setting value returns StorageFailure
+        {
+            let conn = store.lock_conn("seed_bad_offset").unwrap();
+            conn.execute(
+                "INSERT OR REPLACE INTO app_settings (key, value) VALUES (?1, 'not_an_int')",
+                params![SETTING_LYRICS_OFFSET_MS],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO lyrics_cache_v2 (canonical_key, kind, source, lines_json, cached_at_epoch_ms, expires_at_epoch_ms)
+                 VALUES ('bad_kind', 'weird', 'lrclib', '[]', 1, 999999)",
+                [],
+            )
+            .unwrap();
+        }
+        assert!(matches!(
+            store.get_lyrics_offset_ms(),
+            Err(PlaybackError::StorageFailure { .. })
+        ));
+        assert!(matches!(
+            store.load_canonical_lyrics_cache("bad_kind", 100),
+            Err(PlaybackError::StorageFailure { .. })
+        ));
+
+        // Cover Synced/Plain round-trip in v2 cache
+        let synced = LyricsPayload {
+            kind: LyricsKind::Synced,
+            source: LyricsSource::Lrclib,
+            lines: vec![LyricsLine {
+                start_ms: 500,
+                end_ms: None,
+                text: "Synced line".to_string(),
+                words: None,
+            }],
+        };
+        store
+            .save_canonical_lyrics_cache("synced_k", &synced, 100)
+            .unwrap();
+        assert_eq!(
+            store.load_canonical_lyrics_cache("synced_k", 200).unwrap(),
+            Some(synced)
+        );
+
+        let plain = LyricsPayload {
+            kind: LyricsKind::Plain,
+            source: LyricsSource::Embedded,
+            lines: vec![LyricsLine {
+                start_ms: 0,
+                end_ms: None,
+                text: "Plain line".to_string(),
+                words: None,
+            }],
+        };
+        store
+            .save_canonical_lyrics_cache("plain_k", &plain, 100)
+            .unwrap();
+        assert_eq!(
+            store.load_canonical_lyrics_cache("plain_k", 200).unwrap(),
+            Some(plain)
         );
     }
 }

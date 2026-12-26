@@ -125,7 +125,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<TrackId> dco_decode_list_track_id(dynamic raw);
 
   @protected
+  LyricsKind dco_decode_lyrics_kind(dynamic raw);
+
+  @protected
   LyricsLine dco_decode_lyrics_line(dynamic raw);
+
+  @protected
+  LyricsPayload dco_decode_lyrics_payload(dynamic raw);
 
   @protected
   LyricsSource dco_decode_lyrics_source(dynamic raw);
@@ -316,7 +322,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<TrackId> sse_decode_list_track_id(SseDeserializer deserializer);
 
   @protected
+  LyricsKind sse_decode_lyrics_kind(SseDeserializer deserializer);
+
+  @protected
   LyricsLine sse_decode_lyrics_line(SseDeserializer deserializer);
+
+  @protected
+  LyricsPayload sse_decode_lyrics_payload(SseDeserializer deserializer);
 
   @protected
   LyricsSource sse_decode_lyrics_source(SseDeserializer deserializer);
@@ -520,7 +532,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_list_track_id(List<TrackId> self, SseSerializer serializer);
 
   @protected
+  void sse_encode_lyrics_kind(LyricsKind self, SseSerializer serializer);
+
+  @protected
   void sse_encode_lyrics_line(LyricsLine self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_lyrics_payload(LyricsPayload self, SseSerializer serializer);
 
   @protected
   void sse_encode_lyrics_source(LyricsSource self, SseSerializer serializer);

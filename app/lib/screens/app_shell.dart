@@ -11,6 +11,7 @@ import '../theme/flumusic_theme.dart';
 import '../theme/flumusic_tokens.dart';
 import '../widgets/ambient_background.dart';
 import '../widgets/glass_surface.dart';
+import '../widgets/lyrics_appearance_sheet.dart';
 import '../widgets/mini_player.dart';
 import '../widgets/state_views.dart';
 import '../widgets/track_actions_sheet.dart';
@@ -121,6 +122,10 @@ class _AppShellState extends State<AppShell> {
                 queue: controller.queue,
                 lyrics: controller.lyricsLines,
                 lyricsSource: controller.lyricsSource,
+                lyricsKind: controller.lyricsKind,
+                lyricsOffsetMs: controller.lyricsOffsetMs,
+                lyricsFontFamily: controller.lyricsFontFamily,
+                lyricsFontScale: controller.lyricsFontScale,
                 lyricsState: controller.lyricsState,
                 queueState: controller.queueState,
                 isFavorite: currentTrack != null &&
@@ -145,6 +150,8 @@ class _AppShellState extends State<AppShell> {
                     ? null
                     : () => unawaited(controller.toggleFavorite(currentTrack)),
                 onOpenLyrics: () => _openWiredLyrics(sheetContext, controller),
+                onOpenLyricsAppearance: () =>
+                    _openWiredLyricsAppearance(sheetContext, controller),
                 onOpenQueue: () => _openWiredQueue(sheetContext, controller),
                 onPlayNext: currentTrack == null
                     ? null
@@ -209,10 +216,14 @@ class _AppShellState extends State<AppShell> {
               track: liveState.currentTrack,
               lines: controller.lyricsLines,
               source: controller.lyricsSource,
+              lyricsKind: controller.lyricsKind,
               positionMs: liveState.positionMs,
               positionMsListenable: controller.positionMsListenable,
               playbackStatus: liveState.status,
               outputLatencyMs: liveState.outputLatencyMs,
+              lyricsOffsetMs: controller.lyricsOffsetMs,
+              lyricsFontFamily: controller.lyricsFontFamily,
+              lyricsFontScale: controller.lyricsFontScale,
               ambientColor: widget.ambientColor,
               ambientPalette: controller.currentPalette,
               isPowerSaveMode: controller.isPowerSaveMode,
@@ -223,9 +234,31 @@ class _AppShellState extends State<AppShell> {
               ),
               onLineTap: (LyricsLine line) =>
                   unawaited(controller.seekTo(line.startMs)),
+              onOpenAppearance: () =>
+                  _openWiredLyricsAppearance(lyricsContext, controller),
             );
           },
         ),
+      ),
+    );
+  }
+
+  void _openWiredLyricsAppearance(
+    BuildContext context,
+    FlumusicController controller,
+  ) {
+    unawaited(
+      showLyricsAppearanceSheet(
+        context,
+        fontService: controller.lyricsFontService,
+        lyricsOffsetMs: controller.lyricsOffsetMs,
+        externalListenable: controller,
+        offsetReader: () => controller.lyricsOffsetMs,
+        onOffsetChanged: (int offsetMs) =>
+            unawaited(controller.setLyricsOffsetMs(offsetMs)),
+        onResetOffset: () => unawaited(controller.resetLyricsOffsetMs()),
+        onImportFont: () => controller.importLyricsFontFromDevice(),
+        isPowerSaveMode: controller.isPowerSaveMode,
       ),
     );
   }
@@ -277,6 +310,13 @@ class _AppShellState extends State<AppShell> {
         builder: (_) => ListenableBuilder(
           listenable: controller,
           builder: (BuildContext settingsContext, _) {
+            final String offsetLabel =
+                formatLyricsOffsetMs(controller.lyricsOffsetMs);
+            final String fontLabel =
+                controller.lyricsFontService.activeFontDisplayName;
+            final String fontSubtitle = fontLabel == 'Predeterminada'
+                ? 'Fuente predeterminada'
+                : 'Fuente $fontLabel';
             return SettingsScreen(
               isPowerSaveMode: controller.isPowerSaveMode,
               isBatteryOptimizationExempt: !controller.isPowerSaveMode,
@@ -284,9 +324,12 @@ class _AppShellState extends State<AppShell> {
               initialAppIcon: controller.selectedAppIcon,
               ambientColor: widget.ambientColor,
               allowClearWhenZero: true,
+              lyricsAppearanceSubtitle: 'Offset $offsetLabel · $fontSubtitle',
               onQualityChanged: controller.setStreamingQuality,
               onAppIconChanged: (AppIconOption icon) =>
                   unawaited(controller.setAppIcon(icon)),
+              onOpenLyricsAppearance: () =>
+                  _openWiredLyricsAppearance(settingsContext, controller),
               onClearCache: () async {
                 final int cleared = await controller.clearExpiredCache();
                 if (!settingsContext.mounted) return;

@@ -1,23 +1,36 @@
 package com.flumusic.app
 
 import android.Manifest
+import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
+import android.provider.OpenableColumns
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
+import java.io.ByteArrayOutputStream
+import java.io.File
 
 class MainActivity : FlutterActivity() {
+    companion object {
+        private const val PICK_FONT_REQUEST_CODE = 1002
+        private const val MAX_FONT_BYTES = 12 * 1024 * 1024
+        private const val DEFAULT_FONT_NAME = "custom_font.ttf"
+    }
+
     private val controlChannel = "com.flumusic.app/media_control"
     private val eventsChannel = "com.flumusic.app/media_events"
     private var requestedNotifPermission = false
+    private var pendingFontPickerResult: MethodChannel.Result? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -74,6 +87,35 @@ class MainActivity : FlutterActivity() {
                             result.success(true)
                         }
                     }
+                    "pickFontFile" -> {
+                        if (pendingFontPickerResult != null) {
+                            result.error("PICKER_BUSY", "Font picker already active", null)
+                        } else {
+                            pendingFontPickerResult = result
+                            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                                type = "*/*"
+                                putExtra(
+                                    Intent.EXTRA_MIME_TYPES,
+                                    arrayOf(
+                                        "font/ttf",
+                                        "font/otf",
+                                        "application/x-font-ttf",
+                                        "application/x-font-otf",
+                                        "application/font-sfnt",
+                                        "application/octet-stream",
+                                    )
+                                )
+                            }
+                            try {
+                                @Suppress("DEPRECATION")
+                                startActivityForResult(intent, PICK_FONT_REQUEST_CODE)
+                            } catch (e: ActivityNotFoundException) {
+                                pendingFontPickerResult = null
+                                result.error("PICKER_UNAVAILABLE", "Document picker unavailable", null)
+                            }
+                        }
+                    }
                     else -> result.notImplemented()
                 }
             }
@@ -125,7 +167,126 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != PICK_FONT_REQUEST_CODE) return
+
+        val pending = pendingFontPickerResult ?: return
+        pendingFontPickerResult = null
+
+        val uri = data?.data
+        if (resultCode != Activity.RESULT_OK || uri == null) {
+            pending.success(null)
+            return
+        }
+
+        try {
+            val displayName = queryDisplayName(uri)
+            val bytes = readBytesWithLimit(uri, MAX_FONT_BYTES)
+            if (bytes == null || !isValidFontMagic(bytes)) {
+                pending.error("INVALID_FONT", "Selected file is not a valid .ttf or .otf font", null)
+                return
+            }
+
+            val destDir = File(filesDir, "lyrics_fonts/imported")
+            if (!destDir.exists()) {
+                destDir.mkdirs()
+            }
+            val safeName = sanitizeFontFileName(displayName, bytes)
+            val destFile = File(destDir, safeName)
+            val canonicalDir = destDir.canonicalPath + File.separator
+            if (!destFile.canonicalPath.startsWith(canonicalDir)) {
+                pending.error("INVALID_FONT", "Selected file is not a valid .ttf or .otf font", null)
+                return
+            }
+            destFile.writeBytes(bytes)
+            pending.success(mapOf("name" to displayName, "path" to destFile.absolutePath))
+        } catch (e: Exception) {
+            pending.error("FONT_IMPORT_FAILED", e.message ?: "Failed to import font", null)
+        }
+    }
+
+    private fun queryDisplayName(uri: Uri): String {
+        val rawName = contentResolver.query(
+            uri,
+            arrayOf(OpenableColumns.DISPLAY_NAME),
+            null,
+            null,
+            null,
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (index >= 0) cursor.getString(index) else null
+            } else {
+                null
+            }
+        }
+        return rawName?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_FONT_NAME
+    }
+
+    private fun readBytesWithLimit(uri: Uri, maxBytes: Int): ByteArray? {
+        val input = contentResolver.openInputStream(uri) ?: return null
+        return input.use { stream ->
+            val output = ByteArrayOutputStream()
+            val buffer = ByteArray(8192)
+            var total = 0
+            while (true) {
+                val read = stream.read(buffer)
+                if (read == -1) break
+                total += read
+                if (total > maxBytes) {
+                    return null
+                }
+                output.write(buffer, 0, read)
+            }
+            output.toByteArray()
+        }
+    }
+
+    private fun isValidFontMagic(bytes: ByteArray): Boolean {
+        if (bytes.size < 4) return false
+        val b0 = bytes[0].toInt() and 0xFF
+        val b1 = bytes[1].toInt() and 0xFF
+        val b2 = bytes[2].toInt() and 0xFF
+        val b3 = bytes[3].toInt() and 0xFF
+
+        val isTtf = b0 == 0x00 && b1 == 0x01 && b2 == 0x00 && b3 == 0x00
+        val isOtf = b0 == 'O'.code && b1 == 'T'.code && b2 == 'T'.code && b3 == 'O'.code
+        val isAppleTtf = b0 == 't'.code && b1 == 'r'.code && b2 == 'u'.code && b3 == 'e'.code
+        val isTtc = b0 == 't'.code && b1 == 't'.code && b2 == 'c'.code && b3 == 'f'.code
+        return isTtf || isOtf || isAppleTtf || isTtc
+    }
+
+    private fun sanitizeFontFileName(displayName: String, bytes: ByteArray): String {
+        val leafName = displayName.substringAfterLast('/').substringAfterLast('\\')
+        val lowerLeaf = leafName.lowercase()
+        val isOtfMagic = bytes.size >= 4 &&
+            bytes[0].toInt() == 'O'.code &&
+            bytes[1].toInt() == 'T'.code &&
+            bytes[2].toInt() == 'T'.code &&
+            bytes[3].toInt() == 'O'.code
+        val ext = when {
+            lowerLeaf.endsWith(".otf") -> ".otf"
+            lowerLeaf.endsWith(".ttf") -> ".ttf"
+            isOtfMagic -> ".otf"
+            else -> ".ttf"
+        }
+        val baseRaw = if (lowerLeaf.endsWith(".otf") || lowerLeaf.endsWith(".ttf")) {
+            leafName.substring(0, leafName.length - 4)
+        } else {
+            leafName
+        }
+        val sanitizedBase = baseRaw
+            .replace(Regex("[^A-Za-z0-9._-]"), "_")
+            .trim('.', '_', '-')
+            .take(80)
+            .ifEmpty { "custom_font" }
+        return "$sanitizedBase$ext"
+    }
+
     override fun onDestroy() {
+        pendingFontPickerResult = null
         FlumusicPlaybackService.eventSink = null
         super.onDestroy()
     }

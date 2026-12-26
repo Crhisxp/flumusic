@@ -12,6 +12,17 @@ abstract class FlumusicGateway {
 
   Future<(List<LyricsLine>, LyricsSource)> getLyrics({required Track track});
 
+  Future<LyricsPayload> fetchLyrics({
+    required String trackId,
+    required String title,
+    required String artist,
+    required BigInt durationSecs,
+  });
+
+  Future<int> getLyricsOffsetMs();
+
+  Future<int> setLyricsOffsetMs({required int offsetMs});
+
   Future<void> addFavorite({required Track track});
 
   Future<bool> removeFavorite({required TrackId trackId});
@@ -132,6 +143,27 @@ class RustFlumusicGateway implements FlumusicGateway {
   @override
   Future<(List<LyricsLine>, LyricsSource)> getLyrics({required Track track}) =>
       rust_api.getLyrics(track: track);
+
+  @override
+  Future<LyricsPayload> fetchLyrics({
+    required String trackId,
+    required String title,
+    required String artist,
+    required BigInt durationSecs,
+  }) =>
+      rust_api.fetchLyrics(
+        trackId: trackId,
+        title: title,
+        artist: artist,
+        durationSecs: durationSecs,
+      );
+
+  @override
+  Future<int> getLyricsOffsetMs() => rust_api.getLyricsOffsetMs();
+
+  @override
+  Future<int> setLyricsOffsetMs({required int offsetMs}) =>
+      rust_api.setLyricsOffsetMs(offsetMs: offsetMs);
 
   @override
   Future<void> addFavorite({required Track track}) =>

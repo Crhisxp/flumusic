@@ -28,6 +28,27 @@ Future<SearchResult> search({required String query}) =>
 Future<(List<LyricsLine>, LyricsSource)> getLyrics({required Track track}) =>
     RustLib.instance.api.crateApiGetLyrics(track: track);
 
+/// Fetches a 3-tier [`LyricsPayload`] (`Enhanced` / `Synced` / `Plain` / `None`)
+/// using canonical cache keys and provider fallback without holding the runtime mutex.
+Future<LyricsPayload> fetchLyrics(
+        {required String trackId,
+        required String title,
+        required String artist,
+        required BigInt durationSecs}) =>
+    RustLib.instance.api.crateApiFetchLyrics(
+        trackId: trackId,
+        title: title,
+        artist: artist,
+        durationSecs: durationSecs);
+
+/// Returns the persisted user lyrics synchronization offset in milliseconds (`-1500..=1500`).
+Future<int> getLyricsOffsetMs() =>
+    RustLib.instance.api.crateApiGetLyricsOffsetMs();
+
+/// Clamps (`-1500..=1500`) and persists the user lyrics synchronization offset in milliseconds.
+Future<int> setLyricsOffsetMs({required int offsetMs}) =>
+    RustLib.instance.api.crateApiSetLyricsOffsetMs(offsetMs: offsetMs);
+
 /// Adds or updates a track in the user's favorites.
 Future<void> addFavorite({required Track track}) =>
     RustLib.instance.api.crateApiAddFavorite(track: track);

@@ -15,9 +15,10 @@ pub use http_client::{
     filter_ipv4_addrs, redact_sensitive_url, redact_urls_in_text, RustlsHttpClient,
 };
 pub use lyrics::{
-    is_duration_within_tolerance, normalize_artist, normalize_title, parse_lrc,
-    CompositeLyricsProvider, LrclibProvider, LyricsProvider, DURATION_TOLERANCE_MS,
-    LRCLIB_BASE_URL, LRCLIB_USER_AGENT,
+    canonical_lyrics_cache_key, is_duration_within_tolerance, normalize_artist,
+    normalize_artist_for_lyrics, normalize_title, normalize_title_for_lyrics, parse_lrc,
+    parse_lyrics_payload, parse_plain_lyrics, CompositeLyricsProvider, LrclibProvider,
+    LyricsProvider, DURATION_TOLERANCE_MS, LRCLIB_BASE_URL, LRCLIB_USER_AGENT,
 };
 pub use youtube::{
     backoff_delay_ms, build_innertube_request, build_innertube_request_with_options,

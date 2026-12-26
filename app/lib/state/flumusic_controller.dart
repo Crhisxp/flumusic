@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
@@ -11,6 +12,7 @@ import '../src/rust/third_party/flumusic_core/domain/types.dart';
 import '../widgets/state_views.dart';
 import 'album_palette_service.dart';
 import 'flumusic_gateway.dart';
+import 'lyrics_font_service.dart';
 import 'platform_media_bridge.dart';
 import 'playback_error_formatter.dart';
 
@@ -21,15 +23,22 @@ class FlumusicController extends ChangeNotifier {
     required FlumusicGateway gateway,
     PlatformMediaBridge? bridge,
     AlbumPaletteService? paletteService,
+    LyricsFontService? lyricsFontService,
     Duration searchDebounce = const Duration(milliseconds: 350),
   })  : _gateway = gateway,
         _bridge = bridge ?? MethodChannelPlatformMediaBridge(),
         _paletteService = paletteService ?? AlbumPaletteService(),
-        _searchDebounce = searchDebounce;
+        _ownsLyricsFontService = lyricsFontService == null,
+        _lyricsFontService = lyricsFontService ?? LyricsFontService(),
+        _searchDebounce = searchDebounce {
+    _lyricsFontService.addListener(_onLyricsFontServiceChanged);
+  }
 
   final FlumusicGateway _gateway;
   final PlatformMediaBridge _bridge;
   final AlbumPaletteService _paletteService;
+  final bool _ownsLyricsFontService;
+  final LyricsFontService _lyricsFontService;
   final Duration _searchDebounce;
 
   StreamSubscription<PlaybackState>? _playbackSub;
@@ -81,8 +90,10 @@ class FlumusicController extends ChangeNotifier {
 
   List<LyricsLine> _lyricsLines = <LyricsLine>[];
   LyricsSource _lyricsSource = LyricsSource.none;
-  final Map<TrackId, (List<LyricsLine>, LyricsSource)> _lyricsCache =
-      <TrackId, (List<LyricsLine>, LyricsSource)>{};
+  LyricsKind _lyricsKind = LyricsKind.none;
+  int _lyricsOffsetMs = 0;
+  final Map<TrackId, (List<LyricsLine>, LyricsSource, LyricsKind)> _lyricsCache =
+      <TrackId, (List<LyricsLine>, LyricsSource, LyricsKind)>{};
 
   StreamingQualityOption _selectedQuality = StreamingQualityOption.high;
   AppIconOption _selectedAppIcon = AppIconOption.vinyl;
@@ -132,6 +143,11 @@ class FlumusicController extends ChangeNotifier {
 
   List<LyricsLine> get lyricsLines => _lyricsLines;
   LyricsSource get lyricsSource => _lyricsSource;
+  LyricsKind get lyricsKind => _lyricsKind;
+  int get lyricsOffsetMs => _lyricsOffsetMs;
+  LyricsFontService get lyricsFontService => _lyricsFontService;
+  String? get lyricsFontFamily => _lyricsFontService.activeFontFamily;
+  double get lyricsFontScale => _lyricsFontService.fontScale;
 
   StreamingQualityOption get selectedQuality => _selectedQuality;
   AppIconOption get selectedAppIcon => _selectedAppIcon;
@@ -217,6 +233,27 @@ class FlumusicController extends ChangeNotifier {
         '[Flumusic] isAutoplayEnabled failed: ${sanitizeErrorForLog(error)}',
       );
       _autoplayEnabled = false;
+    }
+
+    try {
+      _lyricsOffsetMs =
+          (await _gateway.getLyricsOffsetMs()).clamp(-1500, 1500);
+    } catch (error) {
+      debugPrint(
+        '[Flumusic] getLyricsOffsetMs failed: ${sanitizeErrorForLog(error)}',
+      );
+      _lyricsOffsetMs = 0;
+    }
+
+    try {
+      await _lyricsFontService.initialize(
+        storageDir:
+            (dataDir != null && dataDir.isNotEmpty) ? Directory(dataDir) : null,
+      );
+    } catch (error) {
+      debugPrint(
+        '[Flumusic] lyricsFontService.initialize failed: ${sanitizeErrorForLog(error)}',
+      );
     }
 
     await _playbackSub?.cancel();
@@ -335,6 +372,7 @@ class FlumusicController extends ChangeNotifier {
       _anchoredTrackId = null;
       _lyricsLines = <LyricsLine>[];
       _lyricsSource = LyricsSource.none;
+      _lyricsKind = LyricsKind.none;
       _lyricsState = FlumusicViewState.empty;
       _lyricsErrorMessage = null;
       _currentPalette = AlbumPalette.fallback;
@@ -782,6 +820,7 @@ class FlumusicController extends ChangeNotifier {
     if (track == null) {
       _lyricsLines = <LyricsLine>[];
       _lyricsSource = LyricsSource.none;
+      _lyricsKind = LyricsKind.none;
       _lyricsErrorMessage = null;
       _lyricsState = FlumusicViewState.empty;
       _safeNotify();
@@ -789,12 +828,18 @@ class FlumusicController extends ChangeNotifier {
     }
 
     if (!forceRefresh && _lyricsCache.containsKey(track.id)) {
-      final (List<LyricsLine> cachedLines, LyricsSource cachedSource) =
-          _lyricsCache[track.id]!;
+      final (
+        List<LyricsLine> cachedLines,
+        LyricsSource cachedSource,
+        LyricsKind cachedKind,
+      ) = _lyricsCache[track.id]!;
       _lyricsLines = cachedLines;
       _lyricsSource = cachedSource;
+      _lyricsKind = (cachedKind == LyricsKind.none || cachedLines.isEmpty)
+          ? LyricsKind.none
+          : cachedKind;
       _lyricsErrorMessage = null;
-      _lyricsState = cachedLines.isEmpty
+      _lyricsState = _lyricsKind == LyricsKind.none
           ? FlumusicViewState.empty
           : FlumusicViewState.active;
       _safeNotify();
@@ -806,21 +851,58 @@ class FlumusicController extends ChangeNotifier {
     _safeNotify();
 
     try {
-      final (List<LyricsLine> lines, LyricsSource source) =
-          await _gateway.getLyrics(track: track);
+      final LyricsPayload payload = await _gateway.fetchLyrics(
+        trackId: track.id.externalId,
+        title: track.title,
+        artist: track.artist,
+        durationSecs: BigInt.from((track.durationMs.toInt() / 1000).round()),
+      );
       if (_disposed || _playbackState.currentTrack?.id != track.id) return;
 
-      _lyricsCache[track.id] = (lines, source);
-      _lyricsLines = lines;
-      _lyricsSource = source;
+      final bool isEmpty =
+          payload.kind == LyricsKind.none || payload.lines.isEmpty;
+      final LyricsKind effectiveKind =
+          isEmpty ? LyricsKind.none : payload.kind;
+
+      _lyricsCache[track.id] = (payload.lines, payload.source, effectiveKind);
+      _lyricsLines = payload.lines;
+      _lyricsSource = payload.source;
+      _lyricsKind = effectiveKind;
       _lyricsState =
-          lines.isEmpty ? FlumusicViewState.empty : FlumusicViewState.active;
+          isEmpty ? FlumusicViewState.empty : FlumusicViewState.active;
     } catch (error) {
       if (_disposed || _playbackState.currentTrack?.id != track.id) return;
-      debugPrint('[Flumusic] getLyrics failed: ${sanitizeErrorForLog(error)}');
+      debugPrint('[Flumusic] fetchLyrics failed: ${sanitizeErrorForLog(error)}');
       _lyricsErrorMessage = formatLyricsError(error);
       _lyricsState = FlumusicViewState.error;
     }
+    _safeNotify();
+  }
+
+  Future<void> setLyricsOffsetMs(int offsetMs) async {
+    final int clamped = offsetMs.clamp(-1500, 1500);
+    final int persisted = await _gateway.setLyricsOffsetMs(offsetMs: clamped);
+    _lyricsOffsetMs = persisted.clamp(-1500, 1500);
+    _safeNotify();
+  }
+
+  Future<void> adjustLyricsOffsetMs(int deltaMs) =>
+      setLyricsOffsetMs(_lyricsOffsetMs + deltaMs);
+
+  Future<void> resetLyricsOffsetMs() => setLyricsOffsetMs(0);
+
+  Future<ImportedLyricsFont?> importLyricsFontFromDevice() async {
+    final PickedFontFile? picked = await _bridge.pickFontFile();
+    if (picked == null) {
+      return null;
+    }
+    return _lyricsFontService.importFontFromFile(
+      name: picked.name,
+      path: picked.path,
+    );
+  }
+
+  void _onLyricsFontServiceChanged() {
     _safeNotify();
   }
 
@@ -891,6 +973,10 @@ class FlumusicController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _lyricsFontService.removeListener(_onLyricsFontServiceChanged);
+    if (_ownsLyricsFontService) {
+      _lyricsFontService.dispose();
+    }
     _searchDebounceTimer?.cancel();
     _positionMsNotifier.dispose();
     unawaited(_playbackSub?.cancel());

@@ -3,17 +3,155 @@ pub mod lrc;
 pub mod lrclib;
 pub mod normalize;
 
-use crate::domain::{LyricsLine, LyricsSource, PlaybackError, Track};
+use crate::domain::{LyricsKind, LyricsLine, LyricsPayload, LyricsSource, PlaybackError, Track};
 
 pub use composite::CompositeLyricsProvider;
-pub use lrc::parse_lrc;
+pub use lrc::{parse_lrc, parse_lyrics_payload, parse_plain_lyrics};
 pub use lrclib::{LrclibProvider, LRCLIB_BASE_URL, LRCLIB_USER_AGENT};
 pub use normalize::{
-    is_duration_within_tolerance, normalize_artist, normalize_title, DURATION_TOLERANCE_MS,
+    canonical_lyrics_cache_key, is_duration_within_tolerance, normalize_artist,
+    normalize_artist_for_lyrics, normalize_title, normalize_title_for_lyrics,
+    DURATION_TOLERANCE_MS,
 };
 
-/// Contract for fetching synchronized lyrics for a canonical `Track`.
+/// Contract for fetching synchronized or plain lyrics for a canonical `Track`.
 pub trait LyricsProvider: Send + Sync {
     fn fetch_lyrics(&self, track: &Track)
         -> Result<(Vec<LyricsLine>, LyricsSource), PlaybackError>;
+
+    /// Fetches a 3-tier [`LyricsPayload`] (`Enhanced` / `Synced` / `Plain` / `None`).
+    fn fetch_lyrics_payload(&self, track: &Track) -> Result<LyricsPayload, PlaybackError> {
+        match self.fetch_lyrics(track) {
+            Ok((lines, source)) => {
+                let kind = if lines.is_empty() {
+                    LyricsKind::None
+                } else if lines
+                    .iter()
+                    .any(|l| l.words.as_ref().is_some_and(|w| !w.is_empty()))
+                {
+                    LyricsKind::Enhanced
+                } else {
+                    LyricsKind::Synced
+                };
+                Ok(LyricsPayload {
+                    kind,
+                    source,
+                    lines,
+                })
+            }
+            Err(PlaybackError::LyricsUnavailable { .. }) => Ok(LyricsPayload {
+                kind: LyricsKind::None,
+                source: LyricsSource::None,
+                lines: Vec::new(),
+            }),
+            Err(err) => Err(err),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::domain::{LyricsWord, ProviderId, TrackId};
+
+    use super::*;
+
+    struct LegacyOnlyProvider {
+        result: Result<(Vec<LyricsLine>, LyricsSource), PlaybackError>,
+    }
+
+    impl LyricsProvider for LegacyOnlyProvider {
+        fn fetch_lyrics(
+            &self,
+            _track: &Track,
+        ) -> Result<(Vec<LyricsLine>, LyricsSource), PlaybackError> {
+            self.result.clone()
+        }
+    }
+
+    fn track() -> Track {
+        Track {
+            id: TrackId {
+                provider: ProviderId::YouTube,
+                external_id: "t-1".to_string(),
+            },
+            title: "Song".to_string(),
+            artist: "Artist".to_string(),
+            album: None,
+            duration_ms: 180_000,
+            artwork_url: None,
+            explicit: false,
+        }
+    }
+
+    #[test]
+    fn default_fetch_lyrics_payload_maps_enhanced_synced_empty_unavailable_and_rate_limit() {
+        let track = track();
+
+        let enhanced_provider = LegacyOnlyProvider {
+            result: Ok((
+                vec![LyricsLine {
+                    start_ms: 0,
+                    end_ms: Some(1_000),
+                    text: "Hi".to_string(),
+                    words: Some(vec![LyricsWord {
+                        start_ms: 0,
+                        end_ms: 1_000,
+                        text: "Hi".to_string(),
+                    }]),
+                }],
+                LyricsSource::Lrclib,
+            )),
+        };
+        assert_eq!(
+            enhanced_provider.fetch_lyrics_payload(&track).unwrap().kind,
+            LyricsKind::Enhanced
+        );
+
+        let synced_provider = LegacyOnlyProvider {
+            result: Ok((
+                vec![LyricsLine {
+                    start_ms: 0,
+                    end_ms: None,
+                    text: "Hi".to_string(),
+                    words: None,
+                }],
+                LyricsSource::Embedded,
+            )),
+        };
+        assert_eq!(
+            synced_provider.fetch_lyrics_payload(&track).unwrap().kind,
+            LyricsKind::Synced
+        );
+
+        let empty_provider = LegacyOnlyProvider {
+            result: Ok((Vec::new(), LyricsSource::Lrclib)),
+        };
+        assert_eq!(
+            empty_provider.fetch_lyrics_payload(&track).unwrap().kind,
+            LyricsKind::None
+        );
+
+        let unavailable_provider = LegacyOnlyProvider {
+            result: Err(PlaybackError::LyricsUnavailable {
+                track_id: track.id.clone(),
+                reason: "missing".to_string(),
+                recoverable: true,
+            }),
+        };
+        let none_payload = unavailable_provider.fetch_lyrics_payload(&track).unwrap();
+        assert_eq!(none_payload.kind, LyricsKind::None);
+        assert_eq!(none_payload.source, LyricsSource::None);
+
+        let rate_limited = LegacyOnlyProvider {
+            result: Err(PlaybackError::RateLimited {
+                provider: ProviderId::YouTube,
+                retry_after_ms: Some(10_000),
+                recoverable: true,
+            }),
+        };
+        assert!(matches!(
+            rate_limited.fetch_lyrics_payload(&track),
+            Err(PlaybackError::RateLimited { .. })
+        ));
+    }
 }

@@ -1,4 +1,4 @@
-use crate::domain::{LyricsLine, LyricsWord};
+use crate::domain::{LyricsKind, LyricsLine, LyricsPayload, LyricsSource, LyricsWord};
 
 struct WordSegment {
     start_ms: u64,
@@ -78,6 +78,67 @@ pub fn parse_lrc(input: &str) -> Vec<LyricsLine> {
     }
 
     lines
+}
+
+/// Parses plain (unsynchronized) lyrics text into `LyricsLine` entries,
+/// preserving line order and trimming empty lines.
+pub fn parse_plain_lyrics(input: &str) -> Vec<LyricsLine> {
+    input
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|line| LyricsLine {
+            start_ms: 0,
+            end_ms: None,
+            text: line.to_string(),
+            words: None,
+        })
+        .collect()
+}
+
+/// Parses a 3-tier [`LyricsPayload`] prioritizing synchronized lyrics
+/// (`Enhanced` if any line contains non-empty word timings, otherwise `Synced`)
+/// over `Plain` lyrics, returning [`LyricsKind::None`] when neither is usable.
+pub fn parse_lyrics_payload(
+    synced_lyrics: Option<&str>,
+    plain_lyrics: Option<&str>,
+    source: LyricsSource,
+) -> LyricsPayload {
+    if let Some(raw_synced) = synced_lyrics {
+        let lines = parse_lrc(raw_synced);
+        if !lines.is_empty() {
+            let kind = if lines
+                .iter()
+                .any(|l| l.words.as_ref().is_some_and(|w| !w.is_empty()))
+            {
+                LyricsKind::Enhanced
+            } else {
+                LyricsKind::Synced
+            };
+            return LyricsPayload {
+                kind,
+                source,
+                lines,
+            };
+        }
+    }
+
+    if let Some(raw_plain) = plain_lyrics {
+        let lines = parse_plain_lyrics(raw_plain);
+        if !lines.is_empty() {
+            return LyricsPayload {
+                kind: LyricsKind::Plain,
+                source,
+                lines,
+            };
+        }
+    }
+
+    LyricsPayload {
+        kind: LyricsKind::None,
+        source: LyricsSource::None,
+        lines: Vec::new(),
+    }
 }
 
 fn parse_enhanced_lrc_segments(
@@ -371,5 +432,56 @@ plain text without tag
 
         assert_eq!(lines[4].text, "Angle <tag> stays literal");
         assert_eq!(lines[4].words, None);
+    }
+
+    #[test]
+    fn parse_plain_lyrics_trims_and_skips_empty_lines() {
+        let plain = "\n  First verse  \n\n\tSecond verse\t\n   \nThird verse\n";
+        let lines = parse_plain_lyrics(plain);
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0].text, "First verse");
+        assert_eq!(lines[0].start_ms, 0);
+        assert_eq!(lines[0].end_ms, None);
+        assert_eq!(lines[0].words, None);
+        assert_eq!(lines[1].text, "Second verse");
+        assert_eq!(lines[2].text, "Third verse");
+    }
+
+    #[test]
+    fn parse_lyrics_payload_handles_enhanced_synced_plain_and_none() {
+        let enhanced = parse_lyrics_payload(
+            Some("[00:01.00]<00:01.00>Hello <00:01.50>world"),
+            Some("Plain fallback"),
+            LyricsSource::Lrclib,
+        );
+        assert_eq!(enhanced.kind, LyricsKind::Enhanced);
+        assert_eq!(enhanced.source, LyricsSource::Lrclib);
+        assert_eq!(enhanced.lines.len(), 1);
+        assert!(enhanced.lines[0].words.is_some());
+
+        let synced = parse_lyrics_payload(
+            Some("[00:01.00]Hello world"),
+            Some("Plain fallback"),
+            LyricsSource::Lrclib,
+        );
+        assert_eq!(synced.kind, LyricsKind::Synced);
+        assert_eq!(synced.source, LyricsSource::Lrclib);
+        assert_eq!(synced.lines[0].words, None);
+
+        let plain = parse_lyrics_payload(
+            Some("not valid lrc"),
+            Some("  Line one \n\n Line two  "),
+            LyricsSource::Embedded,
+        );
+        assert_eq!(plain.kind, LyricsKind::Plain);
+        assert_eq!(plain.source, LyricsSource::Embedded);
+        assert_eq!(plain.lines.len(), 2);
+        assert_eq!(plain.lines[0].text, "Line one");
+        assert_eq!(plain.lines[1].text, "Line two");
+
+        let none = parse_lyrics_payload(Some("   "), Some("\n\t "), LyricsSource::Lrclib);
+        assert_eq!(none.kind, LyricsKind::None);
+        assert_eq!(none.source, LyricsSource::None);
+        assert!(none.lines.is_empty());
     }
 }

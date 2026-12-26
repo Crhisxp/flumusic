@@ -55,6 +55,21 @@ pub enum LyricsSource {
     None,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LyricsKind {
+    Enhanced,
+    Synced,
+    Plain,
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LyricsPayload {
+    pub kind: LyricsKind,
+    pub source: LyricsSource,
+    pub lines: Vec<LyricsLine>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Track {
     pub id: TrackId,
@@ -247,6 +262,24 @@ mod tests {
             LyricsSource::None,
         ];
         assert_eq!(lyrics_sources[0], LyricsSource::Lrclib);
+
+        let lyrics_kinds = [
+            LyricsKind::Enhanced,
+            LyricsKind::Synced,
+            LyricsKind::Plain,
+            LyricsKind::None,
+        ];
+        assert_eq!(lyrics_kinds[0], LyricsKind::Enhanced);
+        assert_ne!(lyrics_kinds[1], lyrics_kinds[2]);
+
+        let payload = LyricsPayload {
+            kind: LyricsKind::Plain,
+            source: LyricsSource::Lrclib,
+            lines: Vec::new(),
+        };
+        assert_eq!(payload.kind, LyricsKind::Plain);
+        assert_eq!(payload.source, LyricsSource::Lrclib);
+        assert!(payload.lines.is_empty());
     }
 
     #[test]

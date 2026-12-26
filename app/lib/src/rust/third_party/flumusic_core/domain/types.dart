@@ -7,7 +7,7 @@ import '../../../frb_generated.dart';
 import 'error.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `hash`, `hash`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `hash`, `hash`
 
 enum AudioCodec {
   opus,
@@ -61,6 +61,14 @@ class AudioQueue {
               .equals(shuffleOrder, other.shuffleOrder);
 }
 
+enum LyricsKind {
+  enhanced,
+  synced,
+  plain,
+  none,
+  ;
+}
+
 class LyricsLine {
   final BigInt startMs;
   final BigInt? endMs;
@@ -90,6 +98,33 @@ class LyricsLine {
           endMs == other.endMs &&
           text == other.text &&
           const DeepCollectionEquality().equals(words, other.words);
+}
+
+class LyricsPayload {
+  final LyricsKind kind;
+  final LyricsSource source;
+  final List<LyricsLine> lines;
+
+  const LyricsPayload({
+    required this.kind,
+    required this.source,
+    required this.lines,
+  });
+
+  @override
+  int get hashCode =>
+      kind.hashCode ^
+      source.hashCode ^
+      const DeepCollectionEquality().hash(lines);
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is LyricsPayload &&
+          runtimeType == other.runtimeType &&
+          kind == other.kind &&
+          source == other.source &&
+          const DeepCollectionEquality().equals(lines, other.lines);
 }
 
 enum LyricsSource {

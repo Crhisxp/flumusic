@@ -61,6 +61,51 @@ pub fn normalize_artist(artist: &str) -> String {
     collapsed
 }
 
+/// Normalizes a track title for lyrics lookup and canonical caching.
+///
+/// Applies [`normalize_title`] and additionally strips collaborator clauses
+/// (`(ft. ...)`, `(feat. ...)`, `[feat. ...]`, `ft. ...`, `feat. ...`,
+/// `featuring ...`) as well as trailing unparenthesized noise suffixes after
+/// ` - ` or ` | ` (e.g. `Official Video`, `Lyrics`, `Audio`, `HD`, `4K`).
+pub fn normalize_title_for_lyrics(title: &str) -> String {
+    let base = normalize_title(title);
+    let without_brackets = strip_bracketed_collaborators(&base);
+    let mut current = collapse_whitespace(&without_brackets);
+
+    loop {
+        let after_noise = strip_trailing_noise_separators(&current);
+        let after_collab = strip_unbracketed_collaborators(&after_noise);
+        let next = collapse_whitespace(&after_collab);
+        if next == current {
+            break;
+        }
+        current = next;
+    }
+
+    current
+}
+
+/// Normalizes an artist name for lyrics lookup and canonical caching.
+///
+/// Applies [`normalize_artist`] (stripping ` - Topic`) and removes collaborator
+/// clauses (`ft.`, `feat.`, `featuring`).
+pub fn normalize_artist_for_lyrics(artist: &str) -> String {
+    let base = normalize_artist(artist);
+    let without_brackets = strip_bracketed_collaborators(&base);
+    let without_unbracketed = strip_unbracketed_collaborators(&without_brackets);
+    collapse_whitespace(&without_unbracketed)
+}
+
+/// Builds a deterministic lowercase cache key combining normalized title,
+/// normalized artist, and duration quantized into 5-second buckets
+/// (`(duration_ms + 2_500) / 5_000`).
+pub fn canonical_lyrics_cache_key(title: &str, artist: &str, duration_ms: u64) -> String {
+    let norm_title = normalize_title_for_lyrics(title).to_lowercase();
+    let norm_artist = normalize_artist_for_lyrics(artist).to_lowercase();
+    let duration_bucket = duration_ms.saturating_add(2_500) / 5_000;
+    format!("{norm_artist}::{norm_title}::{duration_bucket}")
+}
+
 /// Checks whether a candidate duration in seconds is within `DURATION_TOLERANCE_MS`
 /// of `track_duration_ms`. Returns `false` for negative or non-finite values.
 pub fn is_duration_within_tolerance(track_duration_ms: u64, candidate_duration_secs: f64) -> bool {
@@ -78,11 +123,38 @@ pub fn is_duration_within_tolerance(track_duration_ms: u64, candidate_duration_s
 }
 
 fn strip_noise_suffixes(input: &str) -> String {
+    strip_matching_brackets(input, is_noise_tag)
+}
+
+fn find_next_bracket(input: &str) -> Option<(usize, char)> {
+    input.char_indices().find_map(|(idx, ch)| match ch {
+        '(' => Some((idx, ')')),
+        '[' => Some((idx, ']')),
+        _ => None,
+    })
+}
+
+pub(crate) fn is_noise_tag(inner: &str) -> bool {
+    let normalized = collapse_whitespace(inner).to_ascii_lowercase();
+    NOISE_TAGS.contains(&normalized.as_str())
+}
+
+pub(crate) fn collapse_whitespace(input: &str) -> String {
+    input.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn strip_bracketed_collaborators(input: &str) -> String {
+    strip_matching_brackets(input, is_collaborator_tag)
+}
+
+fn strip_matching_brackets<F>(input: &str, predicate: F) -> String
+where
+    F: Fn(&str) -> bool,
+{
     let mut output = String::with_capacity(input.len());
     let mut rest = input;
 
-    while let Some(next_open) = find_next_bracket(rest) {
-        let (open_idx, close_char) = next_open;
+    while let Some((open_idx, close_char)) = find_next_bracket(rest) {
         if let Some(before) = rest.get(..open_idx) {
             output.push_str(before);
         }
@@ -96,7 +168,7 @@ fn strip_noise_suffixes(input: &str) -> String {
 
         if let Some(rel_close_idx) = after_open.find(close_char) {
             let inner = after_open.get(..rel_close_idx).unwrap_or_default();
-            if !is_noise_tag(inner) {
+            if !predicate(inner) {
                 let end_idx = after_open_idx
                     .saturating_add(rel_close_idx)
                     .saturating_add(close_char.len_utf8());
@@ -121,21 +193,86 @@ fn strip_noise_suffixes(input: &str) -> String {
     output
 }
 
-fn find_next_bracket(input: &str) -> Option<(usize, char)> {
-    input.char_indices().find_map(|(idx, ch)| match ch {
-        '(' => Some((idx, ')')),
-        '[' => Some((idx, ']')),
-        _ => None,
-    })
-}
-
-pub(crate) fn is_noise_tag(inner: &str) -> bool {
+fn is_collaborator_tag(inner: &str) -> bool {
     let normalized = collapse_whitespace(inner).to_ascii_lowercase();
-    NOISE_TAGS.contains(&normalized.as_str())
+    matches!(
+        normalized.as_str(),
+        "ft" | "ft." | "feat" | "feat." | "featuring"
+    ) || normalized.starts_with("ft. ")
+        || normalized.starts_with("ft ")
+        || normalized.starts_with("feat. ")
+        || normalized.starts_with("feat ")
+        || normalized.starts_with("featuring ")
 }
 
-pub(crate) fn collapse_whitespace(input: &str) -> String {
-    input.split_whitespace().collect::<Vec<_>>().join(" ")
+fn strip_trailing_noise_separators(input: &str) -> String {
+    let mut current = input.to_string();
+    loop {
+        let mut stripped = None;
+        let dash_split = current.rsplit_once(" - ");
+        let pipe_split = current.rsplit_once(" | ");
+
+        let candidate = match (dash_split, pipe_split) {
+            (Some((p1, s1)), Some((p2, s2))) => {
+                if p1.len() >= p2.len() {
+                    Some((p1, s1))
+                } else {
+                    Some((p2, s2))
+                }
+            }
+            (Some(pair), None) | (None, Some(pair)) => Some(pair),
+            (None, None) => None,
+        };
+
+        if let Some((prefix, suffix)) = candidate {
+            if is_noise_tag(suffix) {
+                stripped = Some(collapse_whitespace(prefix));
+            }
+        }
+
+        match stripped {
+            Some(next) => current = next,
+            None => break,
+        }
+    }
+    current
+}
+
+fn strip_unbracketed_collaborators(input: &str) -> String {
+    let lower = input.to_ascii_lowercase();
+    let mut cut_at: Option<usize> = None;
+
+    for (idx, ch) in lower.char_indices() {
+        if !ch.is_whitespace() {
+            continue;
+        }
+        let Some(after_ws_idx) = idx.checked_add(ch.len_utf8()) else {
+            continue;
+        };
+        let Some(tail) = lower.get(after_ws_idx..) else {
+            continue;
+        };
+        let is_collab = tail.starts_with("ft.")
+            || tail.starts_with("feat.")
+            || tail == "featuring"
+            || tail.starts_with("featuring ");
+        if is_collab {
+            cut_at = Some(idx);
+            break;
+        }
+    }
+
+    let Some(idx) = cut_at else {
+        return input.to_string();
+    };
+
+    let prefix = input.get(..idx).unwrap_or_default().trim_end();
+    let cleaned = prefix
+        .strip_suffix(" -")
+        .or_else(|| prefix.strip_suffix(" |"))
+        .unwrap_or(prefix)
+        .trim_end();
+    cleaned.to_string()
 }
 
 #[cfg(test)]
@@ -196,5 +333,94 @@ mod tests {
         assert!(!is_duration_within_tolerance(180_000, f64::INFINITY));
         assert!(!is_duration_within_tolerance(180_000, f64::NEG_INFINITY));
         assert!(!is_duration_within_tolerance(180_000, 1e30));
+    }
+
+    #[test]
+    fn normalize_title_for_lyrics_strips_collaborators_and_trailing_separators() {
+        assert_eq!(
+            normalize_title_for_lyrics("Starboy (ft. Daft Punk) (Official Video)"),
+            "Starboy"
+        );
+        assert_eq!(
+            normalize_title_for_lyrics("Peaches (feat. Daniel Caesar, Giveon) [Official Audio]"),
+            "Peaches"
+        );
+        assert_eq!(
+            normalize_title_for_lyrics("Song Name [feat. Someone] [HD]"),
+            "Song Name"
+        );
+        assert_eq!(
+            normalize_title_for_lyrics("Song Name [ft. Someone] (4K)"),
+            "Song Name"
+        );
+        assert_eq!(
+            normalize_title_for_lyrics("Song Name (featuring Guest)"),
+            "Song Name"
+        );
+        assert_eq!(
+            normalize_title_for_lyrics("Track ft. Guest A & Guest B"),
+            "Track"
+        );
+        assert_eq!(
+            normalize_title_for_lyrics("Track feat. Guest - Official Video"),
+            "Track"
+        );
+        assert_eq!(
+            normalize_title_for_lyrics("Track featuring Guest | Lyrics"),
+            "Track"
+        );
+        assert_eq!(normalize_title_for_lyrics("Track - Audio | HD"), "Track");
+        assert_eq!(normalize_title_for_lyrics("Track | 4K"), "Track");
+        assert_eq!(normalize_title_for_lyrics("Track - feat. Someone"), "Track");
+        assert_eq!(normalize_title_for_lyrics("Afterlife"), "Afterlife");
+        assert_eq!(
+            normalize_title_for_lyrics("Defeating Giants"),
+            "Defeating Giants"
+        );
+        assert_eq!(normalize_title_for_lyrics("A Great Feat"), "A Great Feat");
+    }
+
+    #[test]
+    fn normalize_artist_for_lyrics_strips_topic_and_collaborators() {
+        assert_eq!(
+            normalize_artist_for_lyrics("Daft Punk - Topic"),
+            "Daft Punk"
+        );
+        assert_eq!(
+            normalize_artist_for_lyrics("The Weeknd ft. Daft Punk - Topic"),
+            "The Weeknd"
+        );
+        assert_eq!(normalize_artist_for_lyrics("Artist feat. Guest"), "Artist");
+        assert_eq!(
+            normalize_artist_for_lyrics("Artist (feat. Guest)"),
+            "Artist"
+        );
+        assert_eq!(
+            normalize_artist_for_lyrics("Artist [featuring Guest]"),
+            "Artist"
+        );
+        assert_eq!(
+            normalize_artist_for_lyrics("Artist featuring Guest"),
+            "Artist"
+        );
+    }
+
+    #[test]
+    fn canonical_lyrics_cache_key_is_lowercase_and_5s_bucketed() {
+        let key_a = canonical_lyrics_cache_key(
+            "Instant Crush (feat. Julian Casablancas) - Official Video",
+            "Daft Punk - Topic",
+            180_000,
+        );
+        let key_b =
+            canonical_lyrics_cache_key("  instant crush [HD] ", "daft punk feat. someone", 182_499);
+        let key_c = canonical_lyrics_cache_key("Instant Crush", "Daft Punk", 177_500);
+        assert_eq!(key_a, "daft punk::instant crush::36");
+        assert_eq!(key_a, key_b);
+        assert_eq!(key_a, key_c);
+
+        // Next 5s bucket starts at 182_500 ms: (182_500 + 2_500) / 5_000 == 37
+        let key_next_bucket = canonical_lyrics_cache_key("Instant Crush", "Daft Punk", 182_500);
+        assert_eq!(key_next_bucket, "daft punk::instant crush::37");
     }
 }

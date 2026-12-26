@@ -1,9 +1,10 @@
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::domain::{LyricsLine, LyricsSource, PlaybackError, Track};
+use crate::domain::{LyricsKind, LyricsLine, LyricsPayload, LyricsSource, PlaybackError, Track};
 use crate::storage::MetadataSyncProvider;
 
+use super::normalize::canonical_lyrics_cache_key;
 use super::LyricsProvider;
 
 /// Orchestrates cached lyrics lookup with an ordered fallback chain of providers.
@@ -72,6 +73,58 @@ impl LyricsProvider for CompositeLyricsProvider {
             recoverable: true,
         })
     }
+
+    fn fetch_lyrics_payload(&self, track: &Track) -> Result<LyricsPayload, PlaybackError> {
+        let now_ms = (self.clock)();
+        let canonical_key =
+            canonical_lyrics_cache_key(&track.title, &track.artist, track.duration_ms);
+
+        if let Some(cached) = self
+            .cache
+            .load_canonical_lyrics_cache(&canonical_key, now_ms)?
+        {
+            return Ok(cached);
+        }
+
+        let mut last_transient_error: Option<PlaybackError> = None;
+
+        for provider in &self.providers {
+            match provider.fetch_lyrics_payload(track) {
+                Ok(payload) if payload.kind != LyricsKind::None => {
+                    self.cache
+                        .save_canonical_lyrics_cache(&canonical_key, &payload, now_ms)?;
+                    self.cache.save_lyrics_cache(
+                        &track.id,
+                        payload.source,
+                        &payload.lines,
+                        now_ms,
+                    )?;
+                    return Ok(payload);
+                }
+                Ok(_) => {}
+                Err(err @ PlaybackError::RateLimited { .. }) => {
+                    return Err(err);
+                }
+                Err(PlaybackError::LyricsUnavailable { .. }) => {}
+                Err(err) => {
+                    last_transient_error = Some(err);
+                }
+            }
+        }
+
+        if let Some(err) = last_transient_error {
+            return Err(err);
+        }
+
+        let empty_payload = LyricsPayload {
+            kind: LyricsKind::None,
+            source: LyricsSource::None,
+            lines: Vec::new(),
+        };
+        self.cache
+            .save_canonical_lyrics_cache(&canonical_key, &empty_payload, now_ms)?;
+        Ok(empty_payload)
+    }
 }
 
 fn system_epoch_ms() -> u64 {
@@ -87,7 +140,7 @@ mod tests {
     use std::sync::Mutex;
 
     use crate::domain::{ProviderId, TrackId};
-    use crate::storage::{SqliteMetadataStore, LYRICS_CACHE_TTL_MS};
+    use crate::storage::{SqliteMetadataStore, LYRICS_CACHE_TTL_MS, LYRICS_NEGATIVE_CACHE_TTL_MS};
 
     use super::*;
 
@@ -96,6 +149,7 @@ mod tests {
     struct StubLyricsProvider {
         calls: AtomicUsize,
         result: Mutex<Option<StubResult>>,
+        payload_result: Mutex<Option<Result<LyricsPayload, PlaybackError>>>,
     }
 
     impl StubLyricsProvider {
@@ -103,6 +157,15 @@ mod tests {
             Self {
                 calls: AtomicUsize::new(0),
                 result: Mutex::new(Some(result)),
+                payload_result: Mutex::new(None),
+            }
+        }
+
+        fn with_payload(result: Result<LyricsPayload, PlaybackError>) -> Self {
+            Self {
+                calls: AtomicUsize::new(0),
+                result: Mutex::new(None),
+                payload_result: Mutex::new(Some(result)),
             }
         }
 
@@ -118,6 +181,23 @@ mod tests {
         ) -> Result<(Vec<LyricsLine>, LyricsSource), PlaybackError> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             self.result.lock().unwrap().clone().unwrap()
+        }
+
+        fn fetch_lyrics_payload(&self, track: &Track) -> Result<LyricsPayload, PlaybackError> {
+            if let Some(res) = self.payload_result.lock().unwrap().clone() {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                return res;
+            }
+            let (lines, source) = self.fetch_lyrics(track)?;
+            Ok(LyricsPayload {
+                kind: if lines.is_empty() {
+                    LyricsKind::None
+                } else {
+                    LyricsKind::Synced
+                },
+                source,
+                lines,
+            })
         }
     }
 
@@ -279,5 +359,148 @@ mod tests {
                 ..
             } if reason.contains("boom")
         ));
+    }
+
+    #[test]
+    fn fetch_lyrics_payload_caches_positively_and_negatively_by_canonical_key() {
+        let now = Arc::new(AtomicU64::new(10_000));
+        let now_clone = Arc::clone(&now);
+        let cache = Arc::new(SqliteMetadataStore::open_in_memory().unwrap());
+        let provider = Arc::new(StubLyricsProvider::with_payload(Ok(LyricsPayload {
+            kind: LyricsKind::Plain,
+            source: LyricsSource::Lrclib,
+            lines: vec![LyricsLine {
+                start_ms: 0,
+                end_ms: None,
+                text: "Plain line".to_string(),
+                words: None,
+            }],
+        })));
+        let composite = CompositeLyricsProvider::with_clock(
+            vec![provider.clone()],
+            cache.clone(),
+            Arc::new(move || now_clone.load(Ordering::SeqCst)),
+        );
+
+        let track_a = Track {
+            id: TrackId {
+                provider: ProviderId::YouTube,
+                external_id: "yt-a".to_string(),
+            },
+            title: "Song Title (feat. Guest) (Official Video)".to_string(),
+            artist: "Main Artist - Topic".to_string(),
+            album: None,
+            duration_ms: 180_000,
+            artwork_url: None,
+            explicit: false,
+        };
+        let track_b = Track {
+            id: TrackId {
+                provider: ProviderId::YouTube,
+                external_id: "yt-b".to_string(),
+            },
+            title: "Song Title [HD]".to_string(),
+            artist: "Main Artist feat. Guest".to_string(),
+            album: None,
+            duration_ms: 181_000,
+            artwork_url: None,
+            explicit: false,
+        };
+
+        let p1 = composite.fetch_lyrics_payload(&track_a).unwrap();
+        assert_eq!(p1.kind, LyricsKind::Plain);
+        assert_eq!(provider.call_count(), 1);
+
+        // Different track_id with same canonical key hits cache with 0 network calls
+        let p2 = composite.fetch_lyrics_payload(&track_b).unwrap();
+        assert_eq!(p2, p1);
+        assert_eq!(provider.call_count(), 1);
+
+        // Negative caching (7 days)
+        let neg_provider = Arc::new(StubLyricsProvider::with_payload(Ok(LyricsPayload {
+            kind: LyricsKind::None,
+            source: LyricsSource::None,
+            lines: Vec::new(),
+        })));
+        let now_neg = Arc::new(AtomicU64::new(50_000));
+        let now_neg_clone = Arc::clone(&now_neg);
+        let neg_composite = CompositeLyricsProvider::with_clock(
+            vec![neg_provider.clone()],
+            cache,
+            Arc::new(move || now_neg_clone.load(Ordering::SeqCst)),
+        );
+        let missing = sample_track();
+        let n1 = neg_composite.fetch_lyrics_payload(&missing).unwrap();
+        assert_eq!(n1.kind, LyricsKind::None);
+        assert_eq!(neg_provider.call_count(), 1);
+
+        now_neg.store(50_000 + LYRICS_NEGATIVE_CACHE_TTL_MS - 1, Ordering::SeqCst);
+        let n2 = neg_composite.fetch_lyrics_payload(&missing).unwrap();
+        assert_eq!(n2.kind, LyricsKind::None);
+        assert_eq!(neg_provider.call_count(), 1);
+
+        now_neg.store(50_000 + LYRICS_NEGATIVE_CACHE_TTL_MS, Ordering::SeqCst);
+        let _ = neg_composite.fetch_lyrics_payload(&missing).unwrap();
+        assert_eq!(neg_provider.call_count(), 2);
+    }
+
+    #[test]
+    fn fetch_lyrics_payload_does_not_negative_cache_network_or_rate_limit_errors() {
+        let track = sample_track();
+        let cache = Arc::new(SqliteMetadataStore::open_in_memory().unwrap());
+
+        let net_err_provider = Arc::new(StubLyricsProvider::with_payload(Err(
+            PlaybackError::NetworkUnavailable {
+                detail: "timeout".to_string(),
+                recoverable: true,
+            },
+        )));
+        let composite = CompositeLyricsProvider::new(vec![net_err_provider.clone()], cache.clone());
+        assert!(matches!(
+            composite.fetch_lyrics_payload(&track),
+            Err(PlaybackError::NetworkUnavailable { .. })
+        ));
+        assert!(matches!(
+            composite.fetch_lyrics_payload(&track),
+            Err(PlaybackError::NetworkUnavailable { .. })
+        ));
+        assert_eq!(net_err_provider.call_count(), 2);
+
+        let rate_err_provider = Arc::new(StubLyricsProvider::with_payload(Err(
+            PlaybackError::RateLimited {
+                provider: ProviderId::YouTube,
+                retry_after_ms: Some(5_000),
+                recoverable: true,
+            },
+        )));
+        let rate_composite =
+            CompositeLyricsProvider::new(vec![rate_err_provider.clone()], cache.clone());
+        assert!(matches!(
+            rate_composite.fetch_lyrics_payload(&track),
+            Err(PlaybackError::RateLimited { .. })
+        ));
+        assert!(matches!(
+            rate_composite.fetch_lyrics_payload(&track),
+            Err(PlaybackError::RateLimited { .. })
+        ));
+        assert_eq!(rate_err_provider.call_count(), 2);
+
+        // LyricsUnavailable from a provider falls back to next provider (not treated as transient)
+        let unavail_provider = Arc::new(StubLyricsProvider::with_payload(Err(
+            PlaybackError::LyricsUnavailable {
+                track_id: track.id.clone(),
+                reason: "not found".to_string(),
+                recoverable: true,
+            },
+        )));
+        let fallback_provider = Arc::new(StubLyricsProvider::new(Ok((
+            sample_lines("Fallback synced"),
+            LyricsSource::Embedded,
+        ))));
+        let fallback_composite =
+            CompositeLyricsProvider::new(vec![unavail_provider, fallback_provider], cache);
+        let fallback_res = fallback_composite.fetch_lyrics_payload(&track).unwrap();
+        assert_eq!(fallback_res.kind, LyricsKind::Synced);
+        assert_eq!(fallback_res.source, LyricsSource::Embedded);
     }
 }

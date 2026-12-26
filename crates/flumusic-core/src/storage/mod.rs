@@ -1,11 +1,27 @@
 pub mod sqlite;
 
-use crate::domain::{LyricsLine, LyricsSource, PlaybackError, Playlist, Track, TrackId};
+use crate::domain::{
+    LyricsLine, LyricsPayload, LyricsSource, PlaybackError, Playlist, Track, TrackId,
+};
 
 pub use sqlite::SqliteMetadataStore;
 
 /// Lyrics cache time-to-live: 30 days in milliseconds (`30 * 24 * 60 * 60 * 1000`).
 pub const LYRICS_CACHE_TTL_MS: u64 = 2_592_000_000;
+
+/// Negative lyrics cache time-to-live: 7 days in milliseconds (`7 * 24 * 60 * 60 * 1000`).
+pub const LYRICS_NEGATIVE_CACHE_TTL_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
+
+/// Minimum user-configurable lyrics synchronization offset in milliseconds.
+pub const LYRICS_OFFSET_MIN_MS: i32 = -1_500;
+
+/// Maximum user-configurable lyrics synchronization offset in milliseconds.
+pub const LYRICS_OFFSET_MAX_MS: i32 = 1_500;
+
+/// Clamps a lyrics synchronization offset to `[LYRICS_OFFSET_MIN_MS, LYRICS_OFFSET_MAX_MS]`.
+pub fn clamp_lyrics_offset_ms(offset_ms: i32) -> i32 {
+    offset_ms.clamp(LYRICS_OFFSET_MIN_MS, LYRICS_OFFSET_MAX_MS)
+}
 
 /// Persistence and synchronization contract for user library metadata and lyrics cache.
 ///
@@ -69,4 +85,207 @@ pub trait MetadataSyncProvider: Send + Sync {
         now_epoch_ms: u64,
     ) -> Result<Option<(Vec<LyricsLine>, LyricsSource)>, PlaybackError>;
     fn clear_expired_lyrics_cache(&self, now_epoch_ms: u64) -> Result<u64, PlaybackError>;
+
+    // Canonical lyrics cache (30-day TTL positive, 7-day TTL negative) and offset settings
+    fn save_canonical_lyrics_cache(
+        &self,
+        _canonical_key: &str,
+        _payload: &LyricsPayload,
+        _cached_at_epoch_ms: u64,
+    ) -> Result<(), PlaybackError> {
+        Ok(())
+    }
+    fn load_canonical_lyrics_cache(
+        &self,
+        _canonical_key: &str,
+        _now_epoch_ms: u64,
+    ) -> Result<Option<LyricsPayload>, PlaybackError> {
+        Ok(None)
+    }
+    fn get_lyrics_offset_ms(&self) -> Result<i32, PlaybackError> {
+        Ok(0)
+    }
+    fn set_lyrics_offset_ms(&self, offset_ms: i32) -> Result<i32, PlaybackError> {
+        Ok(clamp_lyrics_offset_ms(offset_ms))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::domain::ProviderId;
+
+    use super::*;
+
+    struct MinimalMetadataStore;
+
+    fn dummy_playlist() -> Playlist {
+        Playlist {
+            id: "p".to_string(),
+            name: "n".to_string(),
+            track_ids: Vec::new(),
+            created_at_epoch_ms: 0,
+            updated_at_epoch_ms: 0,
+        }
+    }
+
+    impl MetadataSyncProvider for MinimalMetadataStore {
+        fn add_favorite(
+            &self,
+            _track: &Track,
+            _added_at_epoch_ms: u64,
+        ) -> Result<(), PlaybackError> {
+            Ok(())
+        }
+        fn remove_favorite(&self, _track_id: &TrackId) -> Result<bool, PlaybackError> {
+            Ok(false)
+        }
+        fn list_favorites(&self) -> Result<Vec<Track>, PlaybackError> {
+            Ok(Vec::new())
+        }
+        fn is_favorite(&self, _track_id: &TrackId) -> Result<bool, PlaybackError> {
+            Ok(false)
+        }
+        fn create_playlist(
+            &self,
+            _id: &str,
+            _name: &str,
+            _now_epoch_ms: u64,
+        ) -> Result<Playlist, PlaybackError> {
+            Ok(dummy_playlist())
+        }
+        fn rename_playlist(
+            &self,
+            _playlist_id: &str,
+            _new_name: &str,
+            _now_epoch_ms: u64,
+        ) -> Result<Playlist, PlaybackError> {
+            Ok(dummy_playlist())
+        }
+        fn delete_playlist(&self, _playlist_id: &str) -> Result<bool, PlaybackError> {
+            Ok(false)
+        }
+        fn add_track_to_playlist(
+            &self,
+            _playlist_id: &str,
+            _track: &Track,
+            _now_epoch_ms: u64,
+        ) -> Result<Playlist, PlaybackError> {
+            Ok(dummy_playlist())
+        }
+        fn remove_track_from_playlist(
+            &self,
+            _playlist_id: &str,
+            _track_id: &TrackId,
+            _now_epoch_ms: u64,
+        ) -> Result<Playlist, PlaybackError> {
+            Ok(dummy_playlist())
+        }
+        fn reorder_playlist_tracks(
+            &self,
+            _playlist_id: &str,
+            _ordered_track_ids: &[TrackId],
+            _now_epoch_ms: u64,
+        ) -> Result<Playlist, PlaybackError> {
+            Ok(dummy_playlist())
+        }
+        fn list_playlists(&self) -> Result<Vec<Playlist>, PlaybackError> {
+            Ok(Vec::new())
+        }
+        fn record_playback(
+            &self,
+            _track: &Track,
+            _played_at_epoch_ms: u64,
+        ) -> Result<(), PlaybackError> {
+            Ok(())
+        }
+        fn list_recent_history(&self, _limit: usize) -> Result<Vec<(Track, u64)>, PlaybackError> {
+            Ok(Vec::new())
+        }
+        fn save_lyrics_cache(
+            &self,
+            _track_id: &TrackId,
+            _source: LyricsSource,
+            _lines: &[LyricsLine],
+            _cached_at_epoch_ms: u64,
+        ) -> Result<(), PlaybackError> {
+            Ok(())
+        }
+        fn load_lyrics_cache(
+            &self,
+            _track_id: &TrackId,
+            _now_epoch_ms: u64,
+        ) -> Result<Option<(Vec<LyricsLine>, LyricsSource)>, PlaybackError> {
+            Ok(None)
+        }
+        fn clear_expired_lyrics_cache(&self, _now_epoch_ms: u64) -> Result<u64, PlaybackError> {
+            Ok(0)
+        }
+    }
+
+    #[test]
+    fn clamp_and_default_trait_methods_work() {
+        assert_eq!(clamp_lyrics_offset_ms(-5_000), LYRICS_OFFSET_MIN_MS);
+        assert_eq!(clamp_lyrics_offset_ms(5_000), LYRICS_OFFSET_MAX_MS);
+        assert_eq!(clamp_lyrics_offset_ms(250), 250);
+
+        let store = MinimalMetadataStore;
+        let track_id = TrackId {
+            provider: ProviderId::YouTube,
+            external_id: "x".to_string(),
+        };
+        let track = Track {
+            id: track_id.clone(),
+            title: "t".to_string(),
+            artist: "a".to_string(),
+            album: None,
+            duration_ms: 1_000,
+            artwork_url: None,
+            explicit: false,
+        };
+        store.add_favorite(&track, 0).unwrap();
+        assert!(!store.remove_favorite(&track_id).unwrap());
+        assert!(store.list_favorites().unwrap().is_empty());
+        assert!(!store.is_favorite(&track_id).unwrap());
+        assert_eq!(store.create_playlist("p", "n", 0).unwrap().id, "p");
+        assert_eq!(store.rename_playlist("p", "n", 0).unwrap().id, "p");
+        assert!(!store.delete_playlist("p").unwrap());
+        assert_eq!(store.add_track_to_playlist("p", &track, 0).unwrap().id, "p");
+        assert_eq!(
+            store
+                .remove_track_from_playlist("p", &track_id, 0)
+                .unwrap()
+                .id,
+            "p"
+        );
+        assert_eq!(
+            store
+                .reorder_playlist_tracks("p", std::slice::from_ref(&track_id), 0)
+                .unwrap()
+                .id,
+            "p"
+        );
+        assert!(store.list_playlists().unwrap().is_empty());
+        store.record_playback(&track, 0).unwrap();
+        assert!(store.list_recent_history(5).unwrap().is_empty());
+        store
+            .save_lyrics_cache(&track_id, LyricsSource::None, &[], 0)
+            .unwrap();
+        assert!(store.load_lyrics_cache(&track_id, 0).unwrap().is_none());
+        assert_eq!(store.clear_expired_lyrics_cache(0).unwrap(), 0);
+
+        let payload = LyricsPayload {
+            kind: crate::domain::LyricsKind::None,
+            source: LyricsSource::None,
+            lines: Vec::new(),
+        };
+        store
+            .save_canonical_lyrics_cache("k", &payload, 1_000)
+            .unwrap();
+        assert!(store
+            .load_canonical_lyrics_cache("k", 2_000)
+            .unwrap()
+            .is_none());
+        assert_eq!(store.get_lyrics_offset_ms().unwrap(), 0);
+        assert_eq!(store.set_lyrics_offset_ms(-3_000).unwrap(), -1_500);
+    }
 }

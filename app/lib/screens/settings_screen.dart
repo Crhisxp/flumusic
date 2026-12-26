@@ -58,12 +58,14 @@ class SettingsScreen extends StatefulWidget {
     this.allowClearWhenZero = false,
     this.isBatteryOptimizationExempt = true,
     this.appVersion = '0.1.0',
+    this.lyricsAppearanceSubtitle,
     this.errorTitle = 'Settings unavailable',
     this.errorMessage =
         'Could not read cache or system battery status. Please retry.',
     this.errorCode,
     this.onQualityChanged,
     this.onAppIconChanged,
+    this.onOpenLyricsAppearance,
     this.onClearCache,
     this.onReviewBatteryOptimization,
     this.onOpenLicense,
@@ -79,11 +81,13 @@ class SettingsScreen extends StatefulWidget {
   final bool allowClearWhenZero;
   final bool isBatteryOptimizationExempt;
   final String appVersion;
+  final String? lyricsAppearanceSubtitle;
   final String errorTitle;
   final String errorMessage;
   final String? errorCode;
   final ValueChanged<StreamingQualityOption>? onQualityChanged;
   final ValueChanged<AppIconOption>? onAppIconChanged;
+  final VoidCallback? onOpenLyricsAppearance;
   final VoidCallback? onClearCache;
   final VoidCallback? onReviewBatteryOptimization;
   final VoidCallback? onOpenLicense;
@@ -349,41 +353,69 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ? Duration.zero
         : FlumusicMotion.stateChange;
 
-    return GlassSurface(
-      borderRadius: FlumusicRadius.lg,
-      useBlur: false,
-      isPowerSaveMode: widget.isPowerSaveMode,
-      padding: const EdgeInsets.all(FlumusicSpacing.md),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          const Text(
-            'Ícono de la aplicación',
-            style: FlumusicTypography.titleMd,
-          ),
-          const SizedBox(height: FlumusicSpacing.md),
-          Row(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        GlassSurface(
+          borderRadius: FlumusicRadius.lg,
+          useBlur: false,
+          isPowerSaveMode: widget.isPowerSaveMode,
+          padding: const EdgeInsets.all(FlumusicSpacing.md),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              for (int i = 0; i < AppIconOption.values.length; i++) ...<Widget>[
-                if (i > 0) const SizedBox(width: FlumusicSpacing.sm),
-                Expanded(
-                  child: _AppIconCard(
-                    option: AppIconOption.values[i],
-                    isSelected: AppIconOption.values[i] == selectedIcon,
-                    duration: duration,
-                    onTap: () => _selectAppIcon(AppIconOption.values[i]),
-                  ),
-                ),
-              ],
+              const Text(
+                'Ícono de la aplicación',
+                style: FlumusicTypography.titleMd,
+              ),
+              const SizedBox(height: FlumusicSpacing.md),
+              Row(
+                children: <Widget>[
+                  for (int i = 0; i < AppIconOption.values.length; i++) ...<Widget>[
+                    if (i > 0) const SizedBox(width: FlumusicSpacing.sm),
+                    Expanded(
+                      child: _AppIconCard(
+                        option: AppIconOption.values[i],
+                        isSelected: AppIconOption.values[i] == selectedIcon,
+                        duration: duration,
+                        onTap: () => _selectAppIcon(AppIconOption.values[i]),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              const SizedBox(height: FlumusicSpacing.sm + 4.0),
+              const Text(
+                'El launcher puede tardar un par de segundos en actualizar el ícono.',
+                style: FlumusicTypography.bodySm,
+              ),
             ],
           ),
-          const SizedBox(height: FlumusicSpacing.sm + 4.0),
-          const Text(
-            'El launcher puede tardar un par de segundos en actualizar el ícono.',
-            style: FlumusicTypography.bodySm,
+        ),
+        const SizedBox(height: FlumusicSpacing.sm),
+        GlassSurface(
+          borderRadius: FlumusicRadius.lg,
+          useBlur: false,
+          isPowerSaveMode: widget.isPowerSaveMode,
+          child: Material(
+            type: MaterialType.transparency,
+            child: InkWell(
+              onTap: widget.onOpenLyricsAppearance,
+              borderRadius: BorderRadius.circular(FlumusicRadius.lg),
+              child: _SettingsRow(
+                title: 'Apariencia de letras',
+                subtitle: widget.lyricsAppearanceSubtitle ??
+                    'Offset 0 ms · Fuente predeterminada',
+                trailing: const Icon(
+                  Icons.chevron_right_rounded,
+                  color: FlumusicColors.onSurfaceVariant,
+                  size: 22.0,
+                ),
+              ),
+            ),
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 

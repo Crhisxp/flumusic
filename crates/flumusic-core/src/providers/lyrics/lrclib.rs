@@ -2,11 +2,13 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 
-use crate::domain::{LyricsLine, LyricsSource, PlaybackError, Track};
+use crate::domain::{LyricsKind, LyricsLine, LyricsPayload, LyricsSource, PlaybackError, Track};
 use crate::providers::http::{HttpClient, HttpRequest, HttpResponse};
 
-use super::lrc::parse_lrc;
-use super::normalize::{is_duration_within_tolerance, normalize_artist, normalize_title};
+use super::lrc::{parse_lrc, parse_lyrics_payload};
+use super::normalize::{
+    is_duration_within_tolerance, normalize_artist_for_lyrics, normalize_title_for_lyrics,
+};
 use super::LyricsProvider;
 
 /// User-Agent sent on every request to LRCLIB.
@@ -19,6 +21,8 @@ pub const LRCLIB_BASE_URL: &str = "https://lrclib.net";
 struct LrclibEntry {
     #[serde(rename = "syncedLyrics")]
     synced_lyrics: Option<String>,
+    #[serde(rename = "plainLyrics")]
+    plain_lyrics: Option<String>,
     duration: Option<f64>,
 }
 
@@ -91,6 +95,63 @@ impl LrclibProvider {
         }
     }
 
+    fn transient_http_error(endpoint: &str, detail: impl Into<String>) -> PlaybackError {
+        PlaybackError::NetworkUnavailable {
+            detail: format!("lrclib /api/{endpoint}: {}", detail.into()),
+            recoverable: true,
+        }
+    }
+
+    fn search_fallback_payload(
+        &self,
+        track: &Track,
+        title: &str,
+        artist: &str,
+    ) -> Result<LyricsPayload, PlaybackError> {
+        let url = self.build_search_url(title, artist);
+        let response = self.http.get(&self.build_request(url))?;
+
+        match response.status {
+            429 => Err(Self::rate_limited_error(track, &response)),
+            404 => Ok(LyricsPayload {
+                kind: LyricsKind::None,
+                source: LyricsSource::None,
+                lines: Vec::new(),
+            }),
+            200 => {
+                let entries: Vec<LrclibEntry> =
+                    serde_json::from_str(&response.body).map_err(|err| {
+                        Self::transient_http_error("search", format!("invalid JSON: {err}"))
+                    })?;
+
+                let mut first_plain: Option<LyricsPayload> = None;
+                for entry in &entries {
+                    if let Some(payload) = extract_valid_payload(entry, track.duration_ms) {
+                        match payload.kind {
+                            LyricsKind::Enhanced | LyricsKind::Synced => return Ok(payload),
+                            LyricsKind::Plain => {
+                                if first_plain.is_none() {
+                                    first_plain = Some(payload);
+                                }
+                            }
+                            LyricsKind::None => {}
+                        }
+                    }
+                }
+
+                Ok(first_plain.unwrap_or(LyricsPayload {
+                    kind: LyricsKind::None,
+                    source: LyricsSource::None,
+                    lines: Vec::new(),
+                }))
+            }
+            status => Err(Self::transient_http_error(
+                "search",
+                format!("returned HTTP {status}"),
+            )),
+        }
+    }
+
     fn search_fallback(
         &self,
         track: &Track,
@@ -139,8 +200,8 @@ impl LyricsProvider for LrclibProvider {
         &self,
         track: &Track,
     ) -> Result<(Vec<LyricsLine>, LyricsSource), PlaybackError> {
-        let title = normalize_title(&track.title);
-        let artist = normalize_artist(&track.artist);
+        let title = normalize_title_for_lyrics(&track.title);
+        let artist = normalize_artist_for_lyrics(&track.artist);
 
         let get_url = self.build_get_url(track, &title, &artist);
         let response = self.http.get(&self.build_request(get_url))?;
@@ -167,6 +228,53 @@ impl LyricsProvider for LrclibProvider {
                 format!("lrclib /api/get returned HTTP {status}"),
             )),
         }
+    }
+
+    fn fetch_lyrics_payload(&self, track: &Track) -> Result<LyricsPayload, PlaybackError> {
+        let title = normalize_title_for_lyrics(&track.title);
+        let artist = normalize_artist_for_lyrics(&track.artist);
+
+        let get_url = self.build_get_url(track, &title, &artist);
+        let response = self.http.get(&self.build_request(get_url))?;
+
+        match response.status {
+            429 => Err(Self::rate_limited_error(track, &response)),
+            200 => {
+                let entry: LrclibEntry = serde_json::from_str(&response.body).map_err(|err| {
+                    Self::transient_http_error("get", format!("invalid JSON: {err}"))
+                })?;
+
+                if let Some(payload) = extract_valid_payload(&entry, track.duration_ms) {
+                    Ok(payload)
+                } else {
+                    self.search_fallback_payload(track, &title, &artist)
+                }
+            }
+            404 => self.search_fallback_payload(track, &title, &artist),
+            status => Err(Self::transient_http_error(
+                "get",
+                format!("returned HTTP {status}"),
+            )),
+        }
+    }
+}
+
+fn extract_valid_payload(entry: &LrclibEntry, track_duration_ms: u64) -> Option<LyricsPayload> {
+    if let Some(duration_secs) = entry.duration {
+        if !is_duration_within_tolerance(track_duration_ms, duration_secs) {
+            return None;
+        }
+    }
+
+    let payload = parse_lyrics_payload(
+        entry.synced_lyrics.as_deref(),
+        entry.plain_lyrics.as_deref(),
+        LyricsSource::Lrclib,
+    );
+    if payload.kind == LyricsKind::None {
+        None
+    } else {
+        Some(payload)
     }
 }
 
@@ -473,5 +581,158 @@ mod tests {
             .fetch_lyrics(&track)
             .unwrap_err();
         assert!(matches!(err, PlaybackError::LyricsUnavailable { .. }));
+    }
+
+    #[test]
+    fn fetch_lyrics_payload_handles_enhanced_synced_plain_none_and_normalization() {
+        let mut track = sample_track();
+        track.title = "Instant Crush (feat. Julian Casablancas) - Official Video".to_string();
+        track.artist = "Daft Punk ft. Someone - Topic".to_string();
+
+        // /api/get returns Enhanced LRC
+        let http_enhanced = Arc::new(MockHttpClient::with_responses(vec![ok_json(
+            r#"{"syncedLyrics":"[00:10.00]<00:10.00>Hello <00:10.50>world","plainLyrics":"Plain text","duration":337.0}"#,
+        )]));
+        let payload = LrclibProvider::new(http_enhanced.clone())
+            .fetch_lyrics_payload(&track)
+            .unwrap();
+        assert_eq!(payload.kind, LyricsKind::Enhanced);
+        assert_eq!(payload.source, LyricsSource::Lrclib);
+        assert_eq!(payload.lines[0].text, "Hello world");
+        assert!(payload.lines[0].words.is_some());
+        assert_eq!(
+            http_enhanced.recorded_requests()[0].url,
+            "https://lrclib.net/api/get?track_name=Instant%20Crush&artist_name=Daft%20Punk&duration=337&album_name=Random%20Access%20Memories"
+        );
+
+        // /api/get returns Plain only when syncedLyrics is null
+        let http_plain = Arc::new(MockHttpClient::with_responses(vec![ok_json(
+            r#"{"syncedLyrics":null,"plainLyrics":"Line 1\n\nLine 2","duration":337.0}"#,
+        )]));
+        let payload = LrclibProvider::new(http_plain)
+            .fetch_lyrics_payload(&track)
+            .unwrap();
+        assert_eq!(payload.kind, LyricsKind::Plain);
+        assert_eq!(payload.source, LyricsSource::Lrclib);
+        assert_eq!(payload.lines.len(), 2);
+
+        // /api/get 404 -> /api/search prioritizes synced over plain (respecting tolerance)
+        let http_search_priority = Arc::new(MockHttpClient::with_responses(vec![
+            status_response(404, vec![]),
+            ok_json(
+                r#"[
+                    {"syncedLyrics":"[00:01.00]Wrong duration","plainLyrics":null,"duration":250.0},
+                    {"syncedLyrics":null,"plainLyrics":"Plain option","duration":337.0},
+                    {"syncedLyrics":"[00:05.00]Synced option","plainLyrics":"Plain","duration":338.0}
+                ]"#,
+            ),
+        ]));
+        let payload = LrclibProvider::new(http_search_priority)
+            .fetch_lyrics_payload(&track)
+            .unwrap();
+        assert_eq!(payload.kind, LyricsKind::Synced);
+        assert_eq!(payload.lines[0].text, "Synced option");
+
+        // /api/get 200 empty -> /api/search returns Plain when only plain matches
+        let http_search_plain = Arc::new(MockHttpClient::with_responses(vec![
+            ok_json(r#"{"syncedLyrics":null,"plainLyrics":null,"duration":337.0}"#),
+            ok_json(r#"[{"syncedLyrics":null,"plainLyrics":"Only plain","duration":337.0}]"#),
+        ]));
+        let payload = LrclibProvider::new(http_search_plain)
+            .fetch_lyrics_payload(&track)
+            .unwrap();
+        assert_eq!(payload.kind, LyricsKind::Plain);
+        assert_eq!(payload.lines[0].text, "Only plain");
+
+        // /api/get 404 + /api/search 404 or empty -> LyricsKind::None
+        for second in [status_response(404, vec![]), ok_json("[]")] {
+            let http_none = Arc::new(MockHttpClient::with_responses(vec![
+                status_response(404, vec![]),
+                second,
+            ]));
+            let payload = LrclibProvider::new(http_none)
+                .fetch_lyrics_payload(&track)
+                .unwrap();
+            assert_eq!(payload.kind, LyricsKind::None);
+            assert_eq!(payload.source, LyricsSource::None);
+            assert!(payload.lines.is_empty());
+        }
+    }
+
+    #[test]
+    fn fetch_lyrics_payload_propagates_rate_limit_network_and_5xx_errors() {
+        let track = sample_track();
+
+        let http_429 = Arc::new(MockHttpClient::with_responses(vec![status_response(
+            429,
+            vec![("Retry-After", "9")],
+        )]));
+        let err = LrclibProvider::new(http_429)
+            .fetch_lyrics_payload(&track)
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            PlaybackError::RateLimited {
+                retry_after_ms: Some(9_000),
+                ..
+            }
+        ));
+
+        let http_500 = Arc::new(MockHttpClient::with_responses(vec![status_response(
+            500,
+            vec![],
+        )]));
+        let err = LrclibProvider::new(http_500)
+            .fetch_lyrics_payload(&track)
+            .unwrap_err();
+        assert!(matches!(err, PlaybackError::NetworkUnavailable { .. }));
+
+        let http_503_search = Arc::new(MockHttpClient::with_responses(vec![
+            status_response(404, vec![]),
+            status_response(503, vec![]),
+        ]));
+        let err = LrclibProvider::new(http_503_search)
+            .fetch_lyrics_payload(&track)
+            .unwrap_err();
+        assert!(matches!(err, PlaybackError::NetworkUnavailable { .. }));
+
+        let http_transport_err = Arc::new(MockHttpClient::with_responses(vec![Err(
+            PlaybackError::NetworkUnavailable {
+                detail: "offline".to_string(),
+                recoverable: true,
+            },
+        )]));
+        let err = LrclibProvider::new(http_transport_err)
+            .fetch_lyrics_payload(&track)
+            .unwrap_err();
+        assert!(matches!(err, PlaybackError::NetworkUnavailable { .. }));
+
+        let http_bad_get_json = Arc::new(MockHttpClient::with_responses(vec![ok_json("{bad")]));
+        assert!(matches!(
+            LrclibProvider::new(http_bad_get_json).fetch_lyrics_payload(&track),
+            Err(PlaybackError::NetworkUnavailable { .. })
+        ));
+
+        let http_bad_search_json = Arc::new(MockHttpClient::with_responses(vec![
+            status_response(404, vec![]),
+            ok_json("{bad"),
+        ]));
+        assert!(matches!(
+            LrclibProvider::new(http_bad_search_json).fetch_lyrics_payload(&track),
+            Err(PlaybackError::NetworkUnavailable { .. })
+        ));
+
+        // Out-of-tolerance duration on /api/get falls back to /api/search
+        let http_wrong_dur = Arc::new(MockHttpClient::with_responses(vec![
+            ok_json(r#"{"syncedLyrics":"[00:01.00]Wrong","plainLyrics":null,"duration":100.0}"#),
+            ok_json(
+                r#"[{"syncedLyrics":"[00:02.00]Right","plainLyrics":"Plain","duration":337.0}]"#,
+            ),
+        ]));
+        let res = LrclibProvider::new(http_wrong_dur)
+            .fetch_lyrics_payload(&track)
+            .unwrap();
+        assert_eq!(res.kind, LyricsKind::Synced);
+        assert_eq!(res.lines[0].text, "Right");
     }
 }

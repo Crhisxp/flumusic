@@ -108,6 +108,11 @@ class FakePlatformMediaBridge implements PlatformMediaBridge {
     return true;
   }
 
+  PickedFontFile? nextPickedFontFile;
+
+  @override
+  Future<PickedFontFile?> pickFontFile() async => nextPickedFontFile;
+
   @override
   Stream<PlatformMediaEvent> get events => eventsController.stream;
 }
@@ -148,6 +153,9 @@ class FakeFlumusicGateway implements FlumusicGateway {
     LyricsLine(startMs: BigInt.from(10000), text: 'Second lyric line'),
     LyricsLine(startMs: BigInt.from(20000), text: 'Third lyric line'),
   ];
+  LyricsKind lyricsKind = LyricsKind.synced;
+  LyricsSource lyricsSource = LyricsSource.lrclib;
+  int lyricsOffsetMs = 0;
 
   PlaybackState state = PlaybackState(
     status: PlaybackStatus.idle,
@@ -194,7 +202,30 @@ class FakeFlumusicGateway implements FlumusicGateway {
   Future<(List<LyricsLine>, LyricsSource)> getLyrics({
     required Track track,
   }) async {
-    return (lyricsLines, LyricsSource.lrclib);
+    return (lyricsLines, lyricsSource);
+  }
+
+  @override
+  Future<LyricsPayload> fetchLyrics({
+    required String trackId,
+    required String title,
+    required String artist,
+    required BigInt durationSecs,
+  }) async {
+    return LyricsPayload(
+      kind: lyricsLines.isEmpty ? LyricsKind.none : lyricsKind,
+      source: lyricsSource,
+      lines: lyricsLines,
+    );
+  }
+
+  @override
+  Future<int> getLyricsOffsetMs() async => lyricsOffsetMs;
+
+  @override
+  Future<int> setLyricsOffsetMs({required int offsetMs}) async {
+    lyricsOffsetMs = offsetMs.clamp(-1500, 1500);
+    return lyricsOffsetMs;
   }
 
   @override

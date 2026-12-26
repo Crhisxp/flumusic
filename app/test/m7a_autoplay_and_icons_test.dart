@@ -93,6 +93,9 @@ class _FakeBridge implements PlatformMediaBridge {
   }
 
   @override
+  Future<PickedFontFile?> pickFontFile() async => null;
+
+  @override
   Stream<PlatformMediaEvent> get events => eventsController.stream;
 }
 
@@ -149,6 +152,26 @@ class _FakeGateway implements FlumusicGateway {
     required Track track,
   }) async =>
       (const <LyricsLine>[], LyricsSource.none);
+
+  @override
+  Future<LyricsPayload> fetchLyrics({
+    required String trackId,
+    required String title,
+    required String artist,
+    required BigInt durationSecs,
+  }) async =>
+      const LyricsPayload(
+        kind: LyricsKind.none,
+        source: LyricsSource.none,
+        lines: <LyricsLine>[],
+      );
+
+  @override
+  Future<int> getLyricsOffsetMs() async => 0;
+
+  @override
+  Future<int> setLyricsOffsetMs({required int offsetMs}) async =>
+      offsetMs.clamp(-1500, 1500);
 
   @override
   Future<void> addFavorite({required Track track}) async {}
@@ -704,24 +727,22 @@ void main() {
         200.0,
         scrollable: find.byType(Scrollable).first,
       );
-      await tester.ensureVisible(
-        find.text(
-          'El launcher puede tardar un par de segundos en actualizar el ícono.',
-        ),
-      );
+      await tester.ensureVisible(appearanceFinder);
       await tester.pumpAndSettle();
 
       expect(appearanceFinder, findsOneWidget);
       expect(find.text('Vinilo'), findsOneWidget);
       expect(find.text('Casete'), findsOneWidget);
       expect(find.text('Banana'), findsOneWidget);
-      expect(
-        find.text(
-          'El launcher puede tardar un par de segundos en actualizar el ícono.',
-        ),
-        findsOneWidget,
+      final Finder noticeFinder = find.text(
+        'El launcher puede tardar un par de segundos en actualizar el ícono.',
       );
+      await tester.ensureVisible(noticeFinder);
+      await tester.pumpAndSettle();
+      expect(noticeFinder, findsOneWidget);
 
+      await tester.ensureVisible(find.text('Casete'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Casete'));
       await tester.pumpAndSettle();
       expect(selected, AppIconOption.cassette);
