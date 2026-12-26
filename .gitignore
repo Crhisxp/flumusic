@@ -24,7 +24,9 @@ app/coverage/
 # Android / Gradle / Signing secrets
 *.jks
 *.keystore
+app/android/key.properties
 key.properties
+SHA256SUMS.txt
 local.properties
 app/android/.gradle/
 app/android/captures/
