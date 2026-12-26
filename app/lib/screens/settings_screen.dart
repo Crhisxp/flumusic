@@ -26,14 +26,15 @@ extension _StreamingQualityOptionX on StreamingQualityOption {
 
 /// Launcher app icon styles offered in [SettingsScreen].
 enum AppIconOption {
-  vinyl('vinyl', 'Vinilo'),
-  cassette('cassette', 'Casete'),
-  banana('banana', 'Banana');
+  vinyl('vinyl', 'Vinilo', 'assets/icons/ic_launcher_vinyl.png'),
+  cassette('cassette', 'Casete', 'assets/icons/ic_launcher_cassette.png'),
+  banana('banana', 'Banana', 'assets/icons/ic_launcher_banana.png');
 
-  const AppIconOption(this.iconKey, this.label);
+  const AppIconOption(this.iconKey, this.label, this.previewAssetPath);
 
   final String iconKey;
   final String label;
+  final String previewAssetPath;
 
   static AppIconOption fromIconKey(String key) {
     return switch (key) {
@@ -720,8 +721,28 @@ class _AppIconCard extends StatelessWidget {
                       height: 56.0,
                       child: ClipRRect(
                         borderRadius: BorderRadius.circular(14.0),
-                        child: CustomPaint(
-                          painter: _AppIconPreviewPainter(option),
+                        child: ColoredBox(
+                          color: const Color(0xFFF4F1EA),
+                          child: Image.asset(
+                            option.previewAssetPath,
+                            width: 56.0,
+                            height: 56.0,
+                            fit: BoxFit.cover,
+                            filterQuality: FilterQuality.medium,
+                            errorBuilder: (
+                              BuildContext context,
+                              Object error,
+                              StackTrace? stackTrace,
+                            ) {
+                              return const Center(
+                                child: Icon(
+                                  Icons.music_note_rounded,
+                                  size: 26.0,
+                                  color: Color(0xFF161513),
+                                ),
+                              );
+                            },
+                          ),
                         ),
                       ),
                     ),
@@ -768,236 +789,4 @@ class _AppIconCard extends StatelessWidget {
       ),
     );
   }
-}
-
-class _AppIconPreviewPainter extends CustomPainter {
-  const _AppIconPreviewPainter(this.option);
-
-  final AppIconOption option;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final Rect bounds = Offset.zero & size;
-    switch (option) {
-      case AppIconOption.vinyl:
-        _paintVinyl(canvas, bounds, size);
-      case AppIconOption.cassette:
-        _paintCassette(canvas, bounds, size);
-      case AppIconOption.banana:
-        _paintBanana(canvas, bounds, size);
-    }
-  }
-
-  void _paintVinyl(Canvas canvas, Rect bounds, Size size) {
-    canvas.drawRect(
-      bounds,
-      Paint()
-        ..shader = const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: <Color>[Color(0xFF1F1014), Color(0xFF0A090B)],
-        ).createShader(bounds),
-    );
-    final Offset center = size.center(Offset.zero);
-    final double discRadius = size.width * 0.39;
-
-    // Crimson ambient glow
-    canvas.drawCircle(
-      center,
-      discRadius * 1.12,
-      Paint()
-        ..color = const Color(0x55E11D48)
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 8.0),
-    );
-    // Vinyl body
-    canvas.drawCircle(center, discRadius, Paint()..color = const Color(0xFF141418));
-    // Grooves
-    final Paint groovePaint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 0.8
-      ..color = const Color(0x33FFFFFF);
-    canvas.drawCircle(center, discRadius * 0.82, groovePaint);
-    canvas.drawCircle(center, discRadius * 0.68, groovePaint);
-    canvas.drawCircle(center, discRadius * 0.54, groovePaint);
-    // Subtle sheen arc
-    canvas.drawArc(
-      Rect.fromCircle(center: center, radius: discRadius * 0.74),
-      -2.2,
-      0.9,
-      false,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.6
-        ..strokeCap = StrokeCap.round
-        ..color = const Color(0x28FFFFFF),
-    );
-    // Crimson center label
-    canvas.drawCircle(
-      center,
-      discRadius * 0.38,
-      Paint()
-        ..shader = const RadialGradient(
-          colors: <Color>[Color(0xFFFF3B6B), Color(0xFF9F1239)],
-        ).createShader(Rect.fromCircle(center: center, radius: discRadius * 0.38)),
-    );
-    // Spindle hole
-    canvas.drawCircle(
-      center,
-      discRadius * 0.1,
-      Paint()..color = const Color(0xFF0A090B),
-    );
-  }
-
-  void _paintCassette(Canvas canvas, Rect bounds, Size size) {
-    canvas.drawRect(
-      bounds,
-      Paint()
-        ..shader = const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: <Color>[Color(0xFF2B213A), Color(0xFF111019)],
-        ).createShader(bounds),
-    );
-    final RRect shell = RRect.fromRectAndRadius(
-      Rect.fromCenter(
-        center: size.center(Offset.zero),
-        width: size.width * 0.78,
-        height: size.height * 0.54,
-      ),
-      const Radius.circular(5.0),
-    );
-    canvas.drawRRect(shell, Paint()..color = const Color(0xFF252432));
-    canvas.drawRRect(
-      shell,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.1
-        ..color = const Color(0x44FFFFFF),
-    );
-    // Label band
-    final RRect labelRect = RRect.fromRectAndRadius(
-      Rect.fromLTWH(
-        shell.left + 3.5,
-        shell.top + 3.5,
-        shell.width - 7.0,
-        shell.height * 0.58,
-      ),
-      const Radius.circular(2.5),
-    );
-    canvas.drawRRect(labelRect, Paint()..color = const Color(0xFFF3ECE2));
-    // Retro accent stripes
-    canvas.drawRect(
-      Rect.fromLTWH(
-        labelRect.left,
-        labelRect.top + 2.0,
-        labelRect.width,
-        3.0,
-      ),
-      Paint()..color = const Color(0xFFFF6B35),
-    );
-    canvas.drawRect(
-      Rect.fromLTWH(
-        labelRect.left,
-        labelRect.top + 5.0,
-        labelRect.width,
-        2.0,
-      ),
-      Paint()..color = const Color(0xFFF7C548),
-    );
-    // Tape window
-    final RRect window = RRect.fromRectAndRadius(
-      Rect.fromCenter(
-        center: Offset(size.width * 0.5, labelRect.top + labelRect.height * 0.68),
-        width: labelRect.width * 0.68,
-        height: labelRect.height * 0.42,
-      ),
-      const Radius.circular(2.0),
-    );
-    canvas.drawRRect(window, Paint()..color = const Color(0xFF15141B));
-    // Reels
-    final Offset leftReel = Offset(window.left + window.width * 0.25, window.center.dy);
-    final Offset rightReel = Offset(window.right - window.width * 0.25, window.center.dy);
-    final Paint reelPaint = Paint()..color = const Color(0xFFF3ECE2);
-    final Paint holePaint = Paint()..color = const Color(0xFF15141B);
-    canvas.drawCircle(leftReel, 3.0, reelPaint);
-    canvas.drawCircle(leftReel, 1.4, holePaint);
-    canvas.drawCircle(rightReel, 3.0, reelPaint);
-    canvas.drawCircle(rightReel, 1.4, holePaint);
-    // Bottom trapezoid ridge
-    final Path bridge = Path()
-      ..moveTo(shell.left + 8.0, shell.bottom)
-      ..lineTo(shell.left + 11.0, shell.bottom - 5.5)
-      ..lineTo(shell.right - 11.0, shell.bottom - 5.5)
-      ..lineTo(shell.right - 8.0, shell.bottom)
-      ..close();
-    canvas.drawPath(bridge, Paint()..color = const Color(0xFF181722));
-  }
-
-  void _paintBanana(Canvas canvas, Rect bounds, Size size) {
-    canvas.drawRect(
-      bounds,
-      Paint()
-        ..shader = const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: <Color>[Color(0xFF2B2410), Color(0xFF12100B)],
-        ).createShader(bounds),
-    );
-    // Soft pop-art yellow glow
-    canvas.drawCircle(
-      size.center(Offset.zero),
-      size.width * 0.34,
-      Paint()
-        ..color = const Color(0x44FACC15)
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 8.0),
-    );
-    final double w = size.width;
-    final double h = size.height;
-    // Crescent banana silhouette
-    final Path banana = Path()
-      ..moveTo(w * 0.24, h * 0.72)
-      ..quadraticBezierTo(w * 0.54, h * 0.88, w * 0.77, h * 0.44)
-      ..quadraticBezierTo(w * 0.80, h * 0.32, w * 0.74, h * 0.21)
-      ..lineTo(w * 0.67, h * 0.24)
-      ..quadraticBezierTo(w * 0.67, h * 0.35, w * 0.62, h * 0.44)
-      ..quadraticBezierTo(w * 0.47, h * 0.69, w * 0.24, h * 0.66)
-      ..close();
-    canvas.drawPath(
-      banana,
-      Paint()
-        ..shader = const LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomLeft,
-          colors: <Color>[Color(0xFFFFEA55), Color(0xFFF5B700)],
-        ).createShader(bounds),
-    );
-    // Subtle dark highlight edge
-    final Path outline = Path()
-      ..moveTo(w * 0.28, h * 0.69)
-      ..quadraticBezierTo(w * 0.52, h * 0.76, w * 0.70, h * 0.40);
-    canvas.drawPath(
-      outline,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.4
-        ..strokeCap = StrokeCap.round
-        ..color = const Color(0x5592400E),
-    );
-    // Stem tip
-    canvas.drawCircle(
-      Offset(w * 0.72, h * 0.21),
-      2.6,
-      Paint()..color = const Color(0xFF5C4018),
-    );
-    // Bottom tip
-    canvas.drawCircle(
-      Offset(w * 0.23, h * 0.69),
-      2.0,
-      Paint()..color = const Color(0xFF5C4018),
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant _AppIconPreviewPainter oldDelegate) =>
-      oldDelegate.option != option;
 }

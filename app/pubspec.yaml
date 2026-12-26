@@ -18,3 +18,7 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/icons/ic_launcher_vinyl.png
+    - assets/icons/ic_launcher_cassette.png
+    - assets/icons/ic_launcher_banana.png
