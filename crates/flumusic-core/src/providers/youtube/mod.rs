@@ -1,11 +1,17 @@
+pub mod album;
 pub mod artist;
 pub mod client;
 pub mod innertube;
+pub mod music_search;
 pub mod radio;
 pub mod resilience;
 
 use crate::domain::{PlaybackError, ProviderId, SearchResult, StreamSource, Track, TrackId};
 
+pub use album::{
+    build_album_browse_payload, parse_album_browse_response, AlbumDetailResolver,
+    DEFAULT_ALBUM_CACHE_TTL_MS, DEFAULT_ALBUM_TIMEOUT_MS, MAX_ALBUM_CACHE_ENTRIES,
+};
 pub use artist::{
     build_artist_browse_payload, build_artist_search_payload, parse_artist_browse_response,
     parse_artist_search_browse_id, ArtistDetailResolver, ARTIST_SEARCH_PARAMS,
@@ -23,6 +29,12 @@ pub use innertube::{
     InnerTubeClient, PlayerResponseDiagnostics, DEFAULT_VISITOR_DATA_TTL_MS, INNERTUBE_BASE_URL,
     INNERTUBE_CASCADE, INNERTUBE_PLAYER_PATH, INNERTUBE_SEARCH_PATH, INNERTUBE_VISITOR_ID_PATH,
     YOUTUBE_SW_JS_DATA_PATH,
+};
+pub use music_search::{
+    build_music_search_payload, music_search_params, parse_music_search_response,
+    MusicSearchResolver, COUNTERPART_DURATION_TOLERANCE_MS, DEFAULT_MUSIC_SEARCH_TIMEOUT_MS,
+    MUSIC_SEARCH_ALBUMS_PARAMS, MUSIC_SEARCH_ARTISTS_PARAMS, MUSIC_SEARCH_SONGS_PARAMS,
+    MUSIC_SEARCH_VIDEOS_PARAMS,
 };
 pub use radio::{
     build_music_next_payload, build_music_next_request, build_radio_playlist_id,

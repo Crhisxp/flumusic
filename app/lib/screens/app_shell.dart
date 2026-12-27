@@ -16,6 +16,7 @@ import '../widgets/lyrics_appearance_sheet.dart';
 import '../widgets/mini_player.dart';
 import '../widgets/state_views.dart';
 import '../widgets/track_actions_sheet.dart';
+import 'album_screen.dart';
 import 'artist_screen.dart';
 import 'home_screen.dart';
 import 'library_screen.dart';
@@ -135,6 +136,12 @@ class _AppShellState extends State<AppShell> {
                     controller.isFavorite(currentTrack.id),
                 autoplayEnabled: controller.autoplayEnabled,
                 isLoadingAutoplay: controller.isPreloadingAutoplay,
+                mediaMode: controller.activeMediaMode,
+                isSwitchingMediaMode: controller.isSwitchingMediaMode,
+                videoThumbnailUrl: controller.videoPreviewThumbnailUrl,
+                mediaModeNotice: controller.mediaModeNotice,
+                onSwitchMediaMode: (PlaybackMediaMode mode) =>
+                    unawaited(controller.switchMediaMode(mode)),
                 ambientColor: widget.ambientColor,
                 ambientPalette: controller.currentPalette,
                 isPowerSaveMode: controller.isPowerSaveMode,
@@ -236,8 +243,64 @@ class _AppShellState extends State<AppShell> {
                   unawaited(controller.playTracks(tracks, startIndex: 0)),
               onTrackTap: (List<Track> tracks, int index) =>
                   unawaited(controller.playTracks(tracks, startIndex: index)),
+              onAlbumTap: (ArtistAlbum album) => _openWiredAlbum(
+                artistContext,
+                controller,
+                browseId: album.id,
+                title: album.title,
+                artist: artistName,
+                artworkUrl: album.artworkUrl,
+              ),
               onVideoTap: (Track video) =>
-                  unawaited(controller.playTrack(video)),
+                  unawaited(controller.playVideoTrack(video)),
+              isPowerSaveMode: controller.isPowerSaveMode,
+              ambientPalette: controller.currentPalette,
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  void _openWiredAlbum(
+    BuildContext context,
+    FlumusicController controller, {
+    required String browseId,
+    String? title,
+    String? artist,
+    String? artworkUrl,
+  }) {
+    final bool disableAnimations =
+        MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    Navigator.of(context).push(
+      PageRouteBuilder<void>(
+        transitionDuration:
+            disableAnimations ? Duration.zero : FlumusicMotion.surfaceEnter,
+        reverseTransitionDuration:
+            disableAnimations ? Duration.zero : FlumusicMotion.surfaceExit,
+        pageBuilder: (context, animation, secondaryAnimation) =>
+            ListenableBuilder(
+          listenable: controller,
+          builder: (BuildContext albumContext, _) {
+            return AlbumScreen(
+              browseId: browseId,
+              initialTitle: title,
+              initialArtist: artist,
+              initialArtworkUrl: artworkUrl,
+              fetchAlbumDetail: controller.fetchAlbumDetail,
+              onPlayAll: (List<Track> tracks) =>
+                  unawaited(controller.playTracks(tracks, startIndex: 0)),
+              onShufflePlay: (List<Track> tracks) =>
+                  unawaited(controller.playTracksShuffled(tracks)),
+              onTrackTap: (List<Track> tracks, int index) =>
+                  unawaited(controller.playTracks(tracks, startIndex: index)),
+              onArtistTap: (String artistName, String? artistBrowseId) =>
+                  _openWiredArtist(
+                albumContext,
+                controller,
+                artistName,
+                browseId: artistBrowseId,
+              ),
               isPowerSaveMode: controller.isPowerSaveMode,
               ambientPalette: controller.currentPalette,
             );
@@ -750,6 +813,7 @@ class _AppShellState extends State<AppShell> {
                     initialQuery: controller.searchQuery,
                     initialFilter: controller.searchFilter,
                     searchResult: controller.searchResult,
+                    musicSearchResult: controller.musicSearchResult,
                     recentQueries: controller.recentQueries,
                     errorMessage: controller.searchErrorMessage ??
                         'Could not complete your search. Check your connection and retry.',
@@ -764,6 +828,23 @@ class _AppShellState extends State<AppShell> {
                         _showWiredTrackActions(context, controller, track),
                     onArtistTap: (String artist) =>
                         _openWiredArtist(context, controller, artist),
+                    onArtistItemTap: (ArtistSearchItem artist) =>
+                        _openWiredArtist(
+                      context,
+                      controller,
+                      artist.name,
+                      browseId: artist.browseId,
+                    ),
+                    onAlbumTap: (AlbumSearchItem album) => _openWiredAlbum(
+                      context,
+                      controller,
+                      browseId: album.browseId,
+                      title: album.title,
+                      artist: album.artist,
+                      artworkUrl: album.artworkUrl,
+                    ),
+                    onVideoTap: (Track video) =>
+                        unawaited(controller.playVideoTrack(video)),
                   )
                 : SearchScreen(
                     contentPadding: contentPadding,

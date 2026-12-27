@@ -36,6 +36,11 @@ class NowPlayingScreen extends StatefulWidget {
     this.isFavorite = false,
     this.autoplayEnabled = false,
     this.isLoadingAutoplay = false,
+    this.mediaMode = PlaybackMediaMode.song,
+    this.isSwitchingMediaMode = false,
+    this.videoThumbnailUrl,
+    this.mediaModeNotice,
+    this.onSwitchMediaMode,
     this.qualityBadgeOverride,
     this.ambientColor,
     this.ambientPalette,
@@ -79,6 +84,11 @@ class NowPlayingScreen extends StatefulWidget {
   final bool isFavorite;
   final bool autoplayEnabled;
   final bool isLoadingAutoplay;
+  final PlaybackMediaMode mediaMode;
+  final bool isSwitchingMediaMode;
+  final String? videoThumbnailUrl;
+  final String? mediaModeNotice;
+  final ValueChanged<PlaybackMediaMode>? onSwitchMediaMode;
   final String? qualityBadgeOverride;
   final Color? ambientColor;
   final AlbumPalette? ambientPalette;
@@ -393,11 +403,38 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
+                    if (widget.onSwitchMediaMode != null) ...<Widget>[
+                      Center(
+                        child: _MediaModeToggle(
+                          mediaMode: widget.mediaMode,
+                          isSwitching: widget.isSwitchingMediaMode,
+                          onSwitch: widget.onSwitchMediaMode!,
+                        ),
+                      ),
+                      if (widget.mediaModeNotice != null &&
+                          widget.mediaModeNotice!.trim().isNotEmpty) ...<Widget>[
+                        const SizedBox(height: FlumusicSpacing.xs),
+                        Center(
+                          child: _MediaModeNotice(
+                            message: widget.mediaModeNotice!,
+                          ),
+                        ),
+                      ],
+                      SizedBox(
+                        height: isCompactHeight
+                            ? FlumusicSpacing.sm
+                            : FlumusicSpacing.md,
+                      ),
+                    ],
                     Center(
                       child: RepaintBoundary(
                         child: _ArtworkFrame(
-                          artworkUrl: track.artworkUrl,
+                          artworkUrl: widget.mediaMode == PlaybackMediaMode.video
+                              ? (widget.videoThumbnailUrl ?? track.artworkUrl)
+                              : track.artworkUrl,
                           size: artworkSize,
+                          isVideoMode:
+                              widget.mediaMode == PlaybackMediaMode.video,
                         ),
                       ),
                     ),
@@ -526,28 +563,162 @@ class _TopBar extends StatelessWidget {
   }
 }
 
+class _MediaModeToggle extends StatelessWidget {
+  const _MediaModeToggle({
+    required this.mediaMode,
+    required this.isSwitching,
+    required this.onSwitch,
+  });
+
+  final PlaybackMediaMode mediaMode;
+  final bool isSwitching;
+  final ValueChanged<PlaybackMediaMode> onSwitch;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      key: const ValueKey<String>('now_playing_media_mode_toggle'),
+      padding: const EdgeInsets.all(3.0),
+      decoration: BoxDecoration(
+        color: FlumusicColors.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(FlumusicRadius.full),
+        border: Border.all(color: FlumusicColors.glassBorder),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          _MediaModeSegment(
+            label: 'Canción',
+            selected: mediaMode == PlaybackMediaMode.song,
+            onTap: () => onSwitch(PlaybackMediaMode.song),
+          ),
+          _MediaModeSegment(
+            label: 'Video',
+            selected: mediaMode == PlaybackMediaMode.video,
+            onTap: () => onSwitch(PlaybackMediaMode.video),
+          ),
+          if (isSwitching)
+            const Padding(
+              padding: EdgeInsets.only(left: 6.0, right: 6.0),
+              child: SizedBox(
+                width: 14.0,
+                height: 14.0,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2.0,
+                  color: FlumusicColors.accent,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MediaModeSegment extends StatelessWidget {
+  const _MediaModeSegment({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      selected: selected,
+      button: true,
+      label: label,
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(FlumusicRadius.full),
+          onTap: onTap,
+          child: AnimatedContainer(
+            duration: FlumusicMotion.stateChange,
+            curve: FlumusicMotion.stateChangeCurve,
+            padding: const EdgeInsets.symmetric(
+              horizontal: 14.0,
+              vertical: 6.0,
+            ),
+            decoration: BoxDecoration(
+              color: selected ? FlumusicColors.primary : Colors.transparent,
+              borderRadius: BorderRadius.circular(FlumusicRadius.full),
+            ),
+            child: Text(
+              label,
+              style: FlumusicTypography.labelSm.copyWith(
+                color: selected
+                    ? FlumusicColors.onPrimary
+                    : FlumusicColors.onSurfaceVariant,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _MediaModeNotice extends StatelessWidget {
+  const _MediaModeNotice({required this.message});
+
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      key: const ValueKey<String>('now_playing_media_mode_notice'),
+      padding: const EdgeInsets.symmetric(
+        horizontal: FlumusicSpacing.sm + 4.0,
+        vertical: FlumusicSpacing.xs,
+      ),
+      decoration: BoxDecoration(
+        color: FlumusicColors.surfaceContainer.withValues(alpha: 0.9),
+        borderRadius: BorderRadius.circular(FlumusicRadius.full),
+        border: Border.all(color: FlumusicColors.glassBorder),
+      ),
+      child: Text(
+        message,
+        textAlign: TextAlign.center,
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+        style: FlumusicTypography.labelSm.copyWith(
+          color: FlumusicColors.onSurfaceVariant,
+        ),
+      ),
+    );
+  }
+}
+
 class _ArtworkFrame extends StatelessWidget {
   const _ArtworkFrame({
     required this.artworkUrl,
     required this.size,
+    this.isVideoMode = false,
   });
 
   final String? artworkUrl;
   final double size;
+  final bool isVideoMode;
 
   @override
   Widget build(BuildContext context) {
     final BorderRadius radius = BorderRadius.circular(FlumusicRadius.xl);
     final String? url = artworkUrl;
     final bool hasUrl = url != null && url.trim().isNotEmpty;
+    final double aspectRatio = isVideoMode ? (16.0 / 9.0) : 1.0;
 
     return ConstrainedBox(
       constraints: BoxConstraints(
-        maxWidth: size,
+        maxWidth: isVideoMode ? size * 1.15 : size,
         maxHeight: size,
       ),
       child: AspectRatio(
-        aspectRatio: 1.0,
+        aspectRatio: aspectRatio,
         child: DecoratedBox(
           decoration: BoxDecoration(
             borderRadius: radius,
@@ -561,19 +732,58 @@ class _ArtworkFrame extends StatelessWidget {
           ),
           child: ClipRRect(
             borderRadius: radius,
-            child: hasUrl
-                ? Image.network(
-                    url,
-                    fit: BoxFit.cover,
-                    errorBuilder: (
-                      BuildContext context,
-                      Object error,
-                      StackTrace? stackTrace,
-                    ) {
-                      return const _ArtworkPlaceholder();
-                    },
-                  )
-                : const _ArtworkPlaceholder(),
+            child: Stack(
+              fit: StackFit.expand,
+              children: <Widget>[
+                hasUrl
+                    ? Image.network(
+                        url,
+                        fit: BoxFit.cover,
+                        errorBuilder: (
+                          BuildContext context,
+                          Object error,
+                          StackTrace? stackTrace,
+                        ) {
+                          return const _ArtworkPlaceholder();
+                        },
+                      )
+                    : const _ArtworkPlaceholder(),
+                if (isVideoMode)
+                  Positioned(
+                    right: FlumusicSpacing.sm,
+                    bottom: FlumusicSpacing.sm,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8.0,
+                        vertical: 3.0,
+                      ),
+                      decoration: BoxDecoration(
+                        color: FlumusicColors.obsidian.withValues(alpha: 0.78),
+                        borderRadius: BorderRadius.circular(FlumusicRadius.sm),
+                        border: Border.all(color: FlumusicColors.glassBorder),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          const Icon(
+                            Icons.videocam_rounded,
+                            size: 12.0,
+                            color: FlumusicColors.onSurface,
+                          ),
+                          const SizedBox(width: 4.0),
+                          Text(
+                            'Video',
+                            style: FlumusicTypography.labelSm.copyWith(
+                              color: FlumusicColors.onSurface,
+                              fontSize: 10.0,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
+            ),
           ),
         ),
       ),

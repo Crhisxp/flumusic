@@ -7,8 +7,9 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use flumusic_core::domain::{
-    LyricsKind, LyricsLine, LyricsPayload, LyricsSource, LyricsWord, PlaybackError, ProviderId,
-    SearchResult, StreamSource, Track, TrackId,
+    LyricsKind, LyricsLine, LyricsPayload, LyricsSource, LyricsWord, MusicSearchFilter,
+    MusicSearchItemKind, PlaybackError, PlaybackMediaMode, ProviderId, SearchResult, StreamSource,
+    Track, TrackId,
 };
 use flumusic_core::providers::{
     AudioSourceProvider, CompositeLyricsProvider, HttpClient, HttpRequest, HttpResponse,
@@ -16,10 +17,10 @@ use flumusic_core::providers::{
 };
 use flumusic_core::storage::{MetadataSyncProvider, SqliteMetadataStore, LYRICS_CACHE_TTL_MS};
 use flumusic_ffi::api::{
-    fetch_artist_detail, fetch_autoplay_suggestions, fetch_lyrics, get_lyrics_offset_ms,
-    import_playlist_from_url, is_autoplay_enabled, list_playlists, record_autoplay_skip,
-    record_track_listen_progress, resolve_track_artwork, set_autoplay_enabled,
-    set_lyrics_offset_ms,
+    fetch_album_detail, fetch_artist_detail, fetch_autoplay_suggestions, fetch_lyrics,
+    get_lyrics_offset_ms, import_playlist_from_url, is_autoplay_enabled, list_playlists,
+    record_autoplay_skip, record_track_listen_progress, resolve_track_artwork,
+    resolve_track_counterpart, search_music, set_autoplay_enabled, set_lyrics_offset_ms,
 };
 use flumusic_ffi::runtime::{
     with_runtime_result, FfiRuntime, MAX_CONCURRENT_LYRICS, MAX_CONCURRENT_SEARCHES,
@@ -990,4 +991,163 @@ fn ffi_api_fetch_artist_detail_parses_browse_and_falls_back_to_search() {
     assert_eq!(fallback.browse_id, None);
     assert_eq!(fallback.top_tracks.len(), 1);
     assert_eq!(fallback.top_tracks[0].id.external_id, "Fallback Artist");
+}
+
+#[test]
+fn ffi_api_search_music_album_detail_cache_and_track_counterpart() {
+    let _guard = GLOBAL_API_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    let db = TempDbPath::new("m7e_ffi");
+    let store: Arc<dyn MetadataSyncProvider> =
+        Arc::new(SqliteMetadataStore::open_file(db.as_str()).unwrap());
+    let audio: Arc<dyn AudioSourceProvider> = Arc::new(StubAudioSource::new(Duration::ZERO));
+    let lyrics: Arc<dyn LyricsProvider> = Arc::new(CountingLyricsProvider::new(Duration::ZERO));
+
+    let mock_http = Arc::new(ScriptedMockHttpClient::new(vec![
+        // 1. search_music(All)
+        Ok(HttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: r#"{
+                "contents": {
+                    "musicCardShelfRenderer": {
+                        "title": {"simpleText": "Daft Punk"},
+                        "subtitle": {"simpleText": "Artist • 18M monthly listeners"},
+                        "onTap": {"browseEndpoint": {"browseId": "UC_ffi_dp"}},
+                        "thumbnail": {"musicThumbnailRenderer": {"thumbnail": {"thumbnails": [{"url": "https://lh3.googleusercontent.com/dp=w120-h120-l90-rj"}]}}}
+                    },
+                    "musicShelfRenderer": {
+                        "title": {"simpleText": "Songs"},
+                        "contents": [{
+                            "musicResponsiveListItemRenderer": {
+                                "playlistItemData": {"videoId": "song-ffi-1"},
+                                "flexColumns": [
+                                    {"musicResponsiveListItemFlexColumnRenderer": {"text": {"simpleText": "Instant Crush"}}},
+                                    {"musicResponsiveListItemFlexColumnRenderer": {"text": {"simpleText": "Daft Punk • RAM • 5:37"}}}
+                                ],
+                                "thumbnail": {"musicThumbnailRenderer": {"thumbnail": {"thumbnails": [{"url": "https://lh3.googleusercontent.com/ic=w120-h120-l90-rj"}]}}}
+                            }
+                        }]
+                    }
+                }
+            }"#.to_string(),
+        }),
+        // 2. fetch_album_detail (1st call -> network; 2nd call -> cache hit)
+        Ok(HttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: r#"{
+                "header": {
+                    "musicResponsiveHeaderRenderer": {
+                        "title": {"simpleText": "Random Access Memories"},
+                        "straplineTextOne": {"runs": [{"text": "Daft Punk", "navigationEndpoint": {"browseEndpoint": {"browseId": "UC_ffi_dp"}}}]},
+                        "subtitle": {"simpleText": "Album • 2013"},
+                        "thumbnail": {"musicThumbnailRenderer": {"thumbnail": {"thumbnails": [{"url": "https://lh3.googleusercontent.com/ram=w120-h120-l90-rj"}]}}}
+                    }
+                },
+                "contents": {
+                    "musicShelfRenderer": {
+                        "contents": [{
+                            "musicResponsiveListItemRenderer": {
+                                "playlistItemData": {"videoId": "song-ffi-1"},
+                                "flexColumns": [
+                                    {"musicResponsiveListItemFlexColumnRenderer": {"text": {"simpleText": "Instant Crush"}}}
+                                ],
+                                "fixedColumns": [
+                                    {"musicResponsiveListItemFixedColumnRenderer": {"text": {"simpleText": "5:37"}}}
+                                ]
+                            }
+                        }]
+                    }
+                }
+            }"#.to_string(),
+        }),
+        // 3. resolve_track_counterpart(Video)
+        Ok(HttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: r#"{
+                "contents": {
+                    "musicShelfRenderer": {
+                        "title": {"simpleText": "Videos"},
+                        "contents": [{
+                            "musicResponsiveListItemRenderer": {
+                                "playlistItemData": {"videoId": "video-ffi-1"},
+                                "flexColumns": [
+                                    {"musicResponsiveListItemFlexColumnRenderer": {"text": {"simpleText": "Instant Crush (Official Video)"}}},
+                                    {"musicResponsiveListItemFlexColumnRenderer": {"text": {"simpleText": "Daft Punk • 5:39"}}}
+                                ],
+                                "thumbnail": {"musicThumbnailRenderer": {"thumbnail": {"thumbnails": [{"url": "https://i.ytimg.com/vi/video-ffi-1/hqdefault.jpg"}]}}}
+                            }
+                        }]
+                    }
+                }
+            }"#.to_string(),
+        }),
+        // 4. resolve_track_counterpart(Song) -> network error returns Ok(None) cleanly
+        Err(PlaybackError::NetworkUnavailable {
+            detail: "offline".to_string(),
+            recoverable: true,
+        }),
+        // 5. Fallback for Song counterpart when WEB_REMIX failed -> StubAudioSource has wrong title -> Ok(None)
+    ]));
+
+    with_runtime_result(|rt| {
+        rt.configure_providers(store, audio, lyrics);
+        rt.set_http_client(mock_http);
+        Ok(())
+    })
+    .unwrap();
+
+    // 1. search_music
+    let search_res = search_music("daft punk".to_string(), MusicSearchFilter::All).unwrap();
+    let top = search_res.top_result.unwrap();
+    assert_eq!(top.kind, MusicSearchItemKind::Artist);
+    assert_eq!(
+        top.artwork_url.as_deref(),
+        Some("https://lh3.googleusercontent.com/dp=w600-h600-l90-rj")
+    );
+    assert_eq!(search_res.songs.len(), 1);
+    assert_eq!(search_res.songs[0].id.external_id, "song-ffi-1");
+
+    // 2. fetch_album_detail + in-memory cache hit on second call
+    let album1 = fetch_album_detail("MPREb_ffi_ram".to_string()).unwrap();
+    assert_eq!(album1.title, "Random Access Memories");
+    assert_eq!(album1.artist_browse_id.as_deref(), Some("UC_ffi_dp"));
+    assert_eq!(album1.year.as_deref(), Some("2013"));
+    assert_eq!(album1.tracks.len(), 1);
+    assert_eq!(album1.tracks[0].artwork_url, album1.artwork_url);
+
+    let album2 = fetch_album_detail("MPREb_ffi_ram".to_string()).unwrap();
+    assert_eq!(album2, album1);
+
+    // 3. resolve_track_counterpart (Song -> Video)
+    let song = Track {
+        id: TrackId {
+            provider: ProviderId::YouTube,
+            external_id: "song-ffi-1".to_string(),
+        },
+        title: "Instant Crush".to_string(),
+        artist: "Daft Punk".to_string(),
+        album: Some("Random Access Memories".to_string()),
+        duration_ms: 337_000,
+        artwork_url: album1.artwork_url,
+        explicit: false,
+    };
+    let counterpart = resolve_track_counterpart(song.clone(), PlaybackMediaMode::Video)
+        .unwrap()
+        .unwrap();
+    assert_eq!(counterpart.mode, PlaybackMediaMode::Video);
+    assert_eq!(counterpart.track.id.external_id, "video-ffi-1");
+    assert_eq!(
+        counterpart.video_thumbnail_url.as_deref(),
+        Some("https://i.ytimg.com/vi/video-ffi-1/hqdefault.jpg")
+    );
+
+    // 4. resolve_track_counterpart on offline/mismatch returns Ok(None)
+    assert!(resolve_track_counterpart(song, PlaybackMediaMode::Song)
+        .unwrap()
+        .is_none());
 }

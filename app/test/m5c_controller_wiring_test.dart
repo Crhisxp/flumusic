@@ -199,6 +199,47 @@ class FakeFlumusicGateway implements FlumusicGateway {
   }
 
   @override
+  Future<MusicSearchResult> searchMusic({
+    required String query,
+    required MusicSearchFilter filter,
+  }) async {
+    final SearchResult r = await search(query: query);
+    return MusicSearchResult(
+      songs: r.tracks,
+      artists: r.artists
+          .map((String name) => ArtistSearchItem(name: name))
+          .toList(growable: false),
+      albums: r.albums
+          .map(
+            (String title) => AlbumSearchItem(
+              browseId: 'alb-$title',
+              title: title,
+              artist: '',
+              isSingle: false,
+            ),
+          )
+          .toList(growable: false),
+      videos: const <Track>[],
+    );
+  }
+
+  @override
+  Future<AlbumDetail> fetchAlbumDetail({required String browseId}) async =>
+      AlbumDetail(
+        browseId: browseId,
+        title: 'Album $browseId',
+        artist: 'Artist',
+        tracks: const <Track>[],
+      );
+
+  @override
+  Future<TrackCounterpart?> resolveTrackCounterpart({
+    required Track track,
+    required PlaybackMediaMode targetMode,
+  }) async =>
+      null;
+
+  @override
   Future<(List<LyricsLine>, LyricsSource)> getLyrics({
     required Track track,
   }) async {

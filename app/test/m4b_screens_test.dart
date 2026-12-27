@@ -297,23 +297,24 @@ void main() {
           ),
         );
 
-        expect(find.text('All'), findsOneWidget);
-        expect(find.text('Tracks'), findsAtLeastNWidgets(1));
-        expect(find.text('Artists'), findsAtLeastNWidgets(1));
-        expect(find.text('Albums'), findsAtLeastNWidgets(1));
+        expect(find.text('Todo'), findsOneWidget);
+        expect(find.text('Canciones'), findsAtLeastNWidgets(1));
+        expect(find.text('Artistas'), findsAtLeastNWidgets(1));
+        expect(find.text('Álbumes'), findsAtLeastNWidgets(1));
+        expect(find.text('Videos'), findsAtLeastNWidgets(1));
 
-        await tester.tap(find.text('Artists').first);
+        await tester.tap(find.text('Artistas').first);
         await tester.pump();
         expect(find.text('Cosmic Band'), findsOneWidget);
         expect(find.text('Solar Flare'), findsNothing);
         expect(find.text('Deep Space'), findsNothing);
 
-        await tester.tap(find.text('Albums').first);
+        await tester.tap(find.text('Álbumes').first);
         await tester.pump();
         expect(find.text('Deep Space'), findsOneWidget);
         expect(find.text('Cosmic Band'), findsNothing);
 
-        await tester.tap(find.text('Tracks').first);
+        await tester.tap(find.text('Canciones').first);
         await tester.pump();
         expect(find.text('Solar Flare'), findsOneWidget);
 

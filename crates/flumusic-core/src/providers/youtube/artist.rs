@@ -288,7 +288,7 @@ impl ArtistDetailResolver {
     }
 }
 
-fn browse_http_error(status: u16, _response: &HttpResponse) -> PlaybackError {
+pub(crate) fn browse_http_error(status: u16, _response: &HttpResponse) -> PlaybackError {
     if matches!(status, 403 | 404) {
         PlaybackError::SourceResolutionFailed {
             provider: ProviderId::YouTube,
@@ -424,7 +424,7 @@ fn extract_uc_browse_id_from_runs(text_obj: &Value) -> Option<String> {
     None
 }
 
-fn extract_uc_browse_id(endpoint: &Value) -> Option<String> {
+pub(crate) fn extract_uc_browse_id(endpoint: &Value) -> Option<String> {
     endpoint
         .get("browseEndpoint")
         .and_then(|b| b.get("browseId"))
@@ -432,7 +432,7 @@ fn extract_uc_browse_id(endpoint: &Value) -> Option<String> {
         .and_then(normalize_uc_browse_id)
 }
 
-fn normalize_uc_browse_id(raw: &str) -> Option<String> {
+pub(crate) fn normalize_uc_browse_id(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.starts_with("UC") && trimmed.len() > 2 {
         Some(trimmed.to_string())
@@ -983,7 +983,9 @@ fn parse_video_renderer_with_artist(
     })
 }
 
-fn extract_music_item_video_id(renderer: &serde_json::Map<String, Value>) -> Option<String> {
+pub(crate) fn extract_music_item_video_id(
+    renderer: &serde_json::Map<String, Value>,
+) -> Option<String> {
     let direct = renderer
         .get("playlistItemData")
         .and_then(|d| d.get("videoId"))
@@ -1051,7 +1053,7 @@ fn has_watch_endpoint(renderer: &serde_json::Map<String, Value>) -> bool {
     extract_two_row_video_id(renderer).is_some()
 }
 
-fn extract_text_or_str(value: &Value) -> Option<String> {
+pub(crate) fn extract_text_or_str(value: &Value) -> Option<String> {
     value
         .as_str()
         .map(str::trim)
@@ -1060,7 +1062,7 @@ fn extract_text_or_str(value: &Value) -> Option<String> {
         .or_else(|| extract_text(value))
 }
 
-fn extract_thumbnail_url(value: &Value) -> Option<String> {
+pub(crate) fn extract_thumbnail_url(value: &Value) -> Option<String> {
     extract_thumbnail_url_with_shape(value).map(|(url, _)| url)
 }
 
@@ -1072,8 +1074,12 @@ fn extract_thumbnail_url_with_shape(value: &Value) -> Option<(String, bool)> {
         .and_then(Value::as_array)
         .or_else(|| value.get("thumbnails").and_then(Value::as_array))?;
 
-    let last = thumbnails.last()?;
-    let url = last
+    let best = thumbnails.iter().max_by_key(|thumb| {
+        let w = thumb.get("width").and_then(Value::as_u64).unwrap_or(0);
+        let h = thumb.get("height").and_then(Value::as_u64).unwrap_or(0);
+        w.saturating_mul(h)
+    })?;
+    let url = best
         .get("url")
         .and_then(Value::as_str)
         .map(str::trim)
@@ -1081,8 +1087,8 @@ fn extract_thumbnail_url_with_shape(value: &Value) -> Option<(String, bool)> {
         .to_string();
 
     let is_square = match (
-        last.get("width").and_then(Value::as_u64),
-        last.get("height").and_then(Value::as_u64),
+        best.get("width").and_then(Value::as_u64),
+        best.get("height").and_then(Value::as_u64),
     ) {
         (Some(w), Some(h)) if w > 0 && h > 0 => w == h,
         _ => upgrade_square_artwork_url(&url).is_some(),
@@ -1091,11 +1097,11 @@ fn extract_thumbnail_url_with_shape(value: &Value) -> Option<(String, bool)> {
     Some((url, is_square))
 }
 
-fn upgrade_if_square(url: String) -> String {
+pub(crate) fn upgrade_if_square(url: String) -> String {
     upgrade_square_artwork_url(&url).unwrap_or(url)
 }
 
-fn has_explicit_badge(renderer: &serde_json::Map<String, Value>) -> bool {
+pub(crate) fn has_explicit_badge(renderer: &serde_json::Map<String, Value>) -> bool {
     renderer
         .get("badges")
         .and_then(Value::as_array)
@@ -1127,7 +1133,7 @@ fn has_explicit_badge(renderer: &serde_json::Map<String, Value>) -> bool {
         })
 }
 
-fn is_stats_segment(segment: &str) -> bool {
+pub(crate) fn is_stats_segment(segment: &str) -> bool {
     let lower = segment.trim().to_ascii_lowercase();
     lower.ends_with(" plays")
         || lower.ends_with(" play")
@@ -1138,7 +1144,7 @@ fn is_stats_segment(segment: &str) -> bool {
         || lower.ends_with(" subscribers")
 }
 
-fn is_videos_section(section_title: &str) -> bool {
+pub(crate) fn is_videos_section(section_title: &str) -> bool {
     let lower = section_title.to_ascii_lowercase();
     lower.contains("video") || lower.contains("vídeo")
 }
@@ -1151,7 +1157,7 @@ fn is_related_artists_section(section_title: &str) -> bool {
         || lower.contains("artistas similares")
 }
 
-fn indicates_single_or_ep(text: &str) -> bool {
+pub(crate) fn indicates_single_or_ep(text: &str) -> bool {
     text.split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|tok| !tok.is_empty())
         .any(|tok| {
@@ -1164,7 +1170,7 @@ fn indicates_single_or_ep(text: &str) -> bool {
         })
 }
 
-fn extract_year_from_subtitle(subtitle: &str) -> Option<String> {
+pub(crate) fn extract_year_from_subtitle(subtitle: &str) -> Option<String> {
     for segment in subtitle.split(" • ").map(str::trim) {
         if segment.len() == 4 && segment.bytes().all(|b| b.is_ascii_digit()) {
             if let Ok(year_num) = segment.parse::<u32>() {

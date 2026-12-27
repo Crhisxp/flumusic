@@ -5,7 +5,9 @@ pub mod types;
 pub use error::PlaybackError;
 pub use queue::AudioQueue;
 pub use types::{
-    ArtistAlbum, ArtistDetail, AudioCodec, AudioQuality, LyricsKind, LyricsLine, LyricsPayload,
-    LyricsSource, LyricsWord, PlaybackState, PlaybackStatus, Playlist, PlaylistImportReport,
-    ProviderId, RepeatMode, SearchResult, StreamSource, Track, TrackId,
+    AlbumDetail, AlbumSearchItem, ArtistAlbum, ArtistDetail, ArtistSearchItem, AudioCodec,
+    AudioQuality, LyricsKind, LyricsLine, LyricsPayload, LyricsSource, LyricsWord,
+    MusicSearchFilter, MusicSearchItemKind, MusicSearchResult, PlaybackMediaMode, PlaybackState,
+    PlaybackStatus, Playlist, PlaylistImportReport, ProviderId, RepeatMode, SearchResult,
+    StreamSource, TopSearchResult, Track, TrackCounterpart, TrackId,
 };

@@ -27,6 +27,7 @@ class ArtistScreen extends StatefulWidget {
     this.detail,
     this.onPlayAll,
     this.onTrackTap,
+    this.onAlbumTap,
     this.onVideoTap,
     this.isPowerSaveMode = false,
     this.ambientPalette,
@@ -38,6 +39,7 @@ class ArtistScreen extends StatefulWidget {
   final ArtistDetail? detail;
   final ValueChanged<List<Track>>? onPlayAll;
   final void Function(List<Track> tracks, int index)? onTrackTap;
+  final ValueChanged<ArtistAlbum>? onAlbumTap;
   final ValueChanged<Track>? onVideoTap;
   final bool isPowerSaveMode;
   final AlbumPalette? ambientPalette;
@@ -284,7 +286,13 @@ class _ArtistScreenState extends State<ArtistScreen> {
                       separatorBuilder: (_, __) =>
                           const SizedBox(width: FlumusicSpacing.md),
                       itemBuilder: (BuildContext context, int index) {
-                        return _AlbumCard(album: albums[index]);
+                        final ArtistAlbum album = albums[index];
+                        return _AlbumCard(
+                          album: album,
+                          onTap: widget.onAlbumTap != null
+                              ? () => widget.onAlbumTap!(album)
+                              : null,
+                        );
                       },
                     ),
                   ),
@@ -602,9 +610,13 @@ class _ArtistTrackRow extends StatelessWidget {
 }
 
 class _AlbumCard extends StatelessWidget {
-  const _AlbumCard({required this.album});
+  const _AlbumCard({
+    required this.album,
+    this.onTap,
+  });
 
   final ArtistAlbum album;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -612,7 +624,7 @@ class _AlbumCard extends StatelessWidget {
     final String? year = album.year?.trim();
     final bool hasYear = year != null && year.isNotEmpty;
 
-    return SizedBox(
+    final Widget card = SizedBox(
       width: 140.0,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -667,6 +679,23 @@ class _AlbumCard extends StatelessWidget {
             ],
           ),
         ],
+      ),
+    );
+
+    if (onTap == null) {
+      return card;
+    }
+
+    return Semantics(
+      button: true,
+      label: album.title,
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(FlumusicRadius.base),
+          onTap: onTap,
+          child: card,
+        ),
       ),
     );
   }

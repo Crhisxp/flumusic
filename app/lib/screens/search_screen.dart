@@ -13,9 +13,11 @@ enum SearchFilter {
   tracks,
   artists,
   albums,
+  videos,
 }
 
-/// Search screen (`SCR-02`) with glass search bar, filter pills, and results.
+/// Search screen (`SCR-02`) with glass search bar, filter pills, and grouped
+/// YouTube Music / Spotify style results.
 class SearchScreen extends StatefulWidget {
   const SearchScreen({
     super.key,
@@ -30,6 +32,7 @@ class SearchScreen extends StatefulWidget {
     this.initialQuery = '',
     this.initialFilter = SearchFilter.all,
     this.searchResult,
+    this.musicSearchResult,
     this.recentQueries = const <String>[],
     this.errorTitle = 'Search unavailable',
     this.errorMessage =
@@ -42,6 +45,9 @@ class SearchScreen extends StatefulWidget {
     this.onTrackTap,
     this.onTrackMenuTap,
     this.onArtistTap,
+    this.onArtistItemTap,
+    this.onAlbumTap,
+    this.onVideoTap,
     this.onRecentQueryTap,
   });
 
@@ -51,6 +57,7 @@ class SearchScreen extends StatefulWidget {
   final String initialQuery;
   final SearchFilter initialFilter;
   final SearchResult? searchResult;
+  final MusicSearchResult? musicSearchResult;
   final List<String> recentQueries;
   final String errorTitle;
   final String errorMessage;
@@ -62,6 +69,9 @@ class SearchScreen extends StatefulWidget {
   final ValueChanged<Track>? onTrackTap;
   final ValueChanged<Track>? onTrackMenuTap;
   final ValueChanged<String>? onArtistTap;
+  final ValueChanged<ArtistSearchItem>? onArtistItemTap;
+  final ValueChanged<AlbumSearchItem>? onAlbumTap;
+  final ValueChanged<Track>? onVideoTap;
   final ValueChanged<String>? onRecentQueryTap;
 
   @override
@@ -189,6 +199,11 @@ class _SearchScreenState extends State<SearchScreen> {
           isPowerSaveMode: widget.isPowerSaveMode,
         );
       case FlumusicViewState.active:
+        final MusicSearchResult? musicResult = widget.musicSearchResult;
+        if (musicResult != null) {
+          return _buildMusicResults(musicResult);
+        }
+
         final SearchResult? result = widget.searchResult;
         if (result == null) {
           return const FlumusicEmptyState(
@@ -224,7 +239,7 @@ class _SearchScreenState extends State<SearchScreen> {
           children: <Widget>[
             if (tracks.isNotEmpty) ...<Widget>[
               if (_selectedFilter == SearchFilter.all) ...<Widget>[
-                const Text('Tracks', style: FlumusicTypography.headlineMd),
+                const Text('Canciones', style: FlumusicTypography.headlineMd),
                 const SizedBox(height: FlumusicSpacing.sm),
               ],
               ...tracks.map(
@@ -238,7 +253,7 @@ class _SearchScreenState extends State<SearchScreen> {
                 const SizedBox(height: FlumusicSpacing.lg),
             ],
             if (artists.isNotEmpty) ...<Widget>[
-              const Text('Artists', style: FlumusicTypography.headlineMd),
+              const Text('Artistas', style: FlumusicTypography.headlineMd),
               const SizedBox(height: FlumusicSpacing.sm),
               ...artists.map(
                 (String artist) => _MetadataRow(
@@ -253,7 +268,7 @@ class _SearchScreenState extends State<SearchScreen> {
               if (albums.isNotEmpty) const SizedBox(height: FlumusicSpacing.lg),
             ],
             if (albums.isNotEmpty) ...<Widget>[
-              const Text('Albums', style: FlumusicTypography.headlineMd),
+              const Text('Álbumes', style: FlumusicTypography.headlineMd),
               const SizedBox(height: FlumusicSpacing.sm),
               ...albums.map(
                 (String album) => _MetadataRow(
@@ -265,6 +280,150 @@ class _SearchScreenState extends State<SearchScreen> {
             ],
           ],
         );
+    }
+  }
+
+  Widget _buildMusicResults(MusicSearchResult result) {
+    final bool isAll = _selectedFilter == SearchFilter.all;
+    final TopSearchResult? topResult = isAll ? result.topResult : null;
+    final List<ArtistSearchItem> artists =
+        (isAll || _selectedFilter == SearchFilter.artists)
+            ? result.artists
+            : const <ArtistSearchItem>[];
+    final List<Track> songs = (isAll || _selectedFilter == SearchFilter.tracks)
+        ? result.songs
+        : const <Track>[];
+    final List<AlbumSearchItem> albums =
+        (isAll || _selectedFilter == SearchFilter.albums)
+            ? result.albums
+            : const <AlbumSearchItem>[];
+    final List<Track> videos = (isAll || _selectedFilter == SearchFilter.videos)
+        ? result.videos
+        : const <Track>[];
+
+    final bool isEmpty = topResult == null &&
+        artists.isEmpty &&
+        songs.isEmpty &&
+        albums.isEmpty &&
+        videos.isEmpty;
+    if (isEmpty) {
+      return const FlumusicEmptyState(
+        icon: Icons.search_off_rounded,
+        title: 'No results found',
+        subtitle: 'Prueba con otro filtro o búsqueda.',
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        if (topResult != null) ...<Widget>[
+          const Text(
+            'Resultado principal',
+            style: FlumusicTypography.headlineMd,
+          ),
+          const SizedBox(height: FlumusicSpacing.sm),
+          _TopResultCard(
+            topResult: topResult,
+            isPowerSaveMode: widget.isPowerSaveMode,
+            onTap: () => _handleTopResultTap(topResult),
+          ),
+          const SizedBox(height: FlumusicSpacing.lg),
+        ],
+        if (artists.isNotEmpty) ...<Widget>[
+          const Text('Artistas', style: FlumusicTypography.headlineMd),
+          const SizedBox(height: FlumusicSpacing.sm),
+          ...artists.map(
+            (ArtistSearchItem artist) => _ArtistSearchRow(
+              artist: artist,
+              onTap: () => _handleArtistItemTap(artist),
+            ),
+          ),
+          if (songs.isNotEmpty || albums.isNotEmpty || videos.isNotEmpty)
+            const SizedBox(height: FlumusicSpacing.lg),
+        ],
+        if (songs.isNotEmpty) ...<Widget>[
+          const Text('Canciones', style: FlumusicTypography.headlineMd),
+          const SizedBox(height: FlumusicSpacing.sm),
+          ...songs.map(
+            (Track track) => _SearchTrackRow(
+              track: track,
+              onTap: () => widget.onTrackTap?.call(track),
+              onMenuTap: () => widget.onTrackMenuTap?.call(track),
+            ),
+          ),
+          if (albums.isNotEmpty || videos.isNotEmpty)
+            const SizedBox(height: FlumusicSpacing.lg),
+        ],
+        if (albums.isNotEmpty) ...<Widget>[
+          const Text('Álbumes', style: FlumusicTypography.headlineMd),
+          const SizedBox(height: FlumusicSpacing.sm),
+          ...albums.map(
+            (AlbumSearchItem album) => _AlbumSearchRow(
+              album: album,
+              onTap: widget.onAlbumTap != null
+                  ? () => widget.onAlbumTap!(album)
+                  : null,
+            ),
+          ),
+          if (videos.isNotEmpty) const SizedBox(height: FlumusicSpacing.lg),
+        ],
+        if (videos.isNotEmpty) ...<Widget>[
+          const Text('Videos', style: FlumusicTypography.headlineMd),
+          const SizedBox(height: FlumusicSpacing.sm),
+          ...videos.map(
+            (Track video) => _SearchVideoRow(
+              video: video,
+              onTap: () {
+                if (widget.onVideoTap != null) {
+                  widget.onVideoTap!(video);
+                } else {
+                  widget.onTrackTap?.call(video);
+                }
+              },
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  void _handleArtistItemTap(ArtistSearchItem artist) {
+    if (widget.onArtistItemTap != null) {
+      widget.onArtistItemTap!(artist);
+    } else {
+      widget.onArtistTap?.call(artist.name);
+    }
+  }
+
+  void _handleTopResultTap(TopSearchResult topResult) {
+    switch (topResult.kind) {
+      case MusicSearchItemKind.artist:
+        final ArtistSearchItem? artist = topResult.artist;
+        if (artist != null) {
+          _handleArtistItemTap(artist);
+        } else {
+          widget.onArtistTap?.call(topResult.title);
+        }
+      case MusicSearchItemKind.album:
+        final AlbumSearchItem? album = topResult.album;
+        if (album != null) {
+          widget.onAlbumTap?.call(album);
+        }
+      case MusicSearchItemKind.song:
+        final Track? track = topResult.track;
+        if (track != null) {
+          widget.onTrackTap?.call(track);
+        }
+      case MusicSearchItemKind.video:
+        final Track? video = topResult.track;
+        if (video != null) {
+          if (widget.onVideoTap != null) {
+            widget.onVideoTap!(video);
+          } else {
+            widget.onTrackTap?.call(video);
+          }
+        }
     }
   }
 }
@@ -338,13 +497,15 @@ class _SearchFilterRow extends StatelessWidget {
   static String _labelFor(SearchFilter filter) {
     switch (filter) {
       case SearchFilter.all:
-        return 'All';
+        return 'Todo';
       case SearchFilter.tracks:
-        return 'Tracks';
+        return 'Canciones';
       case SearchFilter.artists:
-        return 'Artists';
+        return 'Artistas';
       case SearchFilter.albums:
-        return 'Albums';
+        return 'Álbumes';
+      case SearchFilter.videos:
+        return 'Videos';
     }
   }
 
@@ -596,6 +757,476 @@ class _TrackArtwork extends StatelessWidget {
                 ) =>
                     const _ArtworkPlaceholder(),
               ),
+      ),
+    );
+  }
+}
+
+class _TopResultCard extends StatelessWidget {
+  const _TopResultCard({
+    required this.topResult,
+    required this.isPowerSaveMode,
+    required this.onTap,
+  });
+
+  final TopSearchResult topResult;
+  final bool isPowerSaveMode;
+  final VoidCallback onTap;
+
+  static String _badgeLabel(MusicSearchItemKind kind) {
+    switch (kind) {
+      case MusicSearchItemKind.artist:
+        return 'Artista';
+      case MusicSearchItemKind.song:
+        return 'Canción';
+      case MusicSearchItemKind.album:
+        return 'Álbum';
+      case MusicSearchItemKind.video:
+        return 'Video';
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final String? artworkUrl = topResult.artworkUrl ??
+        topResult.artist?.avatarUrl ??
+        topResult.album?.artworkUrl ??
+        topResult.track?.artworkUrl;
+
+    final Widget media;
+    switch (topResult.kind) {
+      case MusicSearchItemKind.artist:
+        media = _CircularArtistAvatar(avatarUrl: artworkUrl, size: 64.0);
+      case MusicSearchItemKind.video:
+        media = _VideoThumbnail(thumbnailUrl: artworkUrl, width: 96.0, height: 54.0);
+      case MusicSearchItemKind.song:
+      case MusicSearchItemKind.album:
+        media = _SquareSearchArtwork(
+          artworkUrl: artworkUrl,
+          size: 64.0,
+          fallbackIcon: topResult.kind == MusicSearchItemKind.album
+              ? Icons.album_rounded
+              : Icons.music_note_rounded,
+        );
+    }
+
+    return Semantics(
+      button: true,
+      label: '${_badgeLabel(topResult.kind)} ${topResult.title}',
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          key: const ValueKey<String>('search_top_result_card'),
+          borderRadius: BorderRadius.circular(FlumusicRadius.lg),
+          onTap: onTap,
+          child: GlassSurface(
+            borderRadius: FlumusicRadius.lg,
+            useBlur: false,
+            isPowerSaveMode: isPowerSaveMode,
+            padding: const EdgeInsets.all(FlumusicSpacing.md),
+            child: Row(
+              children: <Widget>[
+                media,
+                const SizedBox(width: FlumusicSpacing.md),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      _KindBadge(label: _badgeLabel(topResult.kind)),
+                      const SizedBox(height: FlumusicSpacing.xs),
+                      Text(
+                        topResult.title,
+                        style: FlumusicTypography.headlineMd,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      if (topResult.subtitle.trim().isNotEmpty)
+                        Text(
+                          topResult.subtitle,
+                          style: FlumusicTypography.bodySm,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: FlumusicSpacing.sm),
+                Icon(
+                  topResult.kind == MusicSearchItemKind.artist ||
+                          topResult.kind == MusicSearchItemKind.album
+                      ? Icons.chevron_right_rounded
+                      : Icons.play_circle_fill_rounded,
+                  color: FlumusicColors.accent,
+                  size: 32.0,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _KindBadge extends StatelessWidget {
+  const _KindBadge({required this.label});
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(
+        horizontal: 8.0,
+        vertical: 2.0,
+      ),
+      decoration: BoxDecoration(
+        color: FlumusicColors.surfaceContainer,
+        borderRadius: BorderRadius.circular(FlumusicRadius.full),
+        border: Border.all(color: FlumusicColors.glassBorder),
+      ),
+      child: Text(
+        label,
+        style: FlumusicTypography.labelSm.copyWith(
+          color: FlumusicColors.onSurfaceVariant,
+          fontSize: 10.0,
+        ),
+      ),
+    );
+  }
+}
+
+class _ArtistSearchRow extends StatelessWidget {
+  const _ArtistSearchRow({
+    required this.artist,
+    required this.onTap,
+  });
+
+  final ArtistSearchItem artist;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final String? subscribers = artist.subscribers?.trim();
+    final bool hasSubscribers = subscribers != null && subscribers.isNotEmpty;
+
+    return Semantics(
+      button: true,
+      label: artist.name,
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(FlumusicRadius.base),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: FlumusicSpacing.sm),
+            child: Row(
+              children: <Widget>[
+                _CircularArtistAvatar(avatarUrl: artist.avatarUrl, size: 48.0),
+                const SizedBox(width: FlumusicSpacing.md),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        artist.name,
+                        style: FlumusicTypography.titleMd,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      if (hasSubscribers)
+                        Text(
+                          subscribers,
+                          style: FlumusicTypography.bodySm,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                    ],
+                  ),
+                ),
+                const Icon(
+                  Icons.chevron_right_rounded,
+                  color: FlumusicColors.muted,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _AlbumSearchRow extends StatelessWidget {
+  const _AlbumSearchRow({
+    required this.album,
+    this.onTap,
+  });
+
+  final AlbumSearchItem album;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final String badge = album.isSingle ? 'Sencillo' : 'Álbum';
+    final String? year = album.year?.trim();
+    final String subtitle = <String>[
+      if (album.artist.trim().isNotEmpty) album.artist,
+      if (year != null && year.isNotEmpty) year,
+    ].join(' · ');
+
+    final Widget content = Padding(
+      padding: const EdgeInsets.symmetric(vertical: FlumusicSpacing.sm),
+      child: Row(
+        children: <Widget>[
+          _SquareSearchArtwork(
+            artworkUrl: album.artworkUrl,
+            size: 48.0,
+            fallbackIcon: Icons.album_rounded,
+          ),
+          const SizedBox(width: FlumusicSpacing.md),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  album.title,
+                  style: FlumusicTypography.titleMd,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: 2.0),
+                Row(
+                  children: <Widget>[
+                    _KindBadge(label: badge),
+                    if (subtitle.isNotEmpty) ...<Widget>[
+                      const SizedBox(width: FlumusicSpacing.xs + 2.0),
+                      Flexible(
+                        child: Text(
+                          subtitle,
+                          style: FlumusicTypography.bodySm,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (onTap == null) {
+      return content;
+    }
+    return Semantics(
+      button: true,
+      label: album.title,
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(FlumusicRadius.base),
+          onTap: onTap,
+          child: content,
+        ),
+      ),
+    );
+  }
+}
+
+class _SearchVideoRow extends StatelessWidget {
+  const _SearchVideoRow({
+    required this.video,
+    required this.onTap,
+  });
+
+  final Track video;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      type: MaterialType.transparency,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(FlumusicRadius.base),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: FlumusicSpacing.sm),
+          child: Row(
+            children: <Widget>[
+              _VideoThumbnail(
+                thumbnailUrl: video.artworkUrl,
+                width: 96.0,
+                height: 54.0,
+              ),
+              const SizedBox(width: FlumusicSpacing.md),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      video.title,
+                      style: FlumusicTypography.titleMd,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    Text(
+                      video.artist,
+                      style: FlumusicTypography.bodySm,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: FlumusicSpacing.sm),
+              Text(
+                _formatDuration(video.durationMs),
+                style: FlumusicTypography.tabular(FlumusicTypography.bodySm),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CircularArtistAvatar extends StatelessWidget {
+  const _CircularArtistAvatar({
+    required this.avatarUrl,
+    required this.size,
+  });
+
+  final String? avatarUrl;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final String? url = avatarUrl?.trim();
+    final bool hasUrl = url != null && url.isNotEmpty;
+
+    return ClipOval(
+      child: SizedBox(
+        width: size,
+        height: size,
+        child: hasUrl
+            ? Image.network(
+                url,
+                fit: BoxFit.cover,
+                errorBuilder: (_, __, ___) => _placeholder(),
+              )
+            : _placeholder(),
+      ),
+    );
+  }
+
+  Widget _placeholder() {
+    return Container(
+      color: FlumusicColors.surfaceContainer,
+      alignment: Alignment.center,
+      child: Icon(
+        Icons.person_rounded,
+        color: FlumusicColors.onSurfaceVariant,
+        size: size * 0.5,
+      ),
+    );
+  }
+}
+
+class _SquareSearchArtwork extends StatelessWidget {
+  const _SquareSearchArtwork({
+    required this.artworkUrl,
+    required this.size,
+    required this.fallbackIcon,
+  });
+
+  final String? artworkUrl;
+  final double size;
+  final IconData fallbackIcon;
+
+  @override
+  Widget build(BuildContext context) {
+    final String? url = artworkUrl?.trim();
+    final bool hasUrl = url != null && url.isNotEmpty;
+
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(FlumusicRadius.sm),
+      child: SizedBox(
+        width: size,
+        height: size,
+        child: hasUrl
+            ? Image.network(
+                url,
+                fit: BoxFit.cover,
+                errorBuilder: (_, __, ___) => _placeholder(),
+              )
+            : _placeholder(),
+      ),
+    );
+  }
+
+  Widget _placeholder() {
+    return Container(
+      color: FlumusicColors.surfaceContainer,
+      alignment: Alignment.center,
+      child: Icon(
+        fallbackIcon,
+        color: FlumusicColors.onSurfaceVariant,
+        size: size * 0.45,
+      ),
+    );
+  }
+}
+
+class _VideoThumbnail extends StatelessWidget {
+  const _VideoThumbnail({
+    required this.thumbnailUrl,
+    required this.width,
+    required this.height,
+  });
+
+  final String? thumbnailUrl;
+  final double width;
+  final double height;
+
+  @override
+  Widget build(BuildContext context) {
+    final String? url = thumbnailUrl?.trim();
+    final bool hasUrl = url != null && url.isNotEmpty;
+
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(FlumusicRadius.sm),
+      child: SizedBox(
+        width: width,
+        height: height,
+        child: hasUrl
+            ? Image.network(
+                url,
+                fit: BoxFit.cover,
+                errorBuilder: (_, __, ___) => const _VideoPlaceholder(),
+              )
+            : const _VideoPlaceholder(),
+      ),
+    );
+  }
+}
+
+class _VideoPlaceholder extends StatelessWidget {
+  const _VideoPlaceholder();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      color: FlumusicColors.surfaceContainer,
+      alignment: Alignment.center,
+      child: const Icon(
+        Icons.play_circle_outline_rounded,
+        color: FlumusicColors.onSurfaceVariant,
+        size: 24.0,
       ),
     );
   }

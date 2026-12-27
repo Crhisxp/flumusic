@@ -32,6 +32,18 @@ abstract class FlumusicGateway {
     String? browseId,
   });
 
+  Future<MusicSearchResult> searchMusic({
+    required String query,
+    required MusicSearchFilter filter,
+  });
+
+  Future<AlbumDetail> fetchAlbumDetail({required String browseId});
+
+  Future<TrackCounterpart?> resolveTrackCounterpart({
+    required Track track,
+    required PlaybackMediaMode targetMode,
+  });
+
   Future<void> addFavorite({required Track track});
 
   Future<bool> removeFavorite({required TrackId trackId});
@@ -188,6 +200,24 @@ class RustFlumusicGateway implements FlumusicGateway {
     String? browseId,
   }) =>
       rust_api.fetchArtistDetail(artistName: artistName, browseId: browseId);
+
+  @override
+  Future<MusicSearchResult> searchMusic({
+    required String query,
+    required MusicSearchFilter filter,
+  }) =>
+      rust_api.searchMusic(query: query, filter: filter);
+
+  @override
+  Future<AlbumDetail> fetchAlbumDetail({required String browseId}) =>
+      rust_api.fetchAlbumDetail(browseId: browseId);
+
+  @override
+  Future<TrackCounterpart?> resolveTrackCounterpart({
+    required Track track,
+    required PlaybackMediaMode targetMode,
+  }) =>
+      rust_api.resolveTrackCounterpart(track: track, targetMode: targetMode);
 
   @override
   Future<void> addFavorite({required Track track}) =>

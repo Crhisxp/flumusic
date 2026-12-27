@@ -7,7 +7,89 @@ import '../../../frb_generated.dart';
 import 'error.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `hash`, `hash`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `hash`, `hash`
+
+class AlbumDetail {
+  final String browseId;
+  final String title;
+  final String artist;
+  final String? artistBrowseId;
+  final String? year;
+  final String? artworkUrl;
+  final List<Track> tracks;
+
+  const AlbumDetail({
+    required this.browseId,
+    required this.title,
+    required this.artist,
+    this.artistBrowseId,
+    this.year,
+    this.artworkUrl,
+    required this.tracks,
+  });
+
+  @override
+  int get hashCode =>
+      browseId.hashCode ^
+      title.hashCode ^
+      artist.hashCode ^
+      artistBrowseId.hashCode ^
+      year.hashCode ^
+      artworkUrl.hashCode ^
+      const DeepCollectionEquality().hash(tracks);
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is AlbumDetail &&
+          runtimeType == other.runtimeType &&
+          browseId == other.browseId &&
+          title == other.title &&
+          artist == other.artist &&
+          artistBrowseId == other.artistBrowseId &&
+          year == other.year &&
+          artworkUrl == other.artworkUrl &&
+          const DeepCollectionEquality().equals(tracks, other.tracks);
+}
+
+class AlbumSearchItem {
+  final String browseId;
+  final String title;
+  final String artist;
+  final String? year;
+  final String? artworkUrl;
+  final bool isSingle;
+
+  const AlbumSearchItem({
+    required this.browseId,
+    required this.title,
+    required this.artist,
+    this.year,
+    this.artworkUrl,
+    required this.isSingle,
+  });
+
+  @override
+  int get hashCode =>
+      browseId.hashCode ^
+      title.hashCode ^
+      artist.hashCode ^
+      year.hashCode ^
+      artworkUrl.hashCode ^
+      isSingle.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is AlbumSearchItem &&
+          runtimeType == other.runtimeType &&
+          browseId == other.browseId &&
+          title == other.title &&
+          artist == other.artist &&
+          year == other.year &&
+          artworkUrl == other.artworkUrl &&
+          isSingle == other.isSingle;
+}
 
 class ArtistAlbum {
   final String id;
@@ -85,6 +167,37 @@ class ArtistDetail {
           const DeepCollectionEquality().equals(topTracks, other.topTracks) &&
           const DeepCollectionEquality().equals(albums, other.albums) &&
           const DeepCollectionEquality().equals(videos, other.videos);
+}
+
+class ArtistSearchItem {
+  final String name;
+  final String? browseId;
+  final String? avatarUrl;
+  final String? subscribers;
+
+  const ArtistSearchItem({
+    required this.name,
+    this.browseId,
+    this.avatarUrl,
+    this.subscribers,
+  });
+
+  @override
+  int get hashCode =>
+      name.hashCode ^
+      browseId.hashCode ^
+      avatarUrl.hashCode ^
+      subscribers.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ArtistSearchItem &&
+          runtimeType == other.runtimeType &&
+          name == other.name &&
+          browseId == other.browseId &&
+          avatarUrl == other.avatarUrl &&
+          subscribers == other.subscribers;
 }
 
 enum AudioCodec {
@@ -234,6 +347,64 @@ class LyricsWord {
           startMs == other.startMs &&
           endMs == other.endMs &&
           text == other.text;
+}
+
+enum MusicSearchFilter {
+  all,
+  songs,
+  artists,
+  albums,
+  videos,
+  ;
+}
+
+enum MusicSearchItemKind {
+  song,
+  artist,
+  album,
+  video,
+  ;
+}
+
+class MusicSearchResult {
+  final TopSearchResult? topResult;
+  final List<Track> songs;
+  final List<ArtistSearchItem> artists;
+  final List<AlbumSearchItem> albums;
+  final List<Track> videos;
+
+  const MusicSearchResult({
+    this.topResult,
+    required this.songs,
+    required this.artists,
+    required this.albums,
+    required this.videos,
+  });
+
+  @override
+  int get hashCode =>
+      topResult.hashCode ^
+      const DeepCollectionEquality().hash(songs) ^
+      const DeepCollectionEquality().hash(artists) ^
+      const DeepCollectionEquality().hash(albums) ^
+      const DeepCollectionEquality().hash(videos);
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MusicSearchResult &&
+          runtimeType == other.runtimeType &&
+          topResult == other.topResult &&
+          const DeepCollectionEquality().equals(songs, other.songs) &&
+          const DeepCollectionEquality().equals(artists, other.artists) &&
+          const DeepCollectionEquality().equals(albums, other.albums) &&
+          const DeepCollectionEquality().equals(videos, other.videos);
+}
+
+enum PlaybackMediaMode {
+  song,
+  video,
+  ;
 }
 
 class PlaybackState {
@@ -493,6 +664,49 @@ class StreamSource {
           isLocal == other.isLocal;
 }
 
+class TopSearchResult {
+  final MusicSearchItemKind kind;
+  final String title;
+  final String subtitle;
+  final String? artworkUrl;
+  final Track? track;
+  final ArtistSearchItem? artist;
+  final AlbumSearchItem? album;
+
+  const TopSearchResult({
+    required this.kind,
+    required this.title,
+    required this.subtitle,
+    this.artworkUrl,
+    this.track,
+    this.artist,
+    this.album,
+  });
+
+  @override
+  int get hashCode =>
+      kind.hashCode ^
+      title.hashCode ^
+      subtitle.hashCode ^
+      artworkUrl.hashCode ^
+      track.hashCode ^
+      artist.hashCode ^
+      album.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is TopSearchResult &&
+          runtimeType == other.runtimeType &&
+          kind == other.kind &&
+          title == other.title &&
+          subtitle == other.subtitle &&
+          artworkUrl == other.artworkUrl &&
+          track == other.track &&
+          artist == other.artist &&
+          album == other.album;
+}
+
 class Track {
   final TrackId id;
   final String title;
@@ -534,6 +748,31 @@ class Track {
           durationMs == other.durationMs &&
           artworkUrl == other.artworkUrl &&
           explicit == other.explicit;
+}
+
+class TrackCounterpart {
+  final PlaybackMediaMode mode;
+  final Track track;
+  final String? videoThumbnailUrl;
+
+  const TrackCounterpart({
+    required this.mode,
+    required this.track,
+    this.videoThumbnailUrl,
+  });
+
+  @override
+  int get hashCode =>
+      mode.hashCode ^ track.hashCode ^ videoThumbnailUrl.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is TrackCounterpart &&
+          runtimeType == other.runtimeType &&
+          mode == other.mode &&
+          track == other.track &&
+          videoThumbnailUrl == other.videoThumbnailUrl;
 }
 
 class TrackId {

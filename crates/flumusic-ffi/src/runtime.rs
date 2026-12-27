@@ -15,8 +15,8 @@ use flumusic_core::domain::{
 };
 use flumusic_core::logging;
 use flumusic_core::providers::{
-    AudioSourceProvider, CompositeLyricsProvider, HttpClient, LrclibProvider, LyricsProvider,
-    NetEaseLyricsProvider, RadioSessionState, ResolutionLimiter, RustlsHttpClient,
+    AlbumDetailResolver, AudioSourceProvider, CompositeLyricsProvider, HttpClient, LrclibProvider,
+    LyricsProvider, NetEaseLyricsProvider, RadioSessionState, ResolutionLimiter, RustlsHttpClient,
     YouTubeAudioSourceProvider, RADIO_EARLY_SKIP_THRESHOLD_MS,
 };
 use flumusic_core::storage::{MetadataSyncProvider, SqliteMetadataStore};
@@ -146,6 +146,13 @@ pub type PlaylistImportHandles = (
 /// Handles returned by [`FfiRuntime::artist_handles`] for off-lock artist detail fetching.
 pub type ArtistHandles = (Arc<dyn HttpClient>, Arc<dyn AudioSourceProvider>);
 
+/// Handles returned by [`FfiRuntime::music_search_handles`] for off-lock music search.
+pub type MusicSearchHandles = (
+    Arc<dyn HttpClient>,
+    Arc<dyn AudioSourceProvider>,
+    Arc<ResolutionLimiter>,
+);
+
 /// Shared FFI playback runtime owning the [`AudioEngine`], storage/provider handles,
 /// concurrency limiters, producer worker coordination, and throttled state subscribers.
 pub struct FfiRuntime {
@@ -158,6 +165,7 @@ pub struct FfiRuntime {
     http: Arc<dyn HttpClient>,
     audio_source: Option<Arc<dyn AudioSourceProvider>>,
     lyrics_provider: Option<Arc<dyn LyricsProvider>>,
+    album_resolver: Option<Arc<AlbumDetailResolver>>,
     decoder_factory: Arc<dyn DecoderFactory>,
     search_limiter: Arc<ResolutionLimiter>,
     lyrics_limiter: Arc<ResolutionLimiter>,
@@ -203,6 +211,7 @@ impl FfiRuntime {
             http,
             audio_source: None,
             lyrics_provider: None,
+            album_resolver: None,
             decoder_factory,
             search_limiter: Arc::new(ResolutionLimiter::new(MAX_CONCURRENT_SEARCHES)),
             lyrics_limiter: Arc::new(ResolutionLimiter::new(MAX_CONCURRENT_LYRICS)),
@@ -243,6 +252,7 @@ impl FfiRuntime {
         self.http = http;
         self.audio_source = Some(audio_source);
         self.lyrics_provider = Some(lyrics_provider);
+        self.album_resolver = None;
         self.decoder_factory = decoder_factory;
         Ok(())
     }
@@ -262,6 +272,7 @@ impl FfiRuntime {
     /// Replaces the active HTTP client used by runtime-managed helpers (used by tests and custom hosts).
     pub fn set_http_client(&mut self, http: Arc<dyn HttpClient>) {
         self.http = http;
+        self.album_resolver = None;
     }
 
     /// Replaces the active [`DecoderFactory`] (used by tests and custom hosts).
@@ -342,6 +353,26 @@ impl FfiRuntime {
     pub fn artist_handles(&mut self) -> Result<ArtistHandles, PlaybackError> {
         let audio_source = self.ensure_audio_source()?;
         Ok((Arc::clone(&self.http), audio_source))
+    }
+
+    /// Returns cloned HTTP, audio source, and search limiter handles for music search outside the runtime lock.
+    pub fn music_search_handles(&mut self) -> Result<MusicSearchHandles, PlaybackError> {
+        let audio_source = self.ensure_audio_source()?;
+        Ok((
+            Arc::clone(&self.http),
+            audio_source,
+            Arc::clone(&self.search_limiter),
+        ))
+    }
+
+    /// Returns a shared [`AlbumDetailResolver`] retaining its in-memory TTL cache across navigations.
+    pub fn ensure_album_resolver(&mut self) -> Arc<AlbumDetailResolver> {
+        if let Some(ref resolver) = self.album_resolver {
+            return Arc::clone(resolver);
+        }
+        let resolver = Arc::new(AlbumDetailResolver::new(Arc::clone(&self.http)));
+        self.album_resolver = Some(Arc::clone(&resolver));
+        resolver
     }
 
     /// Searches for tracks using the configured [`AudioSourceProvider`] under the search limiter.

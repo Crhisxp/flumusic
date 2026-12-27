@@ -1,11 +1,12 @@
 use flumusic_core::domain::{
-    ArtistDetail, AudioQueue, LyricsLine, LyricsPayload, LyricsSource, PlaybackError,
-    PlaybackState, Playlist, PlaylistImportReport, ProviderId, RepeatMode, SearchResult,
-    StreamSource, Track, TrackId,
+    AlbumDetail, ArtistDetail, AudioQueue, LyricsLine, LyricsPayload, LyricsSource,
+    MusicSearchFilter, MusicSearchResult, PlaybackError, PlaybackMediaMode, PlaybackState,
+    Playlist, PlaylistImportReport, ProviderId, RepeatMode, SearchResult, StreamSource, Track,
+    TrackCounterpart, TrackId,
 };
 use flumusic_core::logging;
 use flumusic_core::providers::{
-    AlbumArtworkResolver, ArtistDetailResolver, PublicPlaylistImporter,
+    AlbumArtworkResolver, ArtistDetailResolver, MusicSearchResolver, PublicPlaylistImporter,
 };
 
 use crate::frb_generated::StreamSink;
@@ -143,6 +144,54 @@ pub fn fetch_artist_detail(
     observe_api(
         "fetch_artist_detail",
         resolver.fetch_artist_detail(&artist_name, browse_id.as_deref()),
+    )
+}
+
+/// Searches YouTube Music (`WEB_REMIX`) with filters (`All`, `Songs`, `Artists`, `Albums`, `Videos`)
+/// without holding the runtime mutex across network I/O.
+pub fn search_music(
+    query: String,
+    filter: MusicSearchFilter,
+) -> Result<MusicSearchResult, PlaybackError> {
+    crate::logger::ensure_initialized();
+    let (http, audio_source, limiter) = observe_api(
+        "search_music",
+        with_runtime_result(FfiRuntime::music_search_handles),
+    )?;
+    let _permit = limiter.acquire();
+    let resolver = MusicSearchResolver::new(http, audio_source);
+    observe_api("search_music", resolver.search_music(&query, filter))
+}
+
+/// Fetches album metadata and ordered track list via InnerTube `WEB_REMIX` `/browse`
+/// using the runtime's in-memory TTL cache without holding the runtime mutex across network I/O.
+pub fn fetch_album_detail(browse_id: String) -> Result<AlbumDetail, PlaybackError> {
+    crate::logger::ensure_initialized();
+    let resolver = observe_api(
+        "fetch_album_detail",
+        with_runtime_result(|rt| Ok(rt.ensure_album_resolver())),
+    )?;
+    observe_api(
+        "fetch_album_detail",
+        resolver.fetch_album_detail(&browse_id),
+    )
+}
+
+/// Resolves a verified `Song` or `Video` counterpart for `track` without holding
+/// the runtime mutex across network I/O.
+pub fn resolve_track_counterpart(
+    track: Track,
+    target_mode: PlaybackMediaMode,
+) -> Result<Option<TrackCounterpart>, PlaybackError> {
+    crate::logger::ensure_initialized();
+    let (http, audio_source) = observe_api(
+        "resolve_track_counterpart",
+        with_runtime_result(FfiRuntime::artist_handles),
+    )?;
+    let resolver = MusicSearchResolver::new(http, audio_source);
+    observe_api(
+        "resolve_track_counterpart",
+        resolver.resolve_track_counterpart(&track, target_mode),
     )
 }
 

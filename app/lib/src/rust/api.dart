@@ -65,6 +65,24 @@ Future<ArtistDetail> fetchArtistDetail(
     RustLib.instance.api
         .crateApiFetchArtistDetail(artistName: artistName, browseId: browseId);
 
+/// Searches YouTube Music (`WEB_REMIX`) with filters (`All`, `Songs`, `Artists`, `Albums`, `Videos`)
+/// without holding the runtime mutex across network I/O.
+Future<MusicSearchResult> searchMusic(
+        {required String query, required MusicSearchFilter filter}) =>
+    RustLib.instance.api.crateApiSearchMusic(query: query, filter: filter);
+
+/// Fetches album metadata and ordered track list via InnerTube `WEB_REMIX` `/browse`
+/// using the runtime's in-memory TTL cache without holding the runtime mutex across network I/O.
+Future<AlbumDetail> fetchAlbumDetail({required String browseId}) =>
+    RustLib.instance.api.crateApiFetchAlbumDetail(browseId: browseId);
+
+/// Resolves a verified `Song` or `Video` counterpart for `track` without holding
+/// the runtime mutex across network I/O.
+Future<TrackCounterpart?> resolveTrackCounterpart(
+        {required Track track, required PlaybackMediaMode targetMode}) =>
+    RustLib.instance.api
+        .crateApiResolveTrackCounterpart(track: track, targetMode: targetMode);
+
 /// Adds or updates a track in the user's favorites.
 Future<void> addFavorite({required Track track}) =>
     RustLib.instance.api.crateApiAddFavorite(track: track);

@@ -203,6 +203,85 @@ pub struct ArtistDetail {
     pub videos: Vec<Track>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MusicSearchFilter {
+    All,
+    Songs,
+    Artists,
+    Albums,
+    Videos,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MusicSearchItemKind {
+    Song,
+    Artist,
+    Album,
+    Video,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtistSearchItem {
+    pub name: String,
+    pub browse_id: Option<String>,
+    pub avatar_url: Option<String>,
+    pub subscribers: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlbumSearchItem {
+    pub browse_id: String,
+    pub title: String,
+    pub artist: String,
+    pub year: Option<String>,
+    pub artwork_url: Option<String>,
+    pub is_single: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TopSearchResult {
+    pub kind: MusicSearchItemKind,
+    pub title: String,
+    pub subtitle: String,
+    pub artwork_url: Option<String>,
+    pub track: Option<Track>,
+    pub artist: Option<ArtistSearchItem>,
+    pub album: Option<AlbumSearchItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MusicSearchResult {
+    pub top_result: Option<TopSearchResult>,
+    pub songs: Vec<Track>,
+    pub artists: Vec<ArtistSearchItem>,
+    pub albums: Vec<AlbumSearchItem>,
+    pub videos: Vec<Track>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlbumDetail {
+    pub browse_id: String,
+    pub title: String,
+    pub artist: String,
+    pub artist_browse_id: Option<String>,
+    pub year: Option<String>,
+    pub artwork_url: Option<String>,
+    pub tracks: Vec<Track>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlaybackMediaMode {
+    Song,
+    Video,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackCounterpart {
+    pub mode: PlaybackMediaMode,
+    pub track: Track,
+    pub video_thumbnail_url: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
@@ -427,5 +506,64 @@ mod tests {
         assert_eq!(detail.albums, vec![album]);
         assert_eq!(detail.top_tracks.len(), 1);
         assert_eq!(detail.videos.len(), 1);
+    }
+
+    #[test]
+    fn music_search_album_detail_and_counterpart_structs() {
+        let track = sample_track("s-1");
+        let artist = ArtistSearchItem {
+            name: "Daft Punk".to_string(),
+            browse_id: Some("UC_dp".to_string()),
+            avatar_url: Some("https://example.com/av.jpg".to_string()),
+            subscribers: Some("10M subscribers".to_string()),
+        };
+        let album = AlbumSearchItem {
+            browse_id: "MPREb_ram".to_string(),
+            title: "RAM".to_string(),
+            artist: "Daft Punk".to_string(),
+            year: Some("2013".to_string()),
+            artwork_url: Some("https://example.com/ram.jpg".to_string()),
+            is_single: false,
+        };
+        let top = TopSearchResult {
+            kind: MusicSearchItemKind::Song,
+            title: track.title.clone(),
+            subtitle: "Song • Daft Punk".to_string(),
+            artwork_url: track.artwork_url.clone(),
+            track: Some(track.clone()),
+            artist: None,
+            album: None,
+        };
+        let search = MusicSearchResult {
+            top_result: Some(top),
+            songs: vec![track.clone()],
+            artists: vec![artist],
+            albums: vec![album],
+            videos: Vec::new(),
+        };
+        assert_eq!(MusicSearchFilter::All, MusicSearchFilter::All);
+        assert_ne!(MusicSearchFilter::Songs, MusicSearchFilter::Videos);
+        assert_eq!(search.songs.len(), 1);
+        assert_eq!(search.artists.len(), 1);
+        assert_eq!(search.albums.len(), 1);
+
+        let detail = AlbumDetail {
+            browse_id: "MPREb_ram".to_string(),
+            title: "Random Access Memories".to_string(),
+            artist: "Daft Punk".to_string(),
+            artist_browse_id: Some("UC_dp".to_string()),
+            year: Some("2013".to_string()),
+            artwork_url: Some("https://example.com/ram.jpg".to_string()),
+            tracks: vec![track.clone()],
+        };
+        assert_eq!(detail.tracks.len(), 1);
+
+        let counterpart = TrackCounterpart {
+            mode: PlaybackMediaMode::Video,
+            track,
+            video_thumbnail_url: Some("https://i.ytimg.com/vi/s-1/hqdefault.jpg".to_string()),
+        };
+        assert_eq!(counterpart.mode, PlaybackMediaMode::Video);
+        assert_ne!(PlaybackMediaMode::Song, PlaybackMediaMode::Video);
     }
 }

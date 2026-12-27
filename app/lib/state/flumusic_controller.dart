@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
@@ -91,7 +92,18 @@ class FlumusicController extends ChangeNotifier {
   String _searchQuery = '';
   SearchFilter _searchFilter = SearchFilter.all;
   SearchResult? _searchResult;
+  MusicSearchResult? _musicSearchResult;
+  int _searchGeneration = 0;
+  final Map<String, String> _artistAvatarByName = <String, String>{};
   final List<String> _recentQueries = <String>[];
+
+  PlaybackMediaMode _activeMediaMode = PlaybackMediaMode.song;
+  bool _isSwitchingMediaMode = false;
+  bool _inMediaModeSwitch = false;
+  String? _videoPreviewThumbnailUrl;
+  String? _mediaModeNotice;
+  final Map<String, TrackCounterpart> _counterpartsByKey =
+      <String, TrackCounterpart>{};
 
   List<LyricsLine> _lyricsLines = <LyricsLine>[];
   LyricsSource _lyricsSource = LyricsSource.none;
@@ -206,7 +218,13 @@ class FlumusicController extends ChangeNotifier {
   String get searchQuery => _searchQuery;
   SearchFilter get searchFilter => _searchFilter;
   SearchResult? get searchResult => _searchResult;
+  MusicSearchResult? get musicSearchResult => _musicSearchResult;
   List<String> get recentQueries => List<String>.unmodifiable(_recentQueries);
+
+  PlaybackMediaMode get activeMediaMode => _activeMediaMode;
+  bool get isSwitchingMediaMode => _isSwitchingMediaMode;
+  String? get videoPreviewThumbnailUrl => _videoPreviewThumbnailUrl;
+  String? get mediaModeNotice => _mediaModeNotice;
 
   List<LyricsLine> get lyricsLines => _lyricsLines;
   LyricsSource get lyricsSource => _lyricsSource;
@@ -240,6 +258,15 @@ class FlumusicController extends ChangeNotifier {
     final SearchResult? result = _searchResult;
     if (result != null) {
       for (final Track t in result.tracks) {
+        tracks.putIfAbsent(t.id, () => t);
+      }
+    }
+    final MusicSearchResult? musicResult = _musicSearchResult;
+    if (musicResult != null) {
+      for (final Track t in musicResult.songs) {
+        tracks.putIfAbsent(t.id, () => t);
+      }
+      for (final Track t in musicResult.videos) {
         tracks.putIfAbsent(t.id, () => t);
       }
     }
@@ -414,6 +441,11 @@ class FlumusicController extends ChangeNotifier {
       unawaited(_bridge.updatePlaybackProjection(state));
       if (current.id != prevTrackId) {
         _anchoredTrackId = null;
+        if (!_inMediaModeSwitch && !_inQueueTransition) {
+          _activeMediaMode = PlaybackMediaMode.song;
+          _videoPreviewThumbnailUrl = null;
+          _mediaModeNotice = null;
+        }
         _trackMetadataGeneration++;
         _deferredMetadataTimer?.cancel();
         final int generation = _trackMetadataGeneration;
@@ -456,6 +488,11 @@ class FlumusicController extends ChangeNotifier {
       _trackMetadataGeneration++;
       _deferredMetadataTimer?.cancel();
       _anchoredTrackId = null;
+      if (!_inMediaModeSwitch) {
+        _activeMediaMode = PlaybackMediaMode.song;
+        _videoPreviewThumbnailUrl = null;
+        _mediaModeNotice = null;
+      }
       _lyricsLines = <LyricsLine>[];
       _lyricsSource = LyricsSource.none;
       _lyricsKind = LyricsKind.none;
@@ -561,8 +598,28 @@ class FlumusicController extends ChangeNotifier {
     }
   }
 
-  Future<void> playTrack(Track track) async {
+  Future<void> playTrack(Track track) => _playTrackWithMode(
+        track,
+        mode: PlaybackMediaMode.song,
+        videoThumbnailUrl: null,
+      );
+
+  Future<void> playVideoTrack(Track video) => _playTrackWithMode(
+        video,
+        mode: PlaybackMediaMode.video,
+        videoThumbnailUrl: video.artworkUrl,
+      );
+
+  Future<void> _playTrackWithMode(
+    Track track, {
+    required PlaybackMediaMode mode,
+    required String? videoThumbnailUrl,
+  }) async {
     _inQueueTransition = true;
+    _activeMediaMode = mode;
+    _videoPreviewThumbnailUrl =
+        mode == PlaybackMediaMode.video ? videoThumbnailUrl : null;
+    _mediaModeNotice = null;
     try {
       final PlaybackState state = await _gateway.playTrack(track: track);
       _handlePlaybackStateUpdate(state, checkAutoplay: false);
@@ -585,6 +642,9 @@ class FlumusicController extends ChangeNotifier {
     if (tracks.isEmpty) return;
     final int clampedIndex = startIndex.clamp(0, tracks.length - 1);
     _inQueueTransition = true;
+    _activeMediaMode = PlaybackMediaMode.song;
+    _videoPreviewThumbnailUrl = null;
+    _mediaModeNotice = null;
     try {
       final PlaybackState state = await _gateway.playTracks(
         tracks: tracks,
@@ -604,6 +664,113 @@ class FlumusicController extends ChangeNotifier {
       _inQueueTransition = false;
     }
     unawaited(_maybePreloadAutoplay());
+  }
+
+  Future<void> playTracksShuffled(List<Track> tracks) async {
+    if (tracks.isEmpty) return;
+    final List<Track> shuffled = List<Track>.from(tracks)..shuffle(Random());
+    await playTracks(shuffled, startIndex: 0);
+    if (!_playbackState.shuffleEnabled) {
+      final PlaybackState state = await _gateway.setShuffle(enabled: true);
+      _handlePlaybackStateUpdate(state, checkAutoplay: false);
+      await _refreshQueue();
+      _safeNotify();
+    }
+  }
+
+  static String _counterpartCacheKey(TrackId id, PlaybackMediaMode mode) =>
+      '${id.provider.name}:${id.externalId}:${mode.name}';
+
+  Future<bool> switchMediaMode(PlaybackMediaMode targetMode) async {
+    if (_activeMediaMode == targetMode) {
+      return true;
+    }
+    final Track? current = _playbackState.currentTrack;
+    if (current == null) {
+      return true;
+    }
+    if (_isSwitchingMediaMode) {
+      return false;
+    }
+
+    final PlaybackMediaMode previousMode = _activeMediaMode;
+    final String? previousVideoThumb = _videoPreviewThumbnailUrl;
+    final String cacheKey = _counterpartCacheKey(current.id, targetMode);
+
+    _isSwitchingMediaMode = true;
+    _mediaModeNotice = null;
+    _safeNotify();
+
+    TrackCounterpart? counterpart = _counterpartsByKey[cacheKey];
+    if (counterpart == null) {
+      try {
+        counterpart = await _gateway.resolveTrackCounterpart(
+          track: current,
+          targetMode: targetMode,
+        );
+      } catch (error) {
+        debugPrint(
+          '[Flumusic] resolveTrackCounterpart failed: ${sanitizeErrorForLog(error)}',
+        );
+        counterpart = null;
+      }
+    }
+
+    if (_disposed || _playbackState.currentTrack?.id != current.id) {
+      _isSwitchingMediaMode = false;
+      _safeNotify();
+      return false;
+    }
+
+    if (counterpart == null) {
+      _mediaModeNotice = targetMode == PlaybackMediaMode.video
+          ? 'No hay versión de video verificada para esta pista'
+          : 'No hay versión de canción verificada para esta pista';
+      _isSwitchingMediaMode = false;
+      _safeNotify();
+      return false;
+    }
+
+    _counterpartsByKey[cacheKey] = counterpart;
+    _counterpartsByKey[_counterpartCacheKey(counterpart.track.id, previousMode)] =
+        TrackCounterpart(
+      mode: previousMode,
+      track: current,
+      videoThumbnailUrl:
+          previousMode == PlaybackMediaMode.video ? previousVideoThumb : null,
+    );
+
+    final BigInt savedPositionMs = _playbackState.positionMs;
+    _inMediaModeSwitch = true;
+    _inQueueTransition = true;
+    try {
+      final PlaybackState nextState =
+          await _gateway.playTrack(track: counterpart.track);
+      _activeMediaMode = targetMode;
+      _videoPreviewThumbnailUrl = targetMode == PlaybackMediaMode.video
+          ? (counterpart.videoThumbnailUrl ?? counterpart.track.artworkUrl)
+          : null;
+      _mediaModeNotice = null;
+      _handlePlaybackStateUpdate(nextState, checkAutoplay: false);
+      if (savedPositionMs > BigInt.zero) {
+        await seekTo(savedPositionMs);
+      }
+      await _refreshQueue();
+      return true;
+    } catch (error) {
+      debugPrint(
+        '[Flumusic] switchMediaMode playback failed: ${sanitizeErrorForLog(error)}',
+      );
+      _mediaModeNotice = targetMode == PlaybackMediaMode.video
+          ? 'No hay versión de video verificada para esta pista'
+          : 'No hay versión de canción verificada para esta pista';
+      return false;
+    } finally {
+      _inMediaModeSwitch = false;
+      _inQueueTransition = false;
+      _isSwitchingMediaMode = false;
+      _safeNotify();
+    }
   }
 
   Future<void> togglePlayPause() {
@@ -790,7 +957,9 @@ class FlumusicController extends ChangeNotifier {
 
     final String trimmed = query.trim();
     if (trimmed.isEmpty) {
+      _searchGeneration++;
       _searchResult = null;
+      _musicSearchResult = null;
       _searchErrorMessage = null;
       _searchState = FlumusicViewState.empty;
       _safeNotify();
@@ -809,13 +978,24 @@ class FlumusicController extends ChangeNotifier {
   void setSearchFilter(SearchFilter filter) {
     if (_searchFilter == filter) return;
     _searchFilter = filter;
+    final String trimmed = _searchQuery.trim();
+    if (trimmed.isNotEmpty) {
+      _searchDebounceTimer?.cancel();
+      _searchErrorMessage = null;
+      _searchState = FlumusicViewState.loading;
+      _safeNotify();
+      unawaited(_executeSearch(trimmed));
+      return;
+    }
     _safeNotify();
   }
 
   void clearSearch() {
     _searchDebounceTimer?.cancel();
+    _searchGeneration++;
     _searchQuery = '';
     _searchResult = null;
+    _musicSearchResult = null;
     _searchErrorMessage = null;
     _searchState = FlumusicViewState.empty;
     _safeNotify();
@@ -830,27 +1010,127 @@ class FlumusicController extends ChangeNotifier {
     await _executeSearch(trimmed);
   }
 
+  static MusicSearchFilter _toRustSearchFilter(SearchFilter filter) {
+    switch (filter) {
+      case SearchFilter.all:
+        return MusicSearchFilter.all;
+      case SearchFilter.tracks:
+        return MusicSearchFilter.songs;
+      case SearchFilter.artists:
+        return MusicSearchFilter.artists;
+      case SearchFilter.albums:
+        return MusicSearchFilter.albums;
+      case SearchFilter.videos:
+        return MusicSearchFilter.videos;
+    }
+  }
+
+  void _cacheArtistAvatar(String name, String? avatarUrl) {
+    final String key = name.trim().toLowerCase();
+    final String? trimmedUrl = avatarUrl?.trim();
+    if (key.isEmpty || trimmedUrl == null || trimmedUrl.isEmpty) {
+      return;
+    }
+    _artistAvatarByName[key] = trimmedUrl;
+  }
+
+  ArtistSearchItem _enrichArtistSearchItem(ArtistSearchItem item) {
+    final String? existing = item.avatarUrl?.trim();
+    if (existing != null && existing.isNotEmpty) {
+      _cacheArtistAvatar(item.name, existing);
+      return item;
+    }
+    final String? cached = _artistAvatarByName[item.name.trim().toLowerCase()];
+    if (cached == null || cached.isEmpty) {
+      return item;
+    }
+    return ArtistSearchItem(
+      name: item.name,
+      browseId: item.browseId,
+      avatarUrl: cached,
+      subscribers: item.subscribers,
+    );
+  }
+
+  MusicSearchResult _enrichMusicSearchResult(MusicSearchResult raw) {
+    final List<ArtistSearchItem> enrichedArtists =
+        raw.artists.map(_enrichArtistSearchItem).toList(growable: false);
+    TopSearchResult? enrichedTop = raw.topResult;
+    if (enrichedTop != null && enrichedTop.artist != null) {
+      final ArtistSearchItem enrichedTopArtist =
+          _enrichArtistSearchItem(enrichedTop.artist!);
+      final String? topArtwork = enrichedTop.artworkUrl?.trim();
+      final String? resolvedTopArtwork =
+          (topArtwork != null && topArtwork.isNotEmpty)
+              ? topArtwork
+              : enrichedTopArtist.avatarUrl;
+      if (enrichedTopArtist != enrichedTop.artist ||
+          resolvedTopArtwork != enrichedTop.artworkUrl) {
+        enrichedTop = TopSearchResult(
+          kind: enrichedTop.kind,
+          title: enrichedTop.title,
+          subtitle: enrichedTop.subtitle,
+          artworkUrl: resolvedTopArtwork,
+          track: enrichedTop.track,
+          artist: enrichedTopArtist,
+          album: enrichedTop.album,
+        );
+      }
+    }
+    return MusicSearchResult(
+      topResult: enrichedTop,
+      songs: raw.songs,
+      artists: enrichedArtists,
+      albums: raw.albums,
+      videos: raw.videos,
+    );
+  }
+
   Future<void> _executeSearch(String trimmedQuery) async {
     if (_disposed || _searchQuery.trim() != trimmedQuery) return;
+    final int generation = ++_searchGeneration;
     try {
-      final SearchResult result = await _gateway.search(query: trimmedQuery);
-      if (_disposed || _searchQuery.trim() != trimmedQuery) return;
+      final MusicSearchResult rawResult = await _gateway.searchMusic(
+        query: trimmedQuery,
+        filter: _toRustSearchFilter(_searchFilter),
+      );
+      if (_disposed ||
+          generation != _searchGeneration ||
+          _searchQuery.trim() != trimmedQuery) {
+        return;
+      }
 
-      _searchResult = result;
+      final MusicSearchResult enriched = _enrichMusicSearchResult(rawResult);
+      _musicSearchResult = enriched;
+      _searchResult = SearchResult(
+        tracks: enriched.songs,
+        artists: enriched.artists
+            .map((ArtistSearchItem a) => a.name)
+            .toList(growable: false),
+        albums: enriched.albums
+            .map((AlbumSearchItem a) => a.title)
+            .toList(growable: false),
+      );
       _recentQueries.remove(trimmedQuery);
       _recentQueries.insert(0, trimmedQuery);
       if (_recentQueries.length > 10) {
         _recentQueries.removeRange(10, _recentQueries.length);
       }
 
-      final bool isEmpty = result.tracks.isEmpty &&
-          result.artists.isEmpty &&
-          result.albums.isEmpty;
+      final bool isEmpty = enriched.topResult == null &&
+          enriched.songs.isEmpty &&
+          enriched.artists.isEmpty &&
+          enriched.albums.isEmpty &&
+          enriched.videos.isEmpty;
       _searchState =
           isEmpty ? FlumusicViewState.empty : FlumusicViewState.active;
       _searchErrorMessage = null;
     } catch (error) {
-      if (_disposed || _searchQuery.trim() != trimmedQuery) return;
+      if (_disposed ||
+          generation != _searchGeneration ||
+          _searchQuery.trim() != trimmedQuery) {
+        return;
+      }
       debugPrint('[Flumusic] search failed: ${sanitizeErrorForLog(error)}');
       _searchErrorMessage = formatSearchError(error);
       _searchState = FlumusicViewState.error;
@@ -913,11 +1193,18 @@ class FlumusicController extends ChangeNotifier {
   Future<ArtistDetail> fetchArtistDetail(
     String artistName, {
     String? browseId,
-  }) =>
-      _gateway.fetchArtistDetail(
-        artistName: artistName,
-        browseId: browseId,
-      );
+  }) async {
+    final ArtistDetail detail = await _gateway.fetchArtistDetail(
+      artistName: artistName,
+      browseId: browseId,
+    );
+    _cacheArtistAvatar(detail.name, detail.avatarUrl);
+    _cacheArtistAvatar(artistName, detail.avatarUrl);
+    return detail;
+  }
+
+  Future<AlbumDetail> fetchAlbumDetail(String browseId) =>
+      _gateway.fetchAlbumDetail(browseId: browseId);
 
   void _scheduleDeferredTrackMetadata(Track track, int generation) {
     _deferredMetadataTimer?.cancel();
