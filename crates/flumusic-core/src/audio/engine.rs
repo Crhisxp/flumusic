@@ -148,6 +148,13 @@ impl<B: AudioOutputBackend, D: DspProcessor> AudioEngine<B, D> {
         Ok(())
     }
 
+    /// Transitions playback to [`PlaybackStatus::Buffering`] while keeping `position_ms` unchanged
+    /// and emitting immediately.
+    pub fn set_buffering(&mut self, now_ms: u64) {
+        self.state.status = PlaybackStatus::Buffering;
+        self.emit_state(now_ms, true);
+    }
+
     /// Starts playback of the current queue track using `source`.
     ///
     /// Opens the backend only when it is not already open and starts it only when not running.
@@ -156,6 +163,21 @@ impl<B: AudioOutputBackend, D: DspProcessor> AudioEngine<B, D> {
         source: StreamSource,
         now_ms: u64,
     ) -> Result<(), PlaybackError> {
+        self.start_playback_with_prebuffer(source, &mut [], 0, now_ms)
+            .map(|_| ())
+    }
+
+    /// Flushes stale PCM, resets playback counters and DSP, pushes `prebuffer_pcm` before starting
+    /// the backend if needed, and transitions immediately to [`PlaybackStatus::Playing`].
+    ///
+    /// Returns the number of samples pushed from `prebuffer_pcm`.
+    pub fn start_playback_with_prebuffer(
+        &mut self,
+        source: StreamSource,
+        prebuffer_pcm: &mut [f32],
+        start_position_ms: u64,
+        now_ms: u64,
+    ) -> Result<usize, PlaybackError> {
         let current_track = self.queue.current_track().cloned().ok_or_else(|| {
             PlaybackError::InvalidQueueIndex {
                 requested: self.queue.current_index.unwrap_or(0),
@@ -173,6 +195,25 @@ impl<B: AudioOutputBackend, D: DspProcessor> AudioEngine<B, D> {
             }
         }
 
+        let _ = self.producer.flush_for_seek();
+        self.backend.reset_playback_counters();
+        self.dsp.reset();
+
+        let target_gain = self.active_target_gain();
+        self.producer.set_target_gain(target_gain);
+        self.consumer.set_current_gain_immediate(target_gain);
+
+        let writable = self.producer.available_write();
+        let to_push = prebuffer_pcm.len().min(writable);
+        let pushed = match prebuffer_pcm.get_mut(..to_push) {
+            Some(slice) if !slice.is_empty() => {
+                self.dsp
+                    .process(slice, self.config.sample_rate_hz, self.config.channels);
+                self.producer.push_samples(slice)
+            }
+            _ => 0,
+        };
+
         if !self.backend.is_running() {
             if let Err(err) = self.backend.start() {
                 self.transition_to_error(err.clone(), now_ms);
@@ -180,30 +221,23 @@ impl<B: AudioOutputBackend, D: DspProcessor> AudioEngine<B, D> {
             }
         }
 
-        let _ = self.producer.flush_for_seek();
-        self.dsp.reset();
-
-        let target_gain = self.active_target_gain();
-        self.producer.set_target_gain(target_gain);
-        self.consumer.set_current_gain_immediate(target_gain);
-
         self.preloaded = None;
         self.samples_until_gapless_boundary = None;
-        self.rendered_frames = 0;
+        self.rendered_frames = self.ms_to_frames(start_position_ms);
 
         self.state.status = PlaybackStatus::Playing;
         self.state.duration_ms = current_track.duration_ms;
         self.state.current_track = Some(current_track);
         self.state.queue_index = self.queue.current_index;
-        self.state.position_ms = 0;
-        self.state.buffered_ms = 0;
+        self.state.position_ms = start_position_ms;
+        self.state.buffered_ms = self.samples_to_ms(self.producer.available_read() as u64);
         self.state.active_codec = Some(source.codec);
         self.state.active_quality = Some(source.quality);
         self.state.output_latency_ms = self.backend.output_latency_ms();
         self.state.last_error = None;
 
         self.emit_state(now_ms, true);
-        Ok(())
+        Ok(pushed)
     }
 
     /// Runs DSP processing on decoded interleaved PCM and pushes it into the ring buffer.
@@ -413,6 +447,7 @@ impl<B: AudioOutputBackend, D: DspProcessor> AudioEngine<B, D> {
     pub fn seek(&mut self, position_ms: u64, now_ms: u64) -> Result<u64, PlaybackError> {
         let clamped = position_ms.min(self.state.duration_ms);
         let gen = self.producer.flush_for_seek();
+        self.backend.reset_playback_counters();
         self.dsp.reset();
         self.preloaded = None;
         self.samples_until_gapless_boundary = None;
@@ -1143,5 +1178,144 @@ mod tests {
 
         // Mutable DSP accessor works.
         let _ = engine.dsp_mut();
+    }
+
+    #[test]
+    fn start_playback_and_seek_reset_residual_backend_counters_and_prebuffer_starts_cleanly() {
+        struct ResidualCountingBackend {
+            inner: SimulatedAudioOutput,
+            accumulated_callback_samples: usize,
+            reset_calls: usize,
+        }
+
+        impl ResidualCountingBackend {
+            fn new() -> Self {
+                Self {
+                    inner: SimulatedAudioOutput::new(),
+                    accumulated_callback_samples: 0,
+                    reset_calls: 0,
+                }
+            }
+        }
+
+        impl AudioOutputBackend for ResidualCountingBackend {
+            fn open(&mut self, config: AudioStreamConfig) -> Result<(), PlaybackError> {
+                self.inner.open(config)
+            }
+
+            fn start(&mut self) -> Result<(), PlaybackError> {
+                self.inner.start()
+            }
+
+            fn stop(&mut self) -> Result<(), PlaybackError> {
+                self.inner.stop()
+            }
+
+            fn is_open(&self) -> bool {
+                self.inner.is_open()
+            }
+
+            fn is_running(&self) -> bool {
+                self.inner.is_running()
+            }
+
+            fn output_latency_ms(&self) -> u32 {
+                self.inner.output_latency_ms()
+            }
+
+            fn set_output_latency_ms(&mut self, latency_ms: u32) {
+                self.inner.set_output_latency_ms(latency_ms);
+            }
+
+            fn reset_playback_counters(&mut self) {
+                self.accumulated_callback_samples = 0;
+                self.reset_calls += 1;
+            }
+
+            fn render_callback(
+                &mut self,
+                consumer: &mut RingConsumer,
+            ) -> Result<usize, PlaybackError> {
+                let read = self.inner.render_callback(consumer)?;
+                let total = self.accumulated_callback_samples.saturating_add(read);
+                self.accumulated_callback_samples = 0;
+                Ok(total)
+            }
+
+            fn close(&mut self) {
+                self.inner.close();
+            }
+        }
+
+        let track_a = make_track("res-a", 60_000);
+        let track_b = make_track("res-b", 60_000);
+        let mut engine = AudioEngine::with_default_config(
+            ResidualCountingBackend::new(),
+            CountingGainDsp::new(0.5),
+        );
+
+        engine
+            .load_queue(AudioQueue::from_tracks(vec![track_a.clone()]), 0)
+            .unwrap();
+        let mut prebuffer = vec![0.4_f32; 9_600]; // 100 ms @ 48 kHz stereo
+        let pushed = engine
+            .start_playback_with_prebuffer(
+                make_source(&track_a, AudioCodec::Opus, AudioQuality::High),
+                &mut prebuffer,
+                0,
+                10,
+            )
+            .unwrap();
+        assert_eq!(pushed, 9_600);
+        assert_eq!(engine.backend().reset_calls, 1);
+        assert_eq!(engine.state().status, PlaybackStatus::Playing);
+        assert_eq!(engine.state().position_ms, 0);
+        assert_eq!(engine.state().buffered_ms, 100);
+        assert_eq!(engine.underrun_count(), 0);
+
+        // Simulate residual callback samples accumulated from track A before seek.
+        engine.backend_mut().accumulated_callback_samples = 48_000;
+        engine.seek(12_000, 20).unwrap();
+        assert_eq!(engine.backend().reset_calls, 2);
+        assert_eq!(engine.backend().accumulated_callback_samples, 0);
+
+        engine.set_buffering(25);
+        assert_eq!(engine.state().status, PlaybackStatus::Buffering);
+        assert_eq!(engine.state().position_ms, 12_000);
+        assert!(engine
+            .take_emitted_states()
+            .iter()
+            .any(|s| s.status == PlaybackStatus::Buffering && s.position_ms == 12_000));
+
+        let mut post_seek_pcm = vec![0.6_f32; 960];
+        let pushed_post = engine
+            .start_playback_with_prebuffer(
+                make_source(&track_a, AudioCodec::Opus, AudioQuality::High),
+                &mut post_seek_pcm,
+                12_000,
+                30,
+            )
+            .unwrap();
+        assert_eq!(pushed_post, 960);
+        assert_eq!(engine.backend().reset_calls, 3);
+        engine.pump_output(40).unwrap();
+        // Only the 960 samples (10 ms) rendered after seek advance position_ms.
+        assert_eq!(engine.state().position_ms, 12_010);
+
+        // Simulate residual samples before switching to Track B via start_playback.
+        engine.backend_mut().accumulated_callback_samples = 96_000;
+        engine
+            .load_queue(AudioQueue::from_tracks(vec![track_b.clone()]), 50)
+            .unwrap();
+        engine
+            .start_playback(
+                make_source(&track_b, AudioCodec::Flac, AudioQuality::Lossless),
+                60,
+            )
+            .unwrap();
+        assert_eq!(engine.backend().reset_calls, 4);
+        assert_eq!(engine.backend().accumulated_callback_samples, 0);
+        engine.pump_output(70).unwrap();
+        assert_eq!(engine.state().position_ms, 0);
     }
 }

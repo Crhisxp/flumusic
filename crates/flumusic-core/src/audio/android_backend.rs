@@ -6,6 +6,7 @@ use crate::domain::PlaybackError;
 use crate::logging;
 
 use super::backend::{AudioOutputBackend, AudioStreamConfig};
+use super::resampler::LinearResamplerState;
 use super::ring_buffer::RingConsumer;
 
 type AAudioResult = i32;
@@ -36,7 +37,6 @@ const CLOCK_MONOTONIC: ClockId = 1;
 /// Minimum buffer capacity in frames (~170 ms @ 48 kHz) to prevent underruns on budget
 /// SoCs such as Unisoc SC9863A.
 const SAFE_MIN_BUFFER_CAPACITY_FRAMES: i32 = 8_192;
-const RESAMPLE_SCRATCH_FRAMES: usize = 16_384;
 
 #[repr(C)]
 struct AAudioStreamBuilder {
@@ -248,7 +248,8 @@ struct CallbackContext {
     channels: u16,
     src_sample_rate_hz: u32,
     actual_sample_rate_hz: u32,
-    resample_scratch: Vec<f32>,
+    resampler: LinearResamplerState,
+    reset_resampler: AtomicBool,
     callback_samples_read: AtomicU64,
     disconnected: AtomicBool,
     last_error_code: AtomicI32,
@@ -277,62 +278,21 @@ unsafe extern "C" fn aaudio_data_callback(
     let out_slice =
         unsafe { std::slice::from_raw_parts_mut(audio_data as *mut f32, total_samples) };
 
-    if ctx.actual_sample_rate_hz == 0
-        || ctx.src_sample_rate_hz == 0
-        || ctx.actual_sample_rate_hz == ctx.src_sample_rate_hz
-        || ctx.resample_scratch.is_empty()
-    {
-        let read = ctx.consumer.read_into_callback(out_slice, ch_u16);
-        ctx.callback_samples_read
-            .fetch_add(read as u64, Ordering::Relaxed);
-        return AAUDIO_CALLBACK_RESULT_CONTINUE;
+    if ctx.reset_resampler.swap(false, Ordering::AcqRel) {
+        ctx.resampler.reset();
     }
 
-    let ratio = f64::from(ctx.src_sample_rate_hz) / f64::from(ctx.actual_sample_rate_hz);
-    let src_frames_needed = (((out_frames as f64) * ratio).ceil() as usize)
-        .saturating_add(1)
-        .max(1);
-    let max_scratch_frames = ctx.resample_scratch.len() / ch;
-    let bounded_src_frames = src_frames_needed.min(max_scratch_frames);
-    let needed_samples = bounded_src_frames.saturating_mul(ch);
-
-    let read = match ctx.resample_scratch.get_mut(..needed_samples) {
-        Some(scratch) => ctx.consumer.read_into_callback(scratch, ch_u16),
-        None => 0,
+    let read = if ctx.actual_sample_rate_hz == 0
+        || ctx.src_sample_rate_hz == 0
+        || ctx.actual_sample_rate_hz == ctx.src_sample_rate_hz
+    {
+        ctx.consumer.read_into_callback(out_slice, ch_u16)
+    } else {
+        ctx.resampler
+            .resample_from_consumer(&mut ctx.consumer, out_slice)
     };
     ctx.callback_samples_read
         .fetch_add(read as u64, Ordering::Relaxed);
-
-    if bounded_src_frames == 0 || read == 0 {
-        out_slice.fill(0.0);
-        return AAUDIO_CALLBACK_RESULT_CONTINUE;
-    }
-
-    let last_src = bounded_src_frames.saturating_sub(1);
-    for dst_frame in 0..out_frames {
-        let src_pos = (dst_frame as f64) * ratio;
-        let idx0 = (src_pos.floor() as usize).min(last_src);
-        let idx1 = idx0.saturating_add(1).min(last_src);
-        let frac = (src_pos - (idx0 as f64)) as f32;
-
-        for c in 0..ch {
-            let s0 = ctx
-                .resample_scratch
-                .get(idx0.saturating_mul(ch).saturating_add(c))
-                .copied()
-                .unwrap_or(0.0);
-            let s1 = ctx
-                .resample_scratch
-                .get(idx1.saturating_mul(ch).saturating_add(c))
-                .copied()
-                .unwrap_or(s0);
-            if let Some(dst_slot) =
-                out_slice.get_mut(dst_frame.saturating_mul(ch).saturating_add(c))
-            {
-                *dst_slot = s0 + (s1 - s0) * frac;
-            }
-        }
-    }
 
     AAUDIO_CALLBACK_RESULT_CONTINUE
 }
@@ -451,6 +411,18 @@ impl AudioOutputBackend for AndroidAAudioBackend {
         self.attached_consumer = Some(consumer.share_for_realtime_callback());
     }
 
+    fn reset_playback_counters(&mut self) {
+        if !self.callback_ctx.is_null() {
+            // SAFETY: `self.callback_ctx` remains valid while the stream is open, and only
+            // atomic fields are updated here to coordinate with the real-time callback.
+            unsafe {
+                let ctx = &*self.callback_ctx;
+                ctx.callback_samples_read.store(0, Ordering::Release);
+                ctx.reset_resampler.store(true, Ordering::Release);
+            }
+        }
+    }
+
     fn open(&mut self, config: AudioStreamConfig) -> Result<(), PlaybackError> {
         if self.open {
             self.close();
@@ -474,7 +446,12 @@ impl AudioOutputBackend for AndroidAAudioBackend {
             channels,
             src_sample_rate_hz: config.sample_rate_hz,
             actual_sample_rate_hz: config.sample_rate_hz,
-            resample_scratch: Vec::new(),
+            resampler: LinearResamplerState::new(
+                channels,
+                config.sample_rate_hz,
+                config.sample_rate_hz,
+            ),
+            reset_resampler: AtomicBool::new(false),
             callback_samples_read: AtomicU64::new(0),
             disconnected: AtomicBool::new(false),
             last_error_code: AtomicI32::new(AAUDIO_OK),
@@ -566,13 +543,11 @@ impl AudioOutputBackend for AndroidAAudioBackend {
                     let ctx = &mut *ctx_ptr;
                     if actual_rate > 0 {
                         ctx.actual_sample_rate_hz = actual_rate as u32;
-                        if ctx.actual_sample_rate_hz != ctx.src_sample_rate_hz {
-                            ctx.resample_scratch = vec![
-                                0.0_f32;
-                                RESAMPLE_SCRATCH_FRAMES
-                                    .saturating_mul(usize::from(channels))
-                            ];
-                        }
+                        ctx.resampler = LinearResamplerState::new(
+                            channels,
+                            ctx.src_sample_rate_hz,
+                            ctx.actual_sample_rate_hz,
+                        );
                     }
 
                     logging::info(&format!(

@@ -110,6 +110,8 @@ class FlumusicController extends ChangeNotifier {
   LyricsSource _lyricsSource = LyricsSource.none;
   LyricsKind _lyricsKind = LyricsKind.none;
   int _lyricsOffsetMs = 0;
+  int _playbackDiscontinuity = 0;
+  int _lastNotifiedDiscontinuity = 0;
   final Map<TrackId, (List<LyricsLine>, LyricsSource, LyricsKind)> _lyricsCache =
       <TrackId, (List<LyricsLine>, LyricsSource, LyricsKind)>{};
   TrackId? _lyricsInFlightTrackId;
@@ -231,6 +233,7 @@ class FlumusicController extends ChangeNotifier {
   LyricsSource get lyricsSource => _lyricsSource;
   LyricsKind get lyricsKind => _lyricsKind;
   int get lyricsOffsetMs => _lyricsOffsetMs;
+  int get playbackDiscontinuity => _playbackDiscontinuity;
   LyricsFontService get lyricsFontService => _lyricsFontService;
   String? get lyricsFontFamily => _lyricsFontService.activeFontFamily;
   double get lyricsFontScale => _lyricsFontService.fontScale;
@@ -441,6 +444,7 @@ class FlumusicController extends ChangeNotifier {
     if (current != null) {
       unawaited(_bridge.updatePlaybackProjection(state));
       if (current.id != prevTrackId) {
+        _playbackDiscontinuity++;
         _anchoredTrackId = null;
         final bool preserveMediaMode = _inMediaModeSwitch ||
             _inQueueTransition ||
@@ -512,7 +516,14 @@ class FlumusicController extends ChangeNotifier {
 
     // Isolate high-frequency (<= 10 Hz) positionMs/bufferedMs ticks from full
     // controller rebuilds so only progress indicators and time labels repaint.
-    if (_onlyProgressChanged(prevState, state) && current?.id == prevTrackId) {
+    // Always notify when playbackDiscontinuity advances (e.g. same-track seek)
+    // or when buffered readiness crosses zero so the lyrics clock updates.
+    final bool bufferedReadinessChanged =
+        (prevState.bufferedMs > BigInt.zero) != (state.bufferedMs > BigInt.zero);
+    if (_onlyProgressChanged(prevState, state) &&
+        current?.id == prevTrackId &&
+        _playbackDiscontinuity == _lastNotifiedDiscontinuity &&
+        !bufferedReadinessChanged) {
       return;
     }
 
@@ -644,6 +655,7 @@ class FlumusicController extends ChangeNotifier {
     _mediaModeNotice = null;
     try {
       final PlaybackState state = await _gateway.playTrack(track: track);
+      _playbackDiscontinuity++;
       _activeMediaMode = mode;
       _videoPreviewThumbnailUrl =
           mode == PlaybackMediaMode.video ? videoThumbnailUrl : null;
@@ -682,6 +694,7 @@ class FlumusicController extends ChangeNotifier {
         tracks: tracks,
         startIndex: clampedIndex,
       );
+      _playbackDiscontinuity++;
       _handlePlaybackStateUpdate(state, checkAutoplay: false);
       await _gateway.recordPlay(
         track: tracks[clampedIndex],
@@ -779,6 +792,7 @@ class FlumusicController extends ChangeNotifier {
     try {
       final PlaybackState nextState =
           await _gateway.playTrack(track: counterpart.track);
+      _playbackDiscontinuity++;
       _activeMediaMode = targetMode;
       _videoPreviewThumbnailUrl = targetMode == PlaybackMediaMode.video
           ? (counterpart.videoThumbnailUrl ??
@@ -844,6 +858,7 @@ class FlumusicController extends ChangeNotifier {
     _inQueueTransition = true;
     try {
       final PlaybackState state = await _gateway.next();
+      _playbackDiscontinuity++;
       _handlePlaybackStateUpdate(state, checkAutoplay: false);
       await _refreshQueue();
       _safeNotify();
@@ -855,6 +870,7 @@ class FlumusicController extends ChangeNotifier {
 
   Future<void> previousTrack() async {
     final PlaybackState state = await _gateway.previous();
+    _playbackDiscontinuity++;
     _handlePlaybackStateUpdate(state);
     await _refreshQueue();
     _safeNotify();
@@ -862,6 +878,7 @@ class FlumusicController extends ChangeNotifier {
 
   Future<void> seekTo(BigInt positionMs) async {
     final PlaybackState state = await _gateway.seek(positionMs: positionMs);
+    _playbackDiscontinuity++;
     _handlePlaybackStateUpdate(state);
   }
 
@@ -1431,6 +1448,7 @@ class FlumusicController extends ChangeNotifier {
     final int clamped = offsetMs.clamp(-1500, 1500);
     final int persisted = await _gateway.setLyricsOffsetMs(offsetMs: clamped);
     _lyricsOffsetMs = persisted.clamp(-1500, 1500);
+    _playbackDiscontinuity++;
     _safeNotify();
   }
 
@@ -1543,6 +1561,7 @@ class FlumusicController extends ChangeNotifier {
 
   void _safeNotify() {
     if (!_disposed) {
+      _lastNotifiedDiscontinuity = _playbackDiscontinuity;
       notifyListeners();
     }
   }

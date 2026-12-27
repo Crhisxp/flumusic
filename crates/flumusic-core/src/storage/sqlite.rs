@@ -532,12 +532,19 @@ impl MetadataSyncProvider for SqliteMetadataStore {
         let mut stmt = conn
             .prepare(
                 "SELECT t.provider, t.external_id, t.title, t.artist, t.album,
-                        t.duration_ms, t.artwork_url, t.explicit, h.played_at_epoch_ms
-                 FROM playback_history h
+                        t.duration_ms, t.artwork_url, t.explicit, g.latest_played_at
+                 FROM (
+                     SELECT provider, external_id,
+                            MAX(played_at_epoch_ms) AS latest_played_at,
+                            MAX(id) AS latest_id
+                     FROM playback_history
+                     GROUP BY provider, external_id
+                     ORDER BY latest_played_at DESC, latest_id DESC
+                     LIMIT ?1
+                 ) g
                  JOIN tracks t
-                   ON h.provider = t.provider AND h.external_id = t.external_id
-                 ORDER BY h.played_at_epoch_ms DESC, h.id DESC
-                 LIMIT ?1",
+                   ON g.provider = t.provider AND g.external_id = t.external_id
+                 ORDER BY g.latest_played_at DESC, g.latest_id DESC",
             )
             .map_err(|err| storage_error(op, err.to_string()))?;
 
@@ -1618,8 +1625,59 @@ mod tests {
         assert_eq!(top_two[1], (t2.clone(), 2000));
 
         let all = store.list_recent_history(10).expect("list all history");
-        assert_eq!(all.len(), 3);
-        assert_eq!(all[2], (t1, 1000));
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0], (t1, 3000));
+        assert_eq!(all[1], (t2, 2000));
+    }
+
+    #[test]
+    fn playback_history_deduplicates_preserving_latest_play_order_and_raw_rows() {
+        let store = SqliteMetadataStore::open_in_memory().expect("in-memory store");
+        let a = make_track(ProviderId::YouTube, "a", "Track A");
+        let b = make_track(ProviderId::Qobuz, "b", "Track B");
+        let c = make_track(ProviderId::Tidal, "c", "Track C");
+
+        // Play A, B, A, C, A -> deduplicated order must be [A (latest), C, B].
+        store.record_playback(&a, 100).expect("play A1");
+        store.record_playback(&b, 200).expect("play B1");
+        store.record_playback(&a, 300).expect("play A2");
+        store.record_playback(&c, 400).expect("play C1");
+        store.record_playback(&a, 500).expect("play A3");
+
+        let deduped = store.list_recent_history(10).expect("list deduped");
+        assert_eq!(
+            deduped,
+            vec![(a.clone(), 500), (c.clone(), 400), (b.clone(), 200)]
+        );
+
+        // Full history rows in SQLite remain untouched.
+        {
+            let conn = store.lock_conn("verify_history_count").expect("lock");
+            let count: i64 = conn
+                .query_row("SELECT COUNT(*) FROM playback_history", [], |row| {
+                    row.get(0)
+                })
+                .expect("count playback_history");
+            assert_eq!(count, 5);
+        }
+
+        // Limit is applied AFTER deduplication: 5 plays of A + 1 of B with limit=2 returns [B, A].
+        let store2 = SqliteMetadataStore::open_in_memory().expect("in-memory store 2");
+        for i in 1..=5 {
+            store2.record_playback(&a, i * 100).expect("play A");
+        }
+        store2.record_playback(&b, 600).expect("play B");
+
+        let limited = store2.list_recent_history(2).expect("list limit 2");
+        assert_eq!(limited, vec![(b, 600), (a, 500)]);
+
+        let conn2 = store2.lock_conn("verify_history_count_2").expect("lock");
+        let count2: i64 = conn2
+            .query_row("SELECT COUNT(*) FROM playback_history", [], |row| {
+                row.get(0)
+            })
+            .expect("count playback_history");
+        assert_eq!(count2, 6);
     }
 
     #[test]

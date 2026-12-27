@@ -54,6 +54,9 @@ pub trait AudioOutputBackend: Send {
     /// Attaches the ring buffer consumer for backends that pull samples from an OS audio callback.
     fn attach_consumer(&mut self, _consumer: &RingConsumer) {}
 
+    /// Resets accumulated rendered-sample counters and resampler state on track start or seek.
+    fn reset_playback_counters(&mut self) {}
+
     /// Pulls a callback buffer from `consumer` and renders it to the output backend.
     fn render_callback(&mut self, consumer: &mut RingConsumer) -> Result<usize, PlaybackError>;
 
@@ -246,6 +249,7 @@ mod tests {
 
         backend.clear_captured_pcm();
         assert!(backend.captured_pcm().is_empty());
+        backend.reset_playback_counters();
 
         backend.stop().unwrap();
         assert!(!backend.is_running());

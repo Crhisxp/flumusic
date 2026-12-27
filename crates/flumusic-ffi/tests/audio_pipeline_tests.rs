@@ -17,7 +17,10 @@ use flumusic_core::domain::{
     SearchResult, StreamSource, Track, TrackId,
 };
 use flumusic_core::providers::{set_stream_winning_client, AudioSourceProvider};
-use flumusic_ffi::runtime::{DecoderFactory, FfiRuntime, RuntimeHandle, StateSink};
+use flumusic_ffi::runtime::{
+    DecoderFactory, FfiRuntime, RuntimeHandle, StateSink, INITIAL_PREBUFFER_MS,
+    INITIAL_PREBUFFER_SAMPLES,
+};
 
 fn make_track(id: &str, duration_ms: u64) -> Track {
     Track {
@@ -895,4 +898,162 @@ fn worker_re_resolves_excluding_winning_client_once_when_first_decoder_open_fail
     );
 
     handle.stop_producer().unwrap();
+}
+
+#[test]
+fn producer_worker_holds_loading_during_prebuffer_emits_playing_with_buffer_and_aborts_on_cancel() {
+    use std::sync::mpsc;
+
+    assert_eq!(INITIAL_PREBUFFER_MS, 300);
+    assert_eq!(INITIAL_PREBUFFER_SAMPLES, 28_800);
+
+    struct GatedDecoder {
+        chunk: Vec<f32>,
+        chunks_emitted: usize,
+        total_chunks: usize,
+        gate_rx: Option<mpsc::Receiver<()>>,
+        entered_prebuffer_tx: Option<mpsc::Sender<()>>,
+    }
+
+    impl AudioDecoder for GatedDecoder {
+        fn next_pcm_chunk(&mut self, out: &mut Vec<f32>) -> Result<bool, PlaybackError> {
+            out.clear();
+            if self.chunks_emitted >= self.total_chunks {
+                return Ok(false);
+            }
+            if self.chunks_emitted == 1 {
+                if let Some(tx) = self.entered_prebuffer_tx.take() {
+                    let _ = tx.send(());
+                }
+                if let Some(rx) = self.gate_rx.take() {
+                    let _ = rx.recv();
+                }
+            }
+            self.chunks_emitted += 1;
+            out.extend_from_slice(&self.chunk);
+            Ok(true)
+        }
+
+        fn seek_ms(&mut self, _position_ms: u64) -> Result<(), PlaybackError> {
+            Ok(())
+        }
+
+        fn sample_rate_hz(&self) -> u32 {
+            DEFAULT_SAMPLE_RATE_HZ
+        }
+
+        fn channels(&self) -> u16 {
+            DEFAULT_CHANNELS
+        }
+    }
+
+    struct GatedDecoderFactory {
+        gate_rx: Mutex<Option<mpsc::Receiver<()>>>,
+        entered_tx: Mutex<Option<mpsc::Sender<()>>>,
+        chunk: Vec<f32>,
+        total_chunks: usize,
+    }
+
+    impl DecoderFactory for GatedDecoderFactory {
+        fn open(
+            &self,
+            _source: &StreamSource,
+            _renewer: Option<Arc<dyn AudioSourceProvider>>,
+        ) -> Result<Box<dyn AudioDecoder>, PlaybackError> {
+            Ok(Box::new(GatedDecoder {
+                chunk: self.chunk.clone(),
+                chunks_emitted: 0,
+                total_chunks: self.total_chunks,
+                gate_rx: self.gate_rx.lock().unwrap().take(),
+                entered_prebuffer_tx: self.entered_tx.lock().unwrap().take(),
+            }))
+        }
+    }
+
+    // 1) Verify Loading with position_ms == 0 is held while pre-decoding, then Playing has buffered_ms >= 300.
+    let track = make_track("prebuf-t", 1_000);
+    let src = make_source(&track.id, "mock://prebuf-t");
+    let provider = Arc::new(MockAudioSource::new(vec![(
+        "prebuf-t".to_string(),
+        Ok(src),
+    )]));
+
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (gate_tx, gate_rx) = mpsc::channel();
+    // 4 chunks of 9,600 samples = 38,400 samples (400 ms > 300 ms INITIAL_PREBUFFER_SAMPLES).
+    let factory = Arc::new(GatedDecoderFactory {
+        gate_rx: Mutex::new(Some(gate_rx)),
+        entered_tx: Mutex::new(Some(entered_tx)),
+        chunk: generate_stereo_sine_f32(440.0, 0, 4_800, 0.3),
+        total_chunks: 4,
+    });
+
+    let (handle, sink) = new_runtime_with_mocks(provider, Some(factory));
+    handle.play_track(track).unwrap();
+
+    entered_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("worker entered prebuffer loop");
+
+    // While gated mid-prebuffer, status must still be Loading/Buffering and position_ms == 0.
+    let mid_state = handle.with(|rt| rt.current_state()).unwrap();
+    assert!(matches!(
+        mid_state.status,
+        PlaybackStatus::Loading | PlaybackStatus::Buffering
+    ));
+    assert_eq!(mid_state.position_ms, 0);
+    assert_eq!(mid_state.buffered_ms, 0);
+
+    // Release gate so prebuffer finishes.
+    gate_tx.send(()).unwrap();
+
+    assert!(wait_until(Duration::from_secs(2), || {
+        handle
+            .with(|rt| {
+                rt.current_state().status == PlaybackStatus::Playing
+                    && rt.current_state().buffered_ms >= INITIAL_PREBUFFER_MS
+            })
+            .unwrap()
+    }));
+
+    let emitted = sink.snapshot();
+    assert!(emitted
+        .iter()
+        .all(|s| s.status != PlaybackStatus::Playing || s.buffered_ms >= INITIAL_PREBUFFER_MS));
+    handle.stop_producer().unwrap();
+
+    // 2) Cancellation during pre-buffer aborts cleanly without ever starting old track playback.
+    let old_track = make_track("cancel-old", 1_000);
+    let old_src = make_source(&old_track.id, "mock://cancel-old");
+    let provider_cancel = Arc::new(MockAudioSource::new(vec![(
+        "cancel-old".to_string(),
+        Ok(old_src),
+    )]));
+
+    let (entered_tx2, entered_rx2) = mpsc::channel();
+    let (gate_tx2, gate_rx2) = mpsc::channel();
+    let factory_cancel = Arc::new(GatedDecoderFactory {
+        gate_rx: Mutex::new(Some(gate_rx2)),
+        entered_tx: Mutex::new(Some(entered_tx2)),
+        chunk: generate_stereo_sine_f32(440.0, 0, 4_800, 0.3),
+        total_chunks: 4,
+    });
+
+    let (handle2, sink2) = new_runtime_with_mocks(provider_cancel, Some(factory_cancel));
+    handle2.play_track(old_track).unwrap();
+    entered_rx2
+        .recv_timeout(Duration::from_secs(2))
+        .expect("worker2 entered prebuffer loop");
+
+    // Cancel and release gate simultaneously: worker must abort without transitioning to Playing.
+    gate_tx2.send(()).unwrap();
+    handle2.stop_producer().unwrap();
+
+    let state2 = handle2.with(|rt| rt.current_state()).unwrap();
+    assert_eq!(state2.status, PlaybackStatus::Loading);
+    assert_eq!(state2.buffered_ms, 0);
+    assert!(sink2
+        .snapshot()
+        .iter()
+        .all(|s| s.status != PlaybackStatus::Playing));
 }

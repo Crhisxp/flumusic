@@ -24,6 +24,7 @@ class NowPlayingScreen extends StatefulWidget {
     this.state = FlumusicViewState.active,
     this.playbackState,
     this.positionMsListenable,
+    this.playbackDiscontinuity = 0,
     this.queue,
     this.lyrics = const <LyricsLine>[],
     this.lyricsSource = LyricsSource.lrclib,
@@ -72,6 +73,7 @@ class NowPlayingScreen extends StatefulWidget {
   final FlumusicViewState state;
   final PlaybackState? playbackState;
   final ValueListenable<int>? positionMsListenable;
+  final int playbackDiscontinuity;
   final AudioQueue? queue;
   final List<LyricsLine> lyrics;
   final LyricsSource lyricsSource;
@@ -164,6 +166,8 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
             positionMs: playback?.positionMs,
             positionMsListenable: widget.positionMsListenable,
             playbackStatus: playback?.status ?? PlaybackStatus.paused,
+            bufferedMs: playback?.bufferedMs,
+            playbackDiscontinuity: widget.playbackDiscontinuity,
             outputLatencyMs: playback?.outputLatencyMs ?? 0,
             lyricsOffsetMs: widget.lyricsOffsetMs,
             lyricsFontFamily: widget.lyricsFontFamily,

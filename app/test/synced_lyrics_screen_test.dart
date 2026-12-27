@@ -619,10 +619,12 @@ void main() {
           FlumusicColors.onSurface.withValues(alpha: 0.42),
         );
 
-        // Continuous ticker progression advances into "Gamma" (> 16000ms) automatically
-        // without any manual tap or seek.
+        // Continuous ticker progression advances into "Gamma" (> 17500ms completed)
+        // automatically across frames without any manual tap or seek.
         await tester.pump(const Duration(milliseconds: 16));
-        await tester.pump(const Duration(milliseconds: 2200));
+        for (int i = 0; i < 22; i++) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
 
         richText = tester.widget<Text>(
           find.descendant(
@@ -713,6 +715,359 @@ void main() {
               .first,
         );
         expect(trackBFirst.opacity, closeTo(0.52, 0.01));
+      },
+    );
+  });
+
+  group('LyricPlaybackClock M7-G unit tests', () {
+    test('hold() freezes displayedMs with 0 ms drift while not advancing', () {
+      final LyricPlaybackClock clock = LyricPlaybackClock();
+      clock.onReading(
+        positionMs: 4200,
+        nowMs: 0.0,
+        discontinuity: 0,
+        isAdvancing: false,
+      );
+      expect(clock.isHolding, isTrue);
+      expect(clock.displayedMs, 4200);
+
+      for (double t = 16.0; t <= 2000.0; t += 16.0) {
+        expect(clock.advanceFrame(t), 4200);
+      }
+
+      // A reading without snapDisplay while holding keeps display frozen.
+      clock.hold(4900);
+      expect(clock.displayedMs, 4200);
+      expect(clock.advanceFrame(2500.0), 4200);
+
+      // snapDisplay: true updates displayedMs immediately.
+      clock.hold(6000, snapDisplay: true);
+      expect(clock.displayedMs, 6000);
+      expect(clock.advanceFrame(3000.0), 6000);
+    });
+
+    test('bounded slew converges gradually for +120 ms and never moves backward for -120 ms',
+        () {
+      // --- Positive +120 ms drift ---
+      final LyricPlaybackClock aheadClock = LyricPlaybackClock();
+      aheadClock.onReading(
+        positionMs: 10000,
+        nowMs: 0.0,
+        discontinuity: 1,
+        isAdvancing: true,
+      );
+      for (double t = 16.0; t <= 96.0; t += 16.0) {
+        aheadClock.advanceFrame(t);
+      }
+      final double beforeAheadReading = aheadClock.displayedMsDouble;
+      expect(beforeAheadReading, closeTo(10096.0, 0.01));
+
+      // Inject +120 ms ahead reading with same discontinuity.
+      aheadClock.onReading(
+        positionMs: 10216,
+        nowMs: 96.0,
+        discontinuity: 1,
+        isAdvancing: true,
+      );
+      expect(aheadClock.displayedMsDouble, closeTo(beforeAheadReading, 0.01));
+
+      double prev = aheadClock.displayedMsDouble;
+      double now = 96.0;
+      for (int i = 0; i < 150; i++) {
+        now += 16.0;
+        aheadClock.advanceFrame(now);
+        final double current = aheadClock.displayedMsDouble;
+        expect(current, greaterThan(prev));
+        if (i == 0) {
+          // First frame must slew gently, not snap +120 ms at once.
+          expect(current - prev, greaterThan(16.0));
+          expect(current - prev, lessThan(22.0));
+        }
+        prev = current;
+      }
+      final double aheadTarget = 10216.0 + (now - 96.0);
+      expect((aheadClock.displayedMsDouble - aheadTarget).abs(), lessThan(5.0));
+
+      // --- Negative -120 ms drift ---
+      final LyricPlaybackClock behindClock = LyricPlaybackClock();
+      behindClock.onReading(
+        positionMs: 10000,
+        nowMs: 0.0,
+        discontinuity: 1,
+        isAdvancing: true,
+      );
+      for (double t = 16.0; t <= 96.0; t += 16.0) {
+        behindClock.advanceFrame(t);
+      }
+      final double beforeBehindReading = behindClock.displayedMsDouble;
+
+      // Inject -120 ms lagging reading with same discontinuity.
+      behindClock.onReading(
+        positionMs: 9976,
+        nowMs: 96.0,
+        discontinuity: 1,
+        isAdvancing: true,
+      );
+      expect(behindClock.displayedMsDouble, closeTo(beforeBehindReading, 0.01));
+
+      prev = behindClock.displayedMsDouble;
+      now = 96.0;
+      for (int i = 0; i < 150; i++) {
+        now += 16.0;
+        behindClock.advanceFrame(now);
+        final double current = behindClock.displayedMsDouble;
+        // Never moves backward on negative jitter during normal playback.
+        expect(current, greaterThan(prev));
+        if (i == 0) {
+          // Slows down to let target catch up, staying >= 0.50 * dt.
+          expect(current - prev, lessThan(16.0));
+          expect(current - prev, greaterThanOrEqualTo(8.0));
+        }
+        prev = current;
+      }
+      final double behindTarget = 9976.0 + (now - 96.0);
+      expect((behindClock.displayedMsDouble - behindTarget).abs(), lessThan(5.0));
+    });
+
+    test('discontinuity change re-anchors instantly forward and backward', () {
+      final LyricPlaybackClock clock = LyricPlaybackClock();
+      clock.onReading(
+        positionMs: 5000,
+        nowMs: 0.0,
+        discontinuity: 1,
+        isAdvancing: true,
+      );
+      expect(clock.advanceFrame(100.0), 5100);
+
+      // Forward discontinuity jump (even small, < 2500 ms).
+      clock.onReading(
+        positionMs: 5600,
+        nowMs: 100.0,
+        discontinuity: 2,
+        isAdvancing: true,
+      );
+      expect(clock.displayedMs, 5600);
+      expect(clock.advanceFrame(116.0), 5616);
+
+      // Backward discontinuity jump (seek back / track change / offset change).
+      clock.onReading(
+        positionMs: 1200,
+        nowMs: 116.0,
+        discontinuity: 3,
+        isAdvancing: true,
+      );
+      expect(clock.displayedMs, 1200);
+      expect(clock.advanceFrame(132.0), 1216);
+    });
+
+    test('large error >= 2500 ms snaps even without discontinuity change', () {
+      final LyricPlaybackClock clock = LyricPlaybackClock();
+      clock.onReading(
+        positionMs: 1000,
+        nowMs: 0.0,
+        discontinuity: 1,
+        isAdvancing: true,
+      );
+      expect(clock.advanceFrame(100.0), 1100);
+
+      clock.onReading(
+        positionMs: 5000,
+        nowMs: 100.0,
+        discontinuity: 1,
+        isAdvancing: true,
+      );
+      expect(clock.displayedMs, 5000);
+    });
+  });
+
+  group('SyncedLyricsScreen M7-G hold, bufferedMs & discontinuity', () {
+    testWidgets(
+      'holds clock completely during loading, buffering, and playing with bufferedMs=0 & position=0, then advances once bufferedMs > 0',
+      (WidgetTester tester) async {
+        final ValueNotifier<int> pos = ValueNotifier<int>(0);
+        addTearDown(pos.dispose);
+
+        final List<LyricsLine> lines = <LyricsLine>[
+          LyricsLine(
+            startMs: BigInt.from(1500),
+            endMs: BigInt.from(4000),
+            text: 'First vocal line',
+          ),
+          LyricsLine(
+            startMs: BigInt.from(5000),
+            endMs: BigInt.from(8000),
+            text: 'Second vocal line',
+          ),
+        ];
+
+        Future<void> pumpLyrics({
+          required PlaybackStatus status,
+          required BigInt bufferedMs,
+        }) {
+          return tester.pumpWidget(
+            _wrapWithApp(
+              SyncedLyricsScreen(
+                state: FlumusicViewState.active,
+                track: _sampleTrack(),
+                lines: lines,
+                lyricsKind: LyricsKind.synced,
+                positionMsListenable: pos,
+                playbackStatus: status,
+                bufferedMs: bufferedMs,
+              ),
+            ),
+          );
+        }
+
+        double firstLineOpacity() {
+          return tester
+              .widget<AnimatedOpacity>(
+                find
+                    .ancestor(
+                      of: find.text('First vocal line'),
+                      matching: find.byType(AnimatedOpacity),
+                    )
+                    .first,
+              )
+              .opacity;
+        }
+
+        // 1. Loading for 2000 ms -> stays strictly in hold (first line dimmed).
+        await pumpLyrics(status: PlaybackStatus.loading, bufferedMs: BigInt.zero);
+        for (int i = 0; i < 20; i++) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+        expect(firstLineOpacity(), closeTo(0.52, 0.01));
+
+        // 2. Buffering for 2000 ms -> stays strictly in hold.
+        await pumpLyrics(
+          status: PlaybackStatus.buffering,
+          bufferedMs: BigInt.from(1000),
+        );
+        for (int i = 0; i < 20; i++) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+        expect(firstLineOpacity(), closeTo(0.52, 0.01));
+
+        // 3. Playing with bufferedMs == 0 and positionMs == 0 for 2000 ms -> stays in hold.
+        await pumpLyrics(status: PlaybackStatus.playing, bufferedMs: BigInt.zero);
+        for (int i = 0; i < 20; i++) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+        expect(firstLineOpacity(), closeTo(0.52, 0.01));
+
+        // 4. Audio becomes ready (bufferedMs > 0) -> clock advances past 1500 ms automatically.
+        await pumpLyrics(
+          status: PlaybackStatus.playing,
+          bufferedMs: BigInt.from(2500),
+        );
+        await tester.pump(const Duration(milliseconds: 16));
+        for (int i = 0; i < 18; i++) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+        expect(firstLineOpacity(), closeTo(1.0, 0.01));
+      },
+    );
+
+    testWidgets(
+      'playbackDiscontinuity re-anchors immediately while small jitter without discontinuity slews without snapping backward',
+      (WidgetTester tester) async {
+        final ValueNotifier<int> pos = ValueNotifier<int>(1000);
+        addTearDown(pos.dispose);
+
+        final List<LyricsLine> lines = <LyricsLine>[
+          LyricsLine(
+            startMs: BigInt.from(1000),
+            endMs: BigInt.from(2000),
+            text: 'One Two',
+            words: <LyricsWord>[
+              LyricsWord(
+                startMs: BigInt.from(1000),
+                endMs: BigInt.from(1500),
+                text: 'One ',
+              ),
+              LyricsWord(
+                startMs: BigInt.from(1500),
+                endMs: BigInt.from(2000),
+                text: 'Two',
+              ),
+            ],
+          ),
+          LyricsLine(
+            startMs: BigInt.from(2500),
+            endMs: BigInt.from(4000),
+            text: 'Three Four',
+          ),
+        ];
+
+        Future<void> pumpLyrics({required int discontinuity}) {
+          return tester.pumpWidget(
+            _wrapWithApp(
+              SyncedLyricsScreen(
+                state: FlumusicViewState.active,
+                track: _sampleTrack(),
+                lines: lines,
+                lyricsKind: LyricsKind.enhanced,
+                positionMsListenable: pos,
+                playbackStatus: PlaybackStatus.playing,
+                bufferedMs: BigInt.from(5000),
+                playbackDiscontinuity: discontinuity,
+              ),
+            ),
+          );
+        }
+
+        Color wordColor(int index) {
+          final Text richText = tester.widget<Text>(
+            find.descendant(
+              of: find.byKey(
+                const ValueKey<String>('lyrics_karaoke_repaint_boundary'),
+              ),
+              matching: find.byWidgetPredicate(
+                (Widget w) => w is Text && w.textSpan != null,
+              ),
+            ),
+          );
+          final List<TextSpan> spans =
+              (richText.textSpan! as TextSpan).children!.cast<TextSpan>();
+          return spans[index].style!.color!;
+        }
+
+        // Start at 1000 ms, advance to ~1550 ms so "One " is fully completed (white).
+        await pumpLyrics(discontinuity: 1);
+        await tester.pump(const Duration(milliseconds: 16));
+        for (int i = 0; i < 6; i++) {
+          await tester.pump(const Duration(milliseconds: 90));
+        }
+        expect(wordColor(0), FlumusicColors.onSurface);
+
+        // Small backward jitter (-120 ms) WITHOUT discontinuity change -> must NOT snap back to dim.
+        pos.value = 1430;
+        await tester.pump();
+        expect(wordColor(0), FlumusicColors.onSurface);
+
+        // Explicit seek backward with discontinuity increment -> re-anchors immediately to 1000 ms.
+        pos.value = 1000;
+        await pumpLyrics(discontinuity: 2);
+        await tester.pump();
+        expect(
+          wordColor(1),
+          FlumusicColors.onSurface.withValues(alpha: 0.42),
+        );
+
+        // Explicit seek forward (< 2500 ms) with discontinuity increment -> re-anchors immediately to line 2.
+        pos.value = 2600;
+        await pumpLyrics(discontinuity: 3);
+        await tester.pump();
+        final AnimatedOpacity line2Opacity = tester.widget<AnimatedOpacity>(
+          find
+              .ancestor(
+                of: find.text('Three Four'),
+                matching: find.byType(AnimatedOpacity),
+              )
+              .first,
+        );
+        expect(line2Opacity.opacity, closeTo(1.0, 0.01));
       },
     );
   });

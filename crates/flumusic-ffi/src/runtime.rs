@@ -35,6 +35,15 @@ pub const MAX_CONCURRENT_SEARCHES: usize = 2;
 /// Maximum concurrent lyrics fetch requests allowed across the FFI boundary.
 pub const MAX_CONCURRENT_LYRICS: usize = 2;
 
+/// Initial PCM pre-buffer duration in milliseconds decoded before starting audio output.
+pub const INITIAL_PREBUFFER_MS: u64 = 300;
+
+/// Initial PCM pre-buffer sample count (`300 ms` stereo @ `48 kHz` = `28_800` `f32` samples).
+pub const INITIAL_PREBUFFER_SAMPLES: usize = (DEFAULT_SAMPLE_RATE_HZ as usize)
+    * (DEFAULT_CHANNELS as usize)
+    * (INITIAL_PREBUFFER_MS as usize)
+    / 1_000;
+
 /// Maximum number of interleaved `f32` PCM samples buffered for a gapless preload (30 s stereo @ 48 kHz).
 pub const MAX_GAPLESS_PRELOAD_SAMPLES: usize =
     (DEFAULT_SAMPLE_RATE_HZ as usize) * (DEFAULT_CHANNELS as usize) * 30;
@@ -1317,6 +1326,23 @@ fn run_producer_worker(
         return;
     }
 
+    let marked_buffering = handle.with(|rt| {
+        if rt.worker_epoch.load(Ordering::SeqCst) != epoch {
+            return false;
+        }
+        let status = rt.engine.state().status;
+        if !matches!(status, PlaybackStatus::Loading | PlaybackStatus::Buffering) {
+            let now_ms = rt.now_ms();
+            rt.engine.set_buffering(now_ms);
+            let _ = rt.engine.take_emitted_states();
+            rt.emit_current(now_ms, true);
+        }
+        true
+    });
+    if !matches!(marked_buffering, Ok(true)) {
+        return;
+    }
+
     let mut source = match audio_source.resolve_stream(&track.id) {
         Ok(src) => src,
         Err(err) => {
@@ -1386,41 +1412,78 @@ fn run_producer_worker(
         }
     }
 
+    let mut prebuffer: Vec<f32> = Vec::with_capacity(INITIAL_PREBUFFER_SAMPLES);
+    let mut chunk: Vec<f32> = Vec::new();
+    let mut eof = false;
+
+    while prebuffer.len() < INITIAL_PREBUFFER_SAMPLES {
+        if is_cancelled() {
+            return;
+        }
+        match decoder.next_pcm_chunk(&mut chunk) {
+            Ok(true) => {
+                if !chunk.is_empty() {
+                    prebuffer.extend_from_slice(&chunk);
+                }
+            }
+            Ok(false) => {
+                eof = true;
+                break;
+            }
+            Err(err) => {
+                report_worker_error(&handle, &worker_epoch, epoch, err);
+                return;
+            }
+        }
+    }
+
     if is_cancelled() {
         return;
     }
 
-    let started = handle.with(|rt| {
+    let start_result = handle.with(|rt| {
         if rt.worker_epoch.load(Ordering::SeqCst) != epoch {
-            return false;
+            return None;
         }
         let now_ms = rt.now_ms();
-        if let Err(err) = rt.engine.start_playback(source, now_ms) {
-            let _ = rt.report_error(err, now_ms);
-            return false;
+        match rt.engine.start_playback_with_prebuffer(
+            source,
+            &mut prebuffer,
+            start_position_ms,
+            now_ms,
+        ) {
+            Ok(pushed) => {
+                let _ = rt.engine.take_emitted_states();
+                rt.emit_current(now_ms, true);
+                Some(Ok(pushed))
+            }
+            Err(err) => {
+                let _ = rt.engine.take_emitted_states();
+                rt.emit_current(now_ms, true);
+                Some(Err(err))
+            }
         }
-        if start_position_ms > 0 {
-            let _ = rt.engine.seek(start_position_ms, now_ms);
-        }
-        let _ = rt.engine.take_emitted_states();
-        rt.emit_current(now_ms, true);
-        true
     });
 
-    if !matches!(started, Ok(true)) {
-        return;
-    }
+    let pushed_prebuffer = match start_result {
+        Ok(Some(Ok(pushed))) => pushed,
+        Ok(Some(Err(_))) | Ok(None) | Err(_) => return,
+    };
 
-    let mut chunk: Vec<f32> = Vec::new();
+    chunk.clear();
+    if pushed_prebuffer < prebuffer.len() {
+        if let Some(remaining) = prebuffer.get(pushed_prebuffer..) {
+            chunk.extend_from_slice(remaining);
+        }
+    }
     let mut preloaded_track_id: Option<TrackId> = None;
-    let mut eof = false;
 
     loop {
         if is_cancelled() {
             return;
         }
 
-        if !eof {
+        if chunk.is_empty() && !eof {
             match decoder.next_pcm_chunk(&mut chunk) {
                 Ok(true) => {}
                 Ok(false) => {
@@ -1491,6 +1554,7 @@ fn run_producer_worker(
                     thread::sleep(Duration::from_millis(5));
                 }
             }
+            chunk.clear();
             continue;
         }
 

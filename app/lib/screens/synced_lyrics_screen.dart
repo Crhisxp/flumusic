@@ -383,6 +383,152 @@ List<InstrumentalGap> detectInstrumentalGaps(List<LyricsLine> lines) {
   return gaps;
 }
 
+/// Pure monotonic playback clock for synchronized lyrics using the
+/// `hold()` + bounded `slew` + `discontinuity` pattern.
+///
+/// Designed to stay frame-accurate during active playback without ever stepping
+/// backward on minor jitter, freeze completely while the transport is not
+/// actively advancing audio, and re-anchor instantaneously on explicit
+/// discontinuities (seek, track change, lyrics arrival, or offset change).
+class LyricPlaybackClock {
+  /// Error magnitude (ms) above which the clock snaps directly to the target
+  /// reading even without an announced discontinuity.
+  static const double kHardSnapThresholdMs = 2500.0;
+
+  /// Maximum single-frame delta (ms) accepted by [advanceFrame] so frame stalls
+  /// do not produce giant visual jumps.
+  static const double kMaxFrameDeltaMs = 250.0;
+
+  /// Time constant (ms) controlling how quickly bounded slew converges.
+  static const double kSlewTimeConstantMs = 600.0;
+
+  /// Positive error threshold (ms) above which slew may accelerate up to
+  /// [kMaxCatchUpRatio] instead of [kMaxSpeedUpRatio].
+  static const double kCatchUpErrorThresholdMs = 350.0;
+
+  /// Maximum slowdown fraction relative to `dt` (keeps net step >= +0.50 * dt).
+  static const double kMaxSlowDownRatio = 0.50;
+
+  /// Maximum normal speedup fraction relative to `dt`.
+  static const double kMaxSpeedUpRatio = 0.25;
+
+  /// Maximum catch-up speedup fraction when falling behind by > 350 ms.
+  static const double kMaxCatchUpRatio = 0.60;
+
+  bool _initialized = false;
+  bool _isHolding = true;
+  int _lastDiscontinuity = 0;
+  double _displayedMs = 0.0;
+  double _anchorMs = 0.0;
+  double _anchorAtMs = 0.0;
+  double _lastFrameAtMs = 0.0;
+
+  bool get isInitialized => _initialized;
+  bool get isHolding => _isHolding;
+  int get displayedMs => _displayedMs.round();
+  double get displayedMsDouble => _displayedMs;
+  int get lastDiscontinuity => _lastDiscontinuity;
+
+  /// Freezes internal advancement while playback is paused, loading, buffering,
+  /// idle, ended, errored, or has not started advancing audio yet.
+  ///
+  /// When [snapDisplay] is `true` (or before initialization), [displayedMs]
+  /// snaps immediately to [positionMs].
+  void hold(int positionMs, {bool snapDisplay = false}) {
+    final double clamped = positionMs < 0 ? 0.0 : positionMs.toDouble();
+    _isHolding = true;
+    if (!_initialized || snapDisplay) {
+      _displayedMs = clamped;
+      _anchorMs = clamped;
+      _initialized = true;
+    } else {
+      _anchorMs = clamped;
+    }
+  }
+
+  /// Feeds a playback position reading at monotonic timestamp [nowMs].
+  void onReading({
+    required int positionMs,
+    required double nowMs,
+    required int discontinuity,
+    required bool isAdvancing,
+  }) {
+    final double clamped = positionMs < 0 ? 0.0 : positionMs.toDouble();
+    final bool discontinuityChanged =
+        !_initialized || discontinuity != _lastDiscontinuity;
+    _lastDiscontinuity = discontinuity;
+
+    if (!isAdvancing) {
+      hold(positionMs, snapDisplay: discontinuityChanged);
+      _anchorAtMs = nowMs;
+      _lastFrameAtMs = nowMs;
+      return;
+    }
+
+    final bool wasHolding = _isHolding;
+    _isHolding = false;
+
+    if (discontinuityChanged) {
+      _displayedMs = clamped;
+      _anchorMs = clamped;
+      _anchorAtMs = nowMs;
+      _lastFrameAtMs = nowMs;
+      _initialized = true;
+      return;
+    }
+
+    final double elapsedSinceFrame = wasHolding
+        ? 0.0
+        : (nowMs > _lastFrameAtMs
+            ? (nowMs - _lastFrameAtMs).clamp(0.0, kMaxFrameDeltaMs)
+            : 0.0);
+    final double projectedDisplayed = _displayedMs + elapsedSinceFrame;
+    final double errorAbs = (clamped - projectedDisplayed).abs();
+
+    _anchorMs = clamped;
+    _anchorAtMs = nowMs;
+
+    if (errorAbs >= kHardSnapThresholdMs) {
+      _displayedMs = clamped;
+      _lastFrameAtMs = nowMs;
+    } else if (wasHolding) {
+      _lastFrameAtMs = nowMs;
+    }
+  }
+
+  /// Advances the displayed lyric timestamp to monotonic frame time [nowMs].
+  ///
+  /// Returns the exact frozen [displayedMs] while [isHolding] is `true`.
+  int advanceFrame(double nowMs) {
+    if (_isHolding) {
+      return _displayedMs.round();
+    }
+
+    final double dt = (nowMs - _lastFrameAtMs).clamp(0.0, kMaxFrameDeltaMs);
+    _lastFrameAtMs = nowMs;
+
+    final double target = _anchorMs + (nowMs - _anchorAtMs);
+    final double step = dt;
+    final double error = target - (_displayedMs + step);
+
+    if (error.abs() >= kHardSnapThresholdMs) {
+      _displayedMs = target;
+    } else {
+      final double maxPositiveClosing = error > kCatchUpErrorThresholdMs
+          ? kMaxCatchUpRatio * step
+          : kMaxSpeedUpRatio * step;
+      final double closing = (error * (dt / (dt + kSlewTimeConstantMs)))
+          .clamp(-kMaxSlowDownRatio * step, maxPositiveClosing);
+      _displayedMs += step + closing;
+    }
+
+    if (_displayedMs < 0.0) {
+      _displayedMs = 0.0;
+    }
+    return _displayedMs.round();
+  }
+}
+
 /// Full-screen Synchronized Lyrics view (`SCR-05`).
 ///
 /// Pure presentation layer driven by canonical Rust FFI domain types.
@@ -400,6 +546,8 @@ class SyncedLyricsScreen extends StatefulWidget {
     this.positionMs,
     this.positionMsListenable,
     this.playbackStatus = PlaybackStatus.paused,
+    this.bufferedMs,
+    this.playbackDiscontinuity = 0,
     this.outputLatencyMs = 0,
     this.lyricsOffsetMs = 0,
     this.lyricsFontFamily,
@@ -425,6 +573,8 @@ class SyncedLyricsScreen extends StatefulWidget {
   final BigInt? positionMs;
   final ValueListenable<int>? positionMsListenable;
   final PlaybackStatus playbackStatus;
+  final BigInt? bufferedMs;
+  final int playbackDiscontinuity;
   final int outputLatencyMs;
   final int lyricsOffsetMs;
   final String? lyricsFontFamily;
@@ -472,14 +622,21 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
     with SingleTickerProviderStateMixin {
   final ScrollController _scrollController = ScrollController();
   GlobalKey _activeLineKey = GlobalKey();
-  final Stopwatch _anchorStopwatch = Stopwatch();
+  final LyricPlaybackClock _clock = LyricPlaybackClock();
   late final Ticker _ticker;
   late final ValueNotifier<int> _effectivePositionMsNotifier;
 
-  int _anchorPositionMs = 0;
   int _lastActiveIndex = -1;
-  Duration? _tickerBaseline;
+  double _clockBaseMs = 0.0;
   Duration _lastTickerElapsed = Duration.zero;
+  int _trackEpoch = 0;
+  int _lyricsEpoch = 0;
+  int _compositeDiscontinuity = 0;
+  int _seenPlaybackDiscontinuity = 0;
+  int _seenTrackEpoch = 0;
+  int _seenLyricsEpoch = 0;
+  int _seenLyricsOffsetMs = 0;
+  int _seenOutputLatencyMs = 0;
   bool _autoScrollPaused = false;
   bool _isProgrammaticScroll = false;
   int _scrollGeneration = 0;
@@ -497,9 +654,20 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
   void initState() {
     super.initState();
     _ticker = createTicker(_onTick);
-    _anchorPositionMs = _readIncomingPositionMs();
-    _effectivePositionMsNotifier = ValueNotifier<int>(_computeEffectiveMs());
+    _seenPlaybackDiscontinuity = widget.playbackDiscontinuity;
+    _seenTrackEpoch = _trackEpoch;
+    _seenLyricsEpoch = _lyricsEpoch;
+    _seenLyricsOffsetMs = widget.lyricsOffsetMs;
+    _seenOutputLatencyMs = widget.outputLatencyMs;
     _rebuildEntries();
+    _clock.onReading(
+      positionMs: _readIncomingPositionMs(),
+      nowMs: _currentNowMs(),
+      discontinuity: _compositeDiscontinuity,
+      isAdvancing: _isClockAdvancing,
+    );
+    _effectivePositionMsNotifier =
+        ValueNotifier<int>(_adjustEffectiveMs(_clock.displayedMs));
     _lastActiveIndex = _isSynchronizedMode
         ? _computeActiveIndex(_effectivePositionMsNotifier.value)
         : -1;
@@ -530,11 +698,7 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
     _pullDownDistance = 0.0;
     _swipeCloseTriggered = false;
     _activeLineKey = GlobalKey();
-    _tickerBaseline = null;
-    _lastTickerElapsed = Duration.zero;
-    _anchorStopwatch
-      ..stop()
-      ..reset();
+    _stopTicker();
   }
 
   static bool _linesDiffer(List<LyricsLine> a, List<LyricsLine> b) {
@@ -576,6 +740,12 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
         MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     _reduceEffects = widget.isPowerSaveMode || disableAnimations;
 
+    if (trackChanged) {
+      _trackEpoch++;
+    }
+    if (linesChanged || kindChanged) {
+      _lyricsEpoch++;
+    }
     if (trackChanged || linesChanged || kindChanged) {
       _resetTrackAndScrollState();
       _rebuildEntries();
@@ -588,6 +758,9 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
         oldWidget.lyricsOffsetMs != widget.lyricsOffsetMs;
     final bool statusChanged =
         oldWidget.playbackStatus != widget.playbackStatus;
+    final bool bufferedChanged = oldWidget.bufferedMs != widget.bufferedMs;
+    final bool discontinuityPropChanged =
+        oldWidget.playbackDiscontinuity != widget.playbackDiscontinuity;
 
     final bool needsSync = trackChanged ||
         linesChanged ||
@@ -596,21 +769,31 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
         listenableChanged ||
         positionPropChanged ||
         statusChanged ||
+        bufferedChanged ||
+        discontinuityPropChanged ||
         latencyChanged ||
         offsetChanged;
 
     if (needsSync) {
       final int prevActiveIndex = _lastActiveIndex;
       final int incomingRaw = _readIncomingPositionMs();
-      _anchorPositionMs = incomingRaw < 0 ? 0 : incomingRaw;
-      _tickerBaseline = _ticker.isActive ? _lastTickerElapsed : null;
-      _anchorStopwatch.reset();
-      if (_shouldInterpolate) {
-        _anchorStopwatch.start();
+      final int compositeDisc = _syncCompositeDiscontinuity();
+      if (_reduceEffects) {
+        _stopTicker();
+        _clock.hold(incomingRaw, snapDisplay: true);
       } else {
-        _anchorStopwatch.stop();
+        _clock.onReading(
+          positionMs: incomingRaw,
+          nowMs: _currentNowMs(),
+          discontinuity: compositeDisc,
+          isAdvancing: _isClockAdvancing,
+        );
+        if (widget.playbackStatus == PlaybackStatus.paused &&
+            positionPropChanged) {
+          _clock.hold(incomingRaw, snapDisplay: true);
+        }
       }
-      final int effective = _computeEffectiveMs(_anchorPositionMs);
+      final int effective = _adjustEffectiveMs(_clock.displayedMs);
       if (_effectivePositionMsNotifier.value != effective) {
         _effectivePositionMsNotifier.value = effective;
       }
@@ -715,87 +898,83 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
     return widget.positionMs?.toInt() ?? 0;
   }
 
-  int _computeEffectiveMs([int? rawOverride]) {
-    final int stopwatchElapsed =
-        _anchorStopwatch.isRunning ? _anchorStopwatch.elapsedMilliseconds : 0;
-    final int tickerElapsed = (_ticker.isActive && _tickerBaseline != null)
-        ? (_lastTickerElapsed - _tickerBaseline!).inMilliseconds
-        : 0;
-    final int elapsed = stopwatchElapsed >= tickerElapsed
-        ? stopwatchElapsed
-        : tickerElapsed;
-    final int rawPos = rawOverride ?? (_anchorPositionMs + (elapsed > 0 ? elapsed : 0));
-    final int adjusted = rawPos - widget.outputLatencyMs + widget.lyricsOffsetMs;
+  double _currentNowMs() {
+    if (_ticker.isActive) {
+      return _clockBaseMs + _lastTickerElapsed.inMicroseconds / 1000.0;
+    }
+    return _clockBaseMs;
+  }
+
+  int _syncCompositeDiscontinuity() {
+    final bool changed =
+        _seenPlaybackDiscontinuity != widget.playbackDiscontinuity ||
+            _seenTrackEpoch != _trackEpoch ||
+            _seenLyricsEpoch != _lyricsEpoch ||
+            _seenLyricsOffsetMs != widget.lyricsOffsetMs ||
+            _seenOutputLatencyMs != widget.outputLatencyMs;
+    if (changed) {
+      _seenPlaybackDiscontinuity = widget.playbackDiscontinuity;
+      _seenTrackEpoch = _trackEpoch;
+      _seenLyricsEpoch = _lyricsEpoch;
+      _seenLyricsOffsetMs = widget.lyricsOffsetMs;
+      _seenOutputLatencyMs = widget.outputLatencyMs;
+      _compositeDiscontinuity++;
+    }
+    return _compositeDiscontinuity;
+  }
+
+  int _adjustEffectiveMs(int rawPositionMs) {
+    final int adjusted =
+        rawPositionMs - widget.outputLatencyMs + widget.lyricsOffsetMs;
     return adjusted > 0 ? adjusted : 0;
   }
 
-  void _reanchor(int rawPositionMs, {required bool restartStopwatch}) {
-    _anchorPositionMs = rawPositionMs < 0 ? 0 : rawPositionMs;
-    if (restartStopwatch) {
-      _tickerBaseline = _ticker.isActive ? _lastTickerElapsed : null;
-      _anchorStopwatch.reset();
-      if (_shouldInterpolate) {
-        _anchorStopwatch.start();
-      } else {
-        _anchorStopwatch.stop();
-      }
-    }
-    final int effective = _computeEffectiveMs(_anchorPositionMs);
-    _applyEffectivePosition(effective);
-    _syncTickerState();
-  }
+  bool get _isAudioAdvancing =>
+      widget.playbackStatus == PlaybackStatus.playing &&
+      (widget.bufferedMs == null ||
+          widget.bufferedMs! > BigInt.zero ||
+          _readIncomingPositionMs() > 0);
 
   bool get _isSynchronizedMode =>
       _effectiveKind == LyricsKind.enhanced ||
       _effectiveKind == LyricsKind.synced;
 
-  bool get _shouldInterpolate =>
-      mounted &&
+  bool get _isClockAdvancing =>
       widget.state == FlumusicViewState.active &&
       widget.lines.isNotEmpty &&
       _isSynchronizedMode &&
-      widget.playbackStatus == PlaybackStatus.playing &&
+      _isAudioAdvancing &&
       !_reduceEffects;
+
+  bool get _shouldInterpolate => mounted && _isClockAdvancing;
 
   void _syncTickerState() {
     if (_shouldInterpolate) {
-      if (!_anchorStopwatch.isRunning) {
-        _anchorStopwatch.reset();
-        _anchorStopwatch.start();
-      }
       if (!_ticker.isActive) {
-        _tickerBaseline = null;
         _lastTickerElapsed = Duration.zero;
+        _clock.onReading(
+          positionMs: _clock.isHolding
+              ? _clock.displayedMs
+              : _readIncomingPositionMs(),
+          nowMs: _currentNowMs(),
+          discontinuity: _syncCompositeDiscontinuity(),
+          isAdvancing: true,
+        );
         _ticker.start();
       }
     } else {
       _stopTicker();
+      if (!_clock.isHolding) {
+        _clock.hold(_clock.displayedMs);
+      }
     }
   }
 
   void _stopTicker() {
     if (_ticker.isActive) {
-      final int tickerElapsed = _tickerBaseline != null
-          ? (_lastTickerElapsed - _tickerBaseline!).inMilliseconds
-          : 0;
-      final int stopwatchElapsed =
-          _anchorStopwatch.isRunning ? _anchorStopwatch.elapsedMilliseconds : 0;
-      final int elapsed = stopwatchElapsed >= tickerElapsed
-          ? stopwatchElapsed
-          : tickerElapsed;
-      if (elapsed > 0) {
-        _anchorPositionMs += elapsed;
-      }
+      _clockBaseMs += _lastTickerElapsed.inMicroseconds / 1000.0;
+      _lastTickerElapsed = Duration.zero;
       _ticker.stop();
-    } else if (_anchorStopwatch.isRunning) {
-      _anchorPositionMs += _anchorStopwatch.elapsedMilliseconds;
-    }
-    _tickerBaseline = null;
-    _lastTickerElapsed = Duration.zero;
-    if (_anchorStopwatch.isRunning) {
-      _anchorStopwatch
-        ..stop()
-        ..reset();
     }
   }
 
@@ -804,18 +983,39 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
       return;
     }
     final int nextRaw = _readIncomingPositionMs();
-    _reanchor(nextRaw, restartStopwatch: true);
+    final int compositeDisc = _syncCompositeDiscontinuity();
+    if (_reduceEffects) {
+      _stopTicker();
+      _clock.hold(nextRaw, snapDisplay: true);
+    } else {
+      _clock.onReading(
+        positionMs: nextRaw,
+        nowMs: _currentNowMs(),
+        discontinuity: compositeDisc,
+        isAdvancing: _isClockAdvancing,
+      );
+      if (widget.playbackStatus == PlaybackStatus.paused &&
+          !_isClockAdvancing) {
+        // Explicit position updates while paused (e.g. scrubber drag) snap
+        // immediately while keeping the clock strictly in hold (ticker stopped).
+        _clock.hold(nextRaw, snapDisplay: true);
+      }
+    }
+    _applyEffectivePosition(_adjustEffectiveMs(_clock.displayedMs));
+    _syncTickerState();
   }
 
   void _onTick(Duration elapsed) {
     if (!_shouldInterpolate) {
       _stopTicker();
+      if (!_clock.isHolding) {
+        _clock.hold(_clock.displayedMs);
+      }
       return;
     }
-    _tickerBaseline ??= elapsed;
     _lastTickerElapsed = elapsed;
-    final int effective = _computeEffectiveMs();
-    _applyEffectivePosition(effective);
+    final int rawMs = _clock.advanceFrame(_currentNowMs());
+    _applyEffectivePosition(_adjustEffectiveMs(rawMs));
   }
 
   void _applyEffectivePosition(int effectiveMs) {
