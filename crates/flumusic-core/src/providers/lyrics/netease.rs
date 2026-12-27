@@ -177,6 +177,10 @@ impl NetEaseLyricsProvider {
 }
 
 impl LyricsProvider for NetEaseLyricsProvider {
+    fn provider_name(&self) -> &'static str {
+        "NetEase"
+    }
+
     fn fetch_lyrics(
         &self,
         track: &Track,
@@ -459,6 +463,7 @@ mod tests {
         ]));
 
         let provider = NetEaseLyricsProvider::new(http.clone());
+        assert_eq!(provider.provider_name(), "NetEase");
         let payload = provider.fetch_lyrics_payload(&sample_track()).unwrap();
         assert_eq!(payload.kind, LyricsKind::Enhanced);
         assert_eq!(payload.source, LyricsSource::Embedded);

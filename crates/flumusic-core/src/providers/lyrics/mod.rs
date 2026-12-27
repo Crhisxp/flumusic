@@ -24,6 +24,11 @@ pub use normalize::{
 
 /// Contract for fetching synchronized or plain lyrics for a canonical `Track`.
 pub trait LyricsProvider: Send + Sync {
+    /// Human-readable provider identifier used in safe diagnostic logs.
+    fn provider_name(&self) -> &'static str {
+        "Unknown"
+    }
+
     fn fetch_lyrics(&self, track: &Track)
         -> Result<(Vec<LyricsLine>, LyricsSource), PlaybackError>;
 
@@ -110,6 +115,7 @@ mod tests {
                 LyricsSource::Lrclib,
             )),
         };
+        assert_eq!(enhanced_provider.provider_name(), "Unknown");
         assert_eq!(
             enhanced_provider.fetch_lyrics_payload(&track).unwrap().kind,
             LyricsKind::Enhanced

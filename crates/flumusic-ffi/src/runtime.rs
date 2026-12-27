@@ -143,6 +143,9 @@ pub type PlaylistImportHandles = (
     Arc<dyn MetadataSyncProvider>,
 );
 
+/// Handles returned by [`FfiRuntime::artist_handles`] for off-lock artist detail fetching.
+pub type ArtistHandles = (Arc<dyn HttpClient>, Arc<dyn AudioSourceProvider>);
+
 /// Shared FFI playback runtime owning the [`AudioEngine`], storage/provider handles,
 /// concurrency limiters, producer worker coordination, and throttled state subscribers.
 pub struct FfiRuntime {
@@ -333,6 +336,12 @@ impl FfiRuntime {
         let store = self.ensure_store()?;
         let audio_source = self.ensure_audio_source()?;
         Ok((Arc::clone(&self.http), audio_source, store))
+    }
+
+    /// Returns cloned HTTP and audio source handles for fetching artist details outside the runtime lock.
+    pub fn artist_handles(&mut self) -> Result<ArtistHandles, PlaybackError> {
+        let audio_source = self.ensure_audio_source()?;
+        Ok((Arc::clone(&self.http), audio_source))
     }
 
     /// Searches for tracks using the configured [`AudioSourceProvider`] under the search limiter.

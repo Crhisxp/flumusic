@@ -238,6 +238,19 @@ class FakeFlumusicGateway implements FlumusicGateway {
       throw UnimplementedError();
 
   @override
+  Future<ArtistDetail> fetchArtistDetail({
+    required String artistName,
+    String? browseId,
+  }) async =>
+      ArtistDetail(
+        name: artistName,
+        browseId: browseId,
+        topTracks: const <Track>[],
+        albums: const <ArtistAlbum>[],
+        videos: const <Track>[],
+      );
+
+  @override
   Future<void> addFavorite({required Track track}) async {
     if (!favorites.any((Track t) => t.id == track.id)) {
       favorites.add(track);
@@ -763,7 +776,11 @@ void main() {
     setUp(() {
       gateway = FakeFlumusicGateway();
       bridge = FakePlatformMediaBridge();
-      controller = FlumusicController(gateway: gateway, bridge: bridge);
+      controller = FlumusicController(
+        gateway: gateway,
+        bridge: bridge,
+        metadataDebounce: Duration.zero,
+      );
     });
 
     tearDown(() async {

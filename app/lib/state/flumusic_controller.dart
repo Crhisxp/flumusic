@@ -25,12 +25,14 @@ class FlumusicController extends ChangeNotifier {
     AlbumPaletteService? paletteService,
     LyricsFontService? lyricsFontService,
     Duration searchDebounce = const Duration(milliseconds: 350),
+    Duration metadataDebounce = const Duration(milliseconds: 350),
   })  : _gateway = gateway,
         _bridge = bridge ?? MethodChannelPlatformMediaBridge(),
         _paletteService = paletteService ?? AlbumPaletteService(),
         _ownsLyricsFontService = lyricsFontService == null,
         _lyricsFontService = lyricsFontService ?? LyricsFontService(),
-        _searchDebounce = searchDebounce {
+        _searchDebounce = searchDebounce,
+        _metadataDebounce = metadataDebounce {
     _lyricsFontService.addListener(_onLyricsFontServiceChanged);
   }
 
@@ -40,10 +42,13 @@ class FlumusicController extends ChangeNotifier {
   final bool _ownsLyricsFontService;
   final LyricsFontService _lyricsFontService;
   final Duration _searchDebounce;
+  final Duration _metadataDebounce;
 
   StreamSubscription<PlaybackState>? _playbackSub;
   StreamSubscription<PlatformMediaEvent>? _bridgeEventsSub;
   Timer? _searchDebounceTimer;
+  Timer? _deferredMetadataTimer;
+  int _trackMetadataGeneration = 0;
   bool _disposed = false;
 
   PlaybackState _playbackState = PlaybackState(
@@ -94,6 +99,8 @@ class FlumusicController extends ChangeNotifier {
   int _lyricsOffsetMs = 0;
   final Map<TrackId, (List<LyricsLine>, LyricsSource, LyricsKind)> _lyricsCache =
       <TrackId, (List<LyricsLine>, LyricsSource, LyricsKind)>{};
+  TrackId? _lyricsInFlightTrackId;
+  int? _lyricsInFlightGeneration;
 
   StreamingQualityOption _selectedQuality = StreamingQualityOption.high;
   AppIconOption _selectedAppIcon = AppIconOption.vinyl;
@@ -105,6 +112,10 @@ class FlumusicController extends ChangeNotifier {
   TrackId? _anchoredTrackId;
 
   AlbumPalette _currentPalette = AlbumPalette.fallback;
+  final Map<TrackId, AlbumPalette> _paletteByTrackId =
+      <TrackId, AlbumPalette>{};
+  final Map<TrackId, String> _paletteUrlByTrackId = <TrackId, String>{};
+  String? _lastPaletteUrl;
 
   final Map<TrackId, String> _resolvedArtworkUrls = <TrackId, String>{};
   final Set<TrackId> _artworkLookupInFlight = <TrackId>{};
@@ -403,9 +414,25 @@ class FlumusicController extends ChangeNotifier {
       unawaited(_bridge.updatePlaybackProjection(state));
       if (current.id != prevTrackId) {
         _anchoredTrackId = null;
-        unawaited(loadLyricsForCurrentTrack());
+        _trackMetadataGeneration++;
+        _deferredMetadataTimer?.cancel();
+        final int generation = _trackMetadataGeneration;
+
+        // Apply cached lyrics, artwork, and palette synchronously (0 ms).
+        if (_lyricsCache.containsKey(current.id)) {
+          _applyCachedLyrics(current.id);
+        } else {
+          _lyricsLines = <LyricsLine>[];
+          _lyricsSource = LyricsSource.none;
+          _lyricsKind = LyricsKind.none;
+          _lyricsErrorMessage = null;
+          _lyricsState = FlumusicViewState.empty;
+        }
         _updatePaletteForTrack(_withResolvedArtwork(current));
-        unawaited(_resolveArtworkForTrack(current));
+
+        // Defer uncached network metadata lookups so rapid skipping stays snappy.
+        _scheduleDeferredTrackMetadata(current, generation);
+
         if (checkAutoplay && !_inQueueTransition) {
           unawaited(_refreshQueueThenCheckAutoplay());
         }
@@ -426,6 +453,8 @@ class FlumusicController extends ChangeNotifier {
         );
       }
     } else if (prevTrackId != null) {
+      _trackMetadataGeneration++;
+      _deferredMetadataTimer?.cancel();
       _anchoredTrackId = null;
       _lyricsLines = <LyricsLine>[];
       _lyricsSource = LyricsSource.none;
@@ -433,6 +462,7 @@ class FlumusicController extends ChangeNotifier {
       _lyricsState = FlumusicViewState.empty;
       _lyricsErrorMessage = null;
       _currentPalette = AlbumPalette.fallback;
+      _lastPaletteUrl = null;
     }
 
     // Isolate high-frequency (<= 10 Hz) positionMs/bufferedMs ticks from full
@@ -880,8 +910,70 @@ class FlumusicController extends ChangeNotifier {
     return report;
   }
 
+  Future<ArtistDetail> fetchArtistDetail(
+    String artistName, {
+    String? browseId,
+  }) =>
+      _gateway.fetchArtistDetail(
+        artistName: artistName,
+        browseId: browseId,
+      );
+
+  void _scheduleDeferredTrackMetadata(Track track, int generation) {
+    _deferredMetadataTimer?.cancel();
+    final bool needsLyrics = !_lyricsCache.containsKey(track.id);
+    final bool needsArtwork = !_resolvedArtworkUrls.containsKey(track.id);
+    if (!needsLyrics && !needsArtwork) {
+      return;
+    }
+    if (_metadataDebounce <= Duration.zero) {
+      _runDeferredTrackMetadata(track, generation);
+      return;
+    }
+    _deferredMetadataTimer = Timer(_metadataDebounce, () {
+      if (_disposed ||
+          generation != _trackMetadataGeneration ||
+          _playbackState.currentTrack?.id != track.id) {
+        return;
+      }
+      _runDeferredTrackMetadata(track, generation);
+    });
+  }
+
+  void _runDeferredTrackMetadata(Track track, int generation) {
+    if (_disposed ||
+        generation != _trackMetadataGeneration ||
+        _playbackState.currentTrack?.id != track.id) {
+      return;
+    }
+    if (!_lyricsCache.containsKey(track.id)) {
+      unawaited(loadLyricsForCurrentTrack());
+    }
+    if (!_resolvedArtworkUrls.containsKey(track.id)) {
+      unawaited(_resolveArtworkForTrack(track));
+    }
+  }
+
+  void _applyCachedLyrics(TrackId trackId) {
+    final (
+      List<LyricsLine> cachedLines,
+      LyricsSource cachedSource,
+      LyricsKind cachedKind,
+    ) = _lyricsCache[trackId]!;
+    _lyricsLines = cachedLines;
+    _lyricsSource = cachedSource;
+    _lyricsKind = (cachedKind == LyricsKind.none || cachedLines.isEmpty)
+        ? LyricsKind.none
+        : cachedKind;
+    _lyricsErrorMessage = null;
+    _lyricsState = _lyricsKind == LyricsKind.none
+        ? FlumusicViewState.empty
+        : FlumusicViewState.active;
+  }
+
   Future<void> _resolveArtworkForTrack(Track track) async {
     final TrackId trackId = track.id;
+    final int generation = _trackMetadataGeneration;
     if (_disposed ||
         _resolvedArtworkUrls.containsKey(trackId) ||
         _artworkLookupInFlight.contains(trackId)) {
@@ -890,7 +982,11 @@ class FlumusicController extends ChangeNotifier {
     _artworkLookupInFlight.add(trackId);
     try {
       final String? rawUrl = await _gateway.resolveTrackArtwork(track: track);
-      if (_disposed) return;
+      if (_disposed ||
+          generation != _trackMetadataGeneration ||
+          _playbackState.currentTrack?.id != trackId) {
+        return;
+      }
       final String? trimmed = rawUrl?.trim();
       if (trimmed == null || trimmed.isEmpty) {
         return;
@@ -904,10 +1000,8 @@ class FlumusicController extends ChangeNotifier {
       if (trimmed == track.artworkUrl?.trim()) {
         return;
       }
-      if (_playbackState.currentTrack?.id == trackId) {
-        _updatePaletteForTrack(_withResolvedArtwork(track));
-        _safeNotify();
-      }
+      _updatePaletteForTrack(_withResolvedArtwork(track));
+      _safeNotify();
     } catch (error) {
       debugPrint(
         '[Flumusic] resolveTrackArtwork failed: ${sanitizeErrorForLog(error)}',
@@ -919,6 +1013,7 @@ class FlumusicController extends ChangeNotifier {
 
   Future<void> loadLyricsForCurrentTrack({bool forceRefresh = false}) async {
     final Track? track = _playbackState.currentTrack;
+    final int generation = _trackMetadataGeneration;
     if (track == null) {
       _lyricsLines = <LyricsLine>[];
       _lyricsSource = LyricsSource.none;
@@ -930,24 +1025,19 @@ class FlumusicController extends ChangeNotifier {
     }
 
     if (!forceRefresh && _lyricsCache.containsKey(track.id)) {
-      final (
-        List<LyricsLine> cachedLines,
-        LyricsSource cachedSource,
-        LyricsKind cachedKind,
-      ) = _lyricsCache[track.id]!;
-      _lyricsLines = cachedLines;
-      _lyricsSource = cachedSource;
-      _lyricsKind = (cachedKind == LyricsKind.none || cachedLines.isEmpty)
-          ? LyricsKind.none
-          : cachedKind;
-      _lyricsErrorMessage = null;
-      _lyricsState = _lyricsKind == LyricsKind.none
-          ? FlumusicViewState.empty
-          : FlumusicViewState.active;
+      _applyCachedLyrics(track.id);
       _safeNotify();
       return;
     }
 
+    if (!forceRefresh &&
+        _lyricsInFlightTrackId == track.id &&
+        _lyricsInFlightGeneration == generation) {
+      return;
+    }
+
+    _lyricsInFlightTrackId = track.id;
+    _lyricsInFlightGeneration = generation;
     _lyricsErrorMessage = null;
     _lyricsState = FlumusicViewState.loading;
     _safeNotify();
@@ -959,7 +1049,11 @@ class FlumusicController extends ChangeNotifier {
         artist: track.artist,
         durationSecs: BigInt.from((track.durationMs.toInt() / 1000).round()),
       );
-      if (_disposed || _playbackState.currentTrack?.id != track.id) return;
+      if (_disposed ||
+          generation != _trackMetadataGeneration ||
+          _playbackState.currentTrack?.id != track.id) {
+        return;
+      }
 
       final bool isEmpty =
           payload.kind == LyricsKind.none || payload.lines.isEmpty;
@@ -973,10 +1067,20 @@ class FlumusicController extends ChangeNotifier {
       _lyricsState =
           isEmpty ? FlumusicViewState.empty : FlumusicViewState.active;
     } catch (error) {
-      if (_disposed || _playbackState.currentTrack?.id != track.id) return;
+      if (_disposed ||
+          generation != _trackMetadataGeneration ||
+          _playbackState.currentTrack?.id != track.id) {
+        return;
+      }
       debugPrint('[Flumusic] fetchLyrics failed: ${sanitizeErrorForLog(error)}');
       _lyricsErrorMessage = formatLyricsError(error);
       _lyricsState = FlumusicViewState.error;
+    } finally {
+      if (_lyricsInFlightTrackId == track.id &&
+          _lyricsInFlightGeneration == generation) {
+        _lyricsInFlightTrackId = null;
+        _lyricsInFlightGeneration = null;
+      }
     }
     _safeNotify();
   }
@@ -1011,26 +1115,55 @@ class FlumusicController extends ChangeNotifier {
   void _updatePaletteForTrack(Track? track) {
     if (track == null) {
       _currentPalette = AlbumPalette.fallback;
+      _lastPaletteUrl = null;
       return;
     }
+
     final String? url = track.artworkUrl?.trim();
     if (url == null || url.isEmpty) {
       _currentPalette = AlbumPalette.fallback;
+      _lastPaletteUrl = null;
       return;
+    }
+
+    if (url == _lastPaletteUrl) {
+      _paletteByTrackId.putIfAbsent(track.id, () => _currentPalette);
+      _paletteUrlByTrackId[track.id] = url;
+      return;
+    }
+
+    if (_paletteUrlByTrackId[track.id] == url) {
+      final AlbumPalette? cachedByTrack = _paletteByTrackId[track.id];
+      if (cachedByTrack != null) {
+        _currentPalette = cachedByTrack;
+        _lastPaletteUrl = url;
+        return;
+      }
     }
 
     final AlbumPalette? cached = _paletteService.getCached(url);
     if (cached != null) {
       _currentPalette = cached;
+      _paletteByTrackId[track.id] = cached;
+      _paletteUrlByTrackId[track.id] = url;
+      _lastPaletteUrl = url;
       return;
     }
 
+    _lastPaletteUrl = url;
     final TrackId targetId = track.id;
+    final int generation = _trackMetadataGeneration;
     unawaited(
       _paletteService.extractForUrl(url).then((AlbumPalette palette) {
-        if (_disposed || _playbackState.currentTrack?.id != targetId) {
+        if (_disposed ||
+            generation != _trackMetadataGeneration ||
+            _playbackState.currentTrack?.id != targetId ||
+            _lastPaletteUrl != url) {
           return;
         }
+        _paletteByTrackId[targetId] = palette;
+        _paletteUrlByTrackId[targetId] = url;
+        _lastPaletteUrl = url;
         if (_currentPalette != palette) {
           _currentPalette = palette;
           _safeNotify();
@@ -1080,6 +1213,7 @@ class FlumusicController extends ChangeNotifier {
       _lyricsFontService.dispose();
     }
     _searchDebounceTimer?.cancel();
+    _deferredMetadataTimer?.cancel();
     _positionMsNotifier.dispose();
     unawaited(_playbackSub?.cancel());
     unawaited(_bridgeEventsSub?.cancel());

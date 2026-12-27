@@ -7,7 +7,85 @@ import '../../../frb_generated.dart';
 import 'error.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `hash`, `hash`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `hash`, `hash`
+
+class ArtistAlbum {
+  final String id;
+  final String title;
+  final String? year;
+  final String? artworkUrl;
+  final bool isSingle;
+
+  const ArtistAlbum({
+    required this.id,
+    required this.title,
+    this.year,
+    this.artworkUrl,
+    required this.isSingle,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      title.hashCode ^
+      year.hashCode ^
+      artworkUrl.hashCode ^
+      isSingle.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ArtistAlbum &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          title == other.title &&
+          year == other.year &&
+          artworkUrl == other.artworkUrl &&
+          isSingle == other.isSingle;
+}
+
+class ArtistDetail {
+  final String name;
+  final String? browseId;
+  final String? avatarUrl;
+  final String? bannerUrl;
+  final List<Track> topTracks;
+  final List<ArtistAlbum> albums;
+  final List<Track> videos;
+
+  const ArtistDetail({
+    required this.name,
+    this.browseId,
+    this.avatarUrl,
+    this.bannerUrl,
+    required this.topTracks,
+    required this.albums,
+    required this.videos,
+  });
+
+  @override
+  int get hashCode =>
+      name.hashCode ^
+      browseId.hashCode ^
+      avatarUrl.hashCode ^
+      bannerUrl.hashCode ^
+      const DeepCollectionEquality().hash(topTracks) ^
+      const DeepCollectionEquality().hash(albums) ^
+      const DeepCollectionEquality().hash(videos);
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ArtistDetail &&
+          runtimeType == other.runtimeType &&
+          name == other.name &&
+          browseId == other.browseId &&
+          avatarUrl == other.avatarUrl &&
+          bannerUrl == other.bannerUrl &&
+          const DeepCollectionEquality().equals(topTracks, other.topTracks) &&
+          const DeepCollectionEquality().equals(albums, other.albums) &&
+          const DeepCollectionEquality().equals(videos, other.videos);
+}
 
 enum AudioCodec {
   opus,

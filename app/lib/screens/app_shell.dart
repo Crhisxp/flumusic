@@ -16,6 +16,7 @@ import '../widgets/lyrics_appearance_sheet.dart';
 import '../widgets/mini_player.dart';
 import '../widgets/state_views.dart';
 import '../widgets/track_actions_sheet.dart';
+import 'artist_screen.dart';
 import 'home_screen.dart';
 import 'library_screen.dart';
 import 'now_playing_screen.dart';
@@ -166,7 +167,13 @@ class _AppShellState extends State<AppShell> {
                           controller,
                           currentTrack,
                         ),
-                onGoToArtist: () => _showComingSoon(sheetContext),
+                onGoToArtist: currentTrack == null
+                    ? null
+                    : () => _openWiredArtist(
+                          sheetContext,
+                          controller,
+                          currentTrack.artist,
+                        ),
                 onShare: () => _showComingSoon(sheetContext),
               );
             },
@@ -192,6 +199,50 @@ class _AppShellState extends State<AppShell> {
             ),
           );
         },
+      ),
+    );
+  }
+
+  void _openWiredArtist(
+    BuildContext context,
+    FlumusicController controller,
+    String artistName, {
+    String? browseId,
+  }) {
+    final bool disableAnimations =
+        MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    Navigator.of(context).push(
+      PageRouteBuilder<void>(
+        transitionDuration:
+            disableAnimations ? Duration.zero : FlumusicMotion.surfaceEnter,
+        reverseTransitionDuration:
+            disableAnimations ? Duration.zero : FlumusicMotion.surfaceExit,
+        pageBuilder: (context, animation, secondaryAnimation) =>
+            ListenableBuilder(
+          listenable: controller,
+          builder: (BuildContext artistContext, _) {
+            return ArtistScreen(
+              artistName: artistName,
+              browseId: browseId,
+              fetchArtistDetail: ({
+                required String artistName,
+                String? browseId,
+              }) =>
+                  controller.fetchArtistDetail(
+                artistName,
+                browseId: browseId,
+              ),
+              onPlayAll: (List<Track> tracks) =>
+                  unawaited(controller.playTracks(tracks, startIndex: 0)),
+              onTrackTap: (List<Track> tracks, int index) =>
+                  unawaited(controller.playTracks(tracks, startIndex: index)),
+              onVideoTap: (Track video) =>
+                  unawaited(controller.playTrack(video)),
+              isPowerSaveMode: controller.isPowerSaveMode,
+              ambientPalette: controller.currentPalette,
+            );
+          },
+        ),
       ),
     );
   }
@@ -398,7 +449,8 @@ class _AppShellState extends State<AppShell> {
       onPlayNext: () => unawaited(controller.insertNext(track)),
       onAddToQueue: () => unawaited(controller.addToQueue(track)),
       onAddToPlaylist: () => _showPlaylistPicker(context, controller, track),
-      onGoToArtist: () => _showComingSoon(context),
+      onGoToArtist: () =>
+          _openWiredArtist(context, controller, track.artist),
       onShare: () => _showComingSoon(context),
     );
   }
@@ -710,6 +762,8 @@ class _AppShellState extends State<AppShell> {
                         unawaited(controller.playTrack(track)),
                     onTrackMenuTap: (Track track) =>
                         _showWiredTrackActions(context, controller, track),
+                    onArtistTap: (String artist) =>
+                        _openWiredArtist(context, controller, artist),
                   )
                 : SearchScreen(
                     contentPadding: contentPadding,

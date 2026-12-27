@@ -41,6 +41,7 @@ class SearchScreen extends StatefulWidget {
     this.onRetry,
     this.onTrackTap,
     this.onTrackMenuTap,
+    this.onArtistTap,
     this.onRecentQueryTap,
   });
 
@@ -60,6 +61,7 @@ class SearchScreen extends StatefulWidget {
   final VoidCallback? onRetry;
   final ValueChanged<Track>? onTrackTap;
   final ValueChanged<Track>? onTrackMenuTap;
+  final ValueChanged<String>? onArtistTap;
   final ValueChanged<String>? onRecentQueryTap;
 
   @override
@@ -243,6 +245,9 @@ class _SearchScreenState extends State<SearchScreen> {
                   icon: Icons.person_rounded,
                   label: artist,
                   isCircular: true,
+                  onTap: widget.onArtistTap != null
+                      ? () => widget.onArtistTap!(artist)
+                      : null,
                 ),
               ),
               if (albums.isNotEmpty) const SizedBox(height: FlumusicSpacing.lg),
@@ -506,15 +511,17 @@ class _MetadataRow extends StatelessWidget {
     required this.icon,
     required this.label,
     required this.isCircular,
+    this.onTap,
   });
 
   final IconData icon;
   final String label;
   final bool isCircular;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
+    final Widget content = Padding(
       padding: const EdgeInsets.symmetric(vertical: FlumusicSpacing.sm),
       child: Row(
         children: <Widget>[
@@ -542,6 +549,23 @@ class _MetadataRow extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+
+    if (onTap == null) {
+      return content;
+    }
+
+    return Semantics(
+      button: true,
+      label: label,
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(FlumusicRadius.base),
+          onTap: onTap,
+          child: content,
+        ),
       ),
     );
   }

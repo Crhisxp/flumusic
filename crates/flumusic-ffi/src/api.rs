@@ -1,9 +1,12 @@
 use flumusic_core::domain::{
-    AudioQueue, LyricsLine, LyricsPayload, LyricsSource, PlaybackError, PlaybackState, Playlist,
-    PlaylistImportReport, ProviderId, RepeatMode, SearchResult, StreamSource, Track, TrackId,
+    ArtistDetail, AudioQueue, LyricsLine, LyricsPayload, LyricsSource, PlaybackError,
+    PlaybackState, Playlist, PlaylistImportReport, ProviderId, RepeatMode, SearchResult,
+    StreamSource, Track, TrackId,
 };
 use flumusic_core::logging;
-use flumusic_core::providers::{AlbumArtworkResolver, PublicPlaylistImporter};
+use flumusic_core::providers::{
+    AlbumArtworkResolver, ArtistDetailResolver, PublicPlaylistImporter,
+};
 
 use crate::frb_generated::StreamSink;
 use crate::runtime::{
@@ -122,6 +125,24 @@ pub fn import_playlist_from_url(url: String) -> Result<PlaylistImportReport, Pla
     observe_api(
         "import_playlist_from_url",
         importer.import_url(&url, wall_clock_epoch_ms()),
+    )
+}
+
+/// Fetches artist profile metadata, top tracks, albums/singles, and videos via InnerTube `browse`
+/// with fallback to search, without holding the runtime mutex across network I/O.
+pub fn fetch_artist_detail(
+    artist_name: String,
+    browse_id: Option<String>,
+) -> Result<ArtistDetail, PlaybackError> {
+    crate::logger::ensure_initialized();
+    let (http, audio_source) = observe_api(
+        "fetch_artist_detail",
+        with_runtime_result(FfiRuntime::artist_handles),
+    )?;
+    let resolver = ArtistDetailResolver::new(http, audio_source);
+    observe_api(
+        "fetch_artist_detail",
+        resolver.fetch_artist_detail(&artist_name, browse_id.as_deref()),
     )
 }
 

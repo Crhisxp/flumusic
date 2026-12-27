@@ -1,9 +1,16 @@
+pub mod artist;
 pub mod client;
 pub mod innertube;
 pub mod radio;
 pub mod resilience;
 
 use crate::domain::{PlaybackError, ProviderId, SearchResult, StreamSource, Track, TrackId};
+
+pub use artist::{
+    build_artist_browse_payload, build_artist_search_payload, parse_artist_browse_response,
+    parse_artist_search_browse_id, ArtistDetailResolver, ARTIST_SEARCH_PARAMS,
+    DEFAULT_ARTIST_TIMEOUT_MS,
+};
 
 pub use client::{
     YouTubeAudioSourceProvider, YouTubeSessionConfig, DEFAULT_CLIENT_BLACKLIST_TTL_MS,

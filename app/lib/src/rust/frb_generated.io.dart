@@ -45,6 +45,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String dco_decode_String(dynamic raw);
 
   @protected
+  ArtistAlbum dco_decode_artist_album(dynamic raw);
+
+  @protected
+  ArtistDetail dco_decode_artist_detail(dynamic raw);
+
+  @protected
   AudioCodec dco_decode_audio_codec(dynamic raw);
 
   @protected
@@ -99,6 +105,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<String> dco_decode_list_String(dynamic raw);
+
+  @protected
+  List<ArtistAlbum> dco_decode_list_artist_album(dynamic raw);
 
   @protected
   List<LyricsLine> dco_decode_list_lyrics_line(dynamic raw);
@@ -241,6 +250,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String sse_decode_String(SseDeserializer deserializer);
 
   @protected
+  ArtistAlbum sse_decode_artist_album(SseDeserializer deserializer);
+
+  @protected
+  ArtistDetail sse_decode_artist_detail(SseDeserializer deserializer);
+
+  @protected
   AudioCodec sse_decode_audio_codec(SseDeserializer deserializer);
 
   @protected
@@ -298,6 +313,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<String> sse_decode_list_String(SseDeserializer deserializer);
+
+  @protected
+  List<ArtistAlbum> sse_decode_list_artist_album(SseDeserializer deserializer);
 
   @protected
   List<LyricsLine> sse_decode_list_lyrics_line(SseDeserializer deserializer);
@@ -448,6 +466,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_String(String self, SseSerializer serializer);
 
   @protected
+  void sse_encode_artist_album(ArtistAlbum self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_artist_detail(ArtistDetail self, SseSerializer serializer);
+
+  @protected
   void sse_encode_audio_codec(AudioCodec self, SseSerializer serializer);
 
   @protected
@@ -508,6 +532,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_list_String(List<String> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_artist_album(
+      List<ArtistAlbum> self, SseSerializer serializer);
 
   @protected
   void sse_encode_list_lyrics_line(

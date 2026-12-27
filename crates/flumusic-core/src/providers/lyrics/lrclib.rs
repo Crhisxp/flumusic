@@ -202,6 +202,10 @@ impl LrclibProvider {
 }
 
 impl LyricsProvider for LrclibProvider {
+    fn provider_name(&self) -> &'static str {
+        "LRCLIB"
+    }
+
     fn fetch_lyrics(
         &self,
         track: &Track,
@@ -395,6 +399,7 @@ mod tests {
             r#"{"syncedLyrics":"[00:10.00]Hello\n[00:15.00]World","duration":337.0}"#,
         )]));
         let provider = LrclibProvider::new(http.clone());
+        assert_eq!(provider.provider_name(), "LRCLIB");
         let track = sample_track();
 
         let (lines, source) = provider.fetch_lyrics(&track).unwrap();

@@ -58,6 +58,13 @@ Future<String?> resolveTrackArtwork({required Track track}) =>
 Future<PlaylistImportReport> importPlaylistFromUrl({required String url}) =>
     RustLib.instance.api.crateApiImportPlaylistFromUrl(url: url);
 
+/// Fetches artist profile metadata, top tracks, albums/singles, and videos via InnerTube `browse`
+/// with fallback to search, without holding the runtime mutex across network I/O.
+Future<ArtistDetail> fetchArtistDetail(
+        {required String artistName, String? browseId}) =>
+    RustLib.instance.api
+        .crateApiFetchArtistDetail(artistName: artistName, browseId: browseId);
+
 /// Adds or updates a track in the user's favorites.
 Future<void> addFavorite({required Track track}) =>
     RustLib.instance.api.crateApiAddFavorite(track: track);

@@ -188,6 +188,19 @@ class _FakeGateway implements FlumusicGateway {
       throw UnimplementedError();
 
   @override
+  Future<ArtistDetail> fetchArtistDetail({
+    required String artistName,
+    String? browseId,
+  }) async =>
+      ArtistDetail(
+        name: artistName,
+        browseId: browseId,
+        topTracks: const <Track>[],
+        albums: const <ArtistAlbum>[],
+        videos: const <Track>[],
+      );
+
+  @override
   Future<void> addFavorite({required Track track}) async {}
 
   @override
@@ -427,6 +440,7 @@ void main() {
         gateway: gateway,
         bridge: bridge,
         lyricsFontService: fontService,
+        metadataDebounce: Duration.zero,
       );
       await controller.initialize();
     });

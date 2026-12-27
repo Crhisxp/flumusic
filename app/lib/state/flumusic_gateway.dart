@@ -27,6 +27,11 @@ abstract class FlumusicGateway {
 
   Future<PlaylistImportReport> importPlaylistFromUrl({required String url});
 
+  Future<ArtistDetail> fetchArtistDetail({
+    required String artistName,
+    String? browseId,
+  });
+
   Future<void> addFavorite({required Track track});
 
   Future<bool> removeFavorite({required TrackId trackId});
@@ -176,6 +181,13 @@ class RustFlumusicGateway implements FlumusicGateway {
   @override
   Future<PlaylistImportReport> importPlaylistFromUrl({required String url}) =>
       rust_api.importPlaylistFromUrl(url: url);
+
+  @override
+  Future<ArtistDetail> fetchArtistDetail({
+    required String artistName,
+    String? browseId,
+  }) =>
+      rust_api.fetchArtistDetail(artistName: artistName, browseId: browseId);
 
   @override
   Future<void> addFavorite({required Track track}) =>

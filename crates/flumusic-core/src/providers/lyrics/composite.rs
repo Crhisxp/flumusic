@@ -1,7 +1,8 @@
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::domain::{LyricsKind, LyricsLine, LyricsPayload, LyricsSource, PlaybackError, Track};
+use crate::logging;
 use crate::storage::MetadataSyncProvider;
 
 use super::lrc::lyrics_kind_rank;
@@ -37,36 +38,92 @@ impl CompositeLyricsProvider {
 }
 
 impl LyricsProvider for CompositeLyricsProvider {
+    fn provider_name(&self) -> &'static str {
+        "CompositeLyrics"
+    }
+
     fn fetch_lyrics(
         &self,
         track: &Track,
     ) -> Result<(Vec<LyricsLine>, LyricsSource), PlaybackError> {
+        let started = Instant::now();
         let now_ms = (self.clock)();
 
         if let Some(cached) = self.cache.load_lyrics_cache(&track.id, now_ms)? {
+            logging::info(&format!(
+                "lyrics resolved provider=SQLiteCache kind={:?} lines={} cache_hit=true elapsed_ms={}",
+                LyricsKind::Synced,
+                cached.0.len(),
+                started.elapsed().as_millis()
+            ));
             return Ok(cached);
         }
 
         let mut last_reason: Option<String> = None;
 
         for provider in &self.providers {
+            let probe_started = Instant::now();
+            let provider_name = provider.provider_name();
             match provider.fetch_lyrics(track) {
                 Ok((lines, source)) if !lines.is_empty() => {
+                    let line_count = lines.len();
+                    logging::debug(&format!(
+                        "lyrics probe provider={} kind={:?} lines={} elapsed_ms={}",
+                        provider_name,
+                        LyricsKind::Synced,
+                        line_count,
+                        probe_started.elapsed().as_millis()
+                    ));
                     self.cache
                         .save_lyrics_cache(&track.id, source, &lines, now_ms)?;
+                    logging::info(&format!(
+                        "lyrics resolved provider={} kind={:?} lines={} cache_hit=false elapsed_ms={}",
+                        provider_name,
+                        LyricsKind::Synced,
+                        line_count,
+                        started.elapsed().as_millis()
+                    ));
                     return Ok((lines, source));
                 }
                 Ok(_) => {
+                    logging::debug(&format!(
+                        "lyrics probe provider={} kind={:?} lines=0 elapsed_ms={}",
+                        provider_name,
+                        LyricsKind::None,
+                        probe_started.elapsed().as_millis()
+                    ));
                     last_reason = Some("provider returned empty lyrics".to_string());
                 }
                 Err(err @ PlaybackError::RateLimited { .. }) => {
+                    logging::debug(&format!(
+                        "lyrics probe provider={} error={} elapsed_ms={}",
+                        provider_name,
+                        logging::playback_error_variant(&err),
+                        probe_started.elapsed().as_millis()
+                    ));
+                    logging::info(&format!(
+                        "lyrics resolved provider=None kind=None lines=0 cache_hit=false error={} elapsed_ms={}",
+                        logging::playback_error_variant(&err),
+                        started.elapsed().as_millis()
+                    ));
                     return Err(err);
                 }
                 Err(err) => {
+                    logging::debug(&format!(
+                        "lyrics probe provider={} error={} elapsed_ms={}",
+                        provider_name,
+                        logging::playback_error_variant(&err),
+                        probe_started.elapsed().as_millis()
+                    ));
                     last_reason = Some(err.to_string());
                 }
             }
         }
+
+        logging::info(&format!(
+            "lyrics resolved provider=None kind=None lines=0 cache_hit=false elapsed_ms={}",
+            started.elapsed().as_millis()
+        ));
 
         Err(PlaybackError::LyricsUnavailable {
             track_id: track.id.clone(),
@@ -76,6 +133,7 @@ impl LyricsProvider for CompositeLyricsProvider {
     }
 
     fn fetch_lyrics_payload(&self, track: &Track) -> Result<LyricsPayload, PlaybackError> {
+        let started = Instant::now();
         let now_ms = (self.clock)();
         let canonical_key =
             canonical_lyrics_cache_key(&track.title, &track.artist, track.duration_ms);
@@ -84,35 +142,84 @@ impl LyricsProvider for CompositeLyricsProvider {
             .cache
             .load_canonical_lyrics_cache(&canonical_key, now_ms)?
         {
+            logging::info(&format!(
+                "lyrics resolved provider=SQLiteCache kind={:?} lines={} cache_hit=true elapsed_ms={}",
+                cached.kind,
+                cached.lines.len(),
+                started.elapsed().as_millis()
+            ));
             return Ok(cached);
         }
 
         let mut best_payload: Option<LyricsPayload> = None;
+        let mut winning_provider: Option<&'static str> = None;
         let mut last_transient_error: Option<PlaybackError> = None;
 
         for provider in &self.providers {
+            let probe_started = Instant::now();
+            let provider_name = provider.provider_name();
             match provider.fetch_lyrics_payload(track) {
                 Ok(payload) if payload.kind != LyricsKind::None => {
+                    logging::debug(&format!(
+                        "lyrics probe provider={} kind={:?} lines={} elapsed_ms={}",
+                        provider_name,
+                        payload.kind,
+                        payload.lines.len(),
+                        probe_started.elapsed().as_millis()
+                    ));
                     let rank = lyrics_kind_rank(payload.kind);
                     let best_rank = best_payload
                         .as_ref()
                         .map_or(0, |existing| lyrics_kind_rank(existing.kind));
                     if rank > best_rank {
                         best_payload = Some(payload);
+                        winning_provider = Some(provider_name);
                     }
                     if rank == lyrics_kind_rank(LyricsKind::Enhanced) {
                         break;
                     }
                 }
-                Ok(_) => {}
+                Ok(payload) => {
+                    logging::debug(&format!(
+                        "lyrics probe provider={} kind={:?} lines={} elapsed_ms={}",
+                        provider_name,
+                        payload.kind,
+                        payload.lines.len(),
+                        probe_started.elapsed().as_millis()
+                    ));
+                }
                 Err(err @ PlaybackError::RateLimited { .. }) => {
+                    logging::debug(&format!(
+                        "lyrics probe provider={} error={} elapsed_ms={}",
+                        provider_name,
+                        logging::playback_error_variant(&err),
+                        probe_started.elapsed().as_millis()
+                    ));
                     if best_payload.is_none() {
+                        logging::info(&format!(
+                            "lyrics resolved provider=None kind=None lines=0 cache_hit=false error={} elapsed_ms={}",
+                            logging::playback_error_variant(&err),
+                            started.elapsed().as_millis()
+                        ));
                         return Err(err);
                     }
                     last_transient_error = Some(err);
                 }
-                Err(PlaybackError::LyricsUnavailable { .. }) => {}
+                Err(PlaybackError::LyricsUnavailable { .. }) => {
+                    logging::debug(&format!(
+                        "lyrics probe provider={} kind={:?} lines=0 elapsed_ms={}",
+                        provider_name,
+                        LyricsKind::None,
+                        probe_started.elapsed().as_millis()
+                    ));
+                }
                 Err(err) => {
+                    logging::debug(&format!(
+                        "lyrics probe provider={} error={} elapsed_ms={}",
+                        provider_name,
+                        logging::playback_error_variant(&err),
+                        probe_started.elapsed().as_millis()
+                    ));
                     last_transient_error = Some(err);
                 }
             }
@@ -123,10 +230,22 @@ impl LyricsProvider for CompositeLyricsProvider {
                 .save_canonical_lyrics_cache(&canonical_key, &payload, now_ms)?;
             self.cache
                 .save_lyrics_cache(&track.id, payload.source, &payload.lines, now_ms)?;
+            logging::info(&format!(
+                "lyrics resolved provider={} kind={:?} lines={} cache_hit=false elapsed_ms={}",
+                winning_provider.unwrap_or("Unknown"),
+                payload.kind,
+                payload.lines.len(),
+                started.elapsed().as_millis()
+            ));
             return Ok(payload);
         }
 
         if let Some(err) = last_transient_error {
+            logging::info(&format!(
+                "lyrics resolved provider=None kind=None lines=0 cache_hit=false error={} elapsed_ms={}",
+                logging::playback_error_variant(&err),
+                started.elapsed().as_millis()
+            ));
             return Err(err);
         }
 
@@ -137,6 +256,10 @@ impl LyricsProvider for CompositeLyricsProvider {
         };
         self.cache
             .save_canonical_lyrics_cache(&canonical_key, &empty_payload, now_ms)?;
+        logging::info(&format!(
+            "lyrics resolved provider=None kind=None lines=0 cache_hit=false elapsed_ms={}",
+            started.elapsed().as_millis()
+        ));
         Ok(empty_payload)
     }
 }
@@ -161,6 +284,7 @@ mod tests {
     type StubResult = Result<(Vec<LyricsLine>, LyricsSource), PlaybackError>;
 
     struct StubLyricsProvider {
+        name: &'static str,
         calls: AtomicUsize,
         result: Mutex<Option<StubResult>>,
         payload_result: Mutex<Option<Result<LyricsPayload, PlaybackError>>>,
@@ -169,6 +293,7 @@ mod tests {
     impl StubLyricsProvider {
         fn new(result: StubResult) -> Self {
             Self {
+                name: "Stub",
                 calls: AtomicUsize::new(0),
                 result: Mutex::new(Some(result)),
                 payload_result: Mutex::new(None),
@@ -177,6 +302,16 @@ mod tests {
 
         fn with_payload(result: Result<LyricsPayload, PlaybackError>) -> Self {
             Self {
+                name: "Stub",
+                calls: AtomicUsize::new(0),
+                result: Mutex::new(None),
+                payload_result: Mutex::new(Some(result)),
+            }
+        }
+
+        fn named_payload(name: &'static str, result: Result<LyricsPayload, PlaybackError>) -> Self {
+            Self {
+                name,
                 calls: AtomicUsize::new(0),
                 result: Mutex::new(None),
                 payload_result: Mutex::new(Some(result)),
@@ -189,6 +324,10 @@ mod tests {
     }
 
     impl LyricsProvider for StubLyricsProvider {
+        fn provider_name(&self) -> &'static str {
+            self.name
+        }
+
         fn fetch_lyrics(
             &self,
             _track: &Track,
@@ -621,5 +760,121 @@ mod tests {
             .load_canonical_lyrics_cache(&key, 100)
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn emits_safe_diagnostic_logs_for_probes_cache_hits_errors_and_no_secrets() {
+        use crate::logging::{capture_logs, LogLevel};
+
+        let cache = Arc::new(SqliteMetadataStore::open_in_memory().unwrap());
+        let p_err = Arc::new(StubLyricsProvider::named_payload(
+            "LRCLIB",
+            Err(PlaybackError::NetworkUnavailable {
+                detail: "https://secret.example/api?token=TOP_SECRET_TOKEN".to_string(),
+                recoverable: true,
+            }),
+        ));
+        let p_hit = Arc::new(StubLyricsProvider::named_payload(
+            "NetEase",
+            Ok(LyricsPayload {
+                kind: LyricsKind::Synced,
+                source: LyricsSource::Embedded,
+                lines: sample_lines("Line 1"),
+            }),
+        ));
+        let composite = CompositeLyricsProvider::new(vec![p_err, p_hit], cache.clone());
+        let mut track = sample_track();
+        track.title = "SecretSongTitle123".to_string();
+        track.artist = "SecretArtistName456".to_string();
+
+        // 1. Probe error on LRCLIB + winning Synced on NetEase
+        let (res, logs) = capture_logs(|| composite.fetch_lyrics_payload(&track));
+        assert_eq!(res.unwrap().kind, LyricsKind::Synced);
+        assert!(logs.iter().any(|(lvl, msg)| {
+            *lvl == LogLevel::Debug
+                && msg.contains("lyrics probe provider=LRCLIB")
+                && msg.contains("error=NetworkUnavailable")
+                && msg.contains("elapsed_ms=")
+        }));
+        assert!(logs.iter().any(|(lvl, msg)| {
+            *lvl == LogLevel::Debug
+                && msg.contains("lyrics probe provider=NetEase")
+                && msg.contains("kind=Synced")
+                && msg.contains("lines=1")
+                && msg.contains("elapsed_ms=")
+        }));
+        assert!(logs.iter().any(|(lvl, msg)| {
+            *lvl == LogLevel::Info
+                && msg.contains("lyrics resolved provider=NetEase")
+                && msg.contains("kind=Synced")
+                && msg.contains("lines=1")
+                && msg.contains("cache_hit=false")
+                && msg.contains("elapsed_ms=")
+        }));
+
+        for (_, msg) in &logs {
+            assert!(!msg.contains("SecretSongTitle123"));
+            assert!(!msg.contains("SecretArtistName456"));
+            assert!(!msg.contains("TOP_SECRET_TOKEN"));
+            assert!(!msg.contains("https://"));
+        }
+
+        // 2. Cache hit emits SQLiteCache info log with cache_hit=true
+        let (cached_res, cached_logs) = capture_logs(|| composite.fetch_lyrics_payload(&track));
+        assert_eq!(cached_res.unwrap().kind, LyricsKind::Synced);
+        assert!(cached_logs.iter().any(|(lvl, msg)| {
+            *lvl == LogLevel::Info
+                && msg.contains("lyrics resolved provider=SQLiteCache")
+                && msg.contains("kind=Synced")
+                && msg.contains("lines=1")
+                && msg.contains("cache_hit=true")
+                && msg.contains("elapsed_ms=")
+        }));
+
+        // 3. Not found across all providers emits provider=None kind=None
+        let missing_provider = Arc::new(StubLyricsProvider::named_payload(
+            "LRCLIB",
+            Ok(LyricsPayload {
+                kind: LyricsKind::None,
+                source: LyricsSource::None,
+                lines: Vec::new(),
+            }),
+        ));
+        let empty_comp = CompositeLyricsProvider::new(vec![missing_provider], cache);
+        let mut missing_track = sample_track();
+        missing_track.title = "MissingTitle999".to_string();
+        let (none_res, none_logs) =
+            capture_logs(|| empty_comp.fetch_lyrics_payload(&missing_track));
+        assert_eq!(none_res.unwrap().kind, LyricsKind::None);
+        assert!(none_logs.iter().any(|(lvl, msg)| {
+            *lvl == LogLevel::Info
+                && msg.contains("lyrics resolved provider=None")
+                && msg.contains("kind=None")
+                && msg.contains("lines=0")
+                && msg.contains("cache_hit=false")
+                && msg.contains("elapsed_ms=")
+        }));
+        for (_, msg) in &none_logs {
+            assert!(!msg.contains("MissingTitle999"));
+        }
+
+        // 4. Legacy fetch_lyrics also emits safe logs for hit, cache hit, and rate limit
+        let legacy_comp = CompositeLyricsProvider::new(
+            vec![Arc::new(StubLyricsProvider::new(Ok((
+                sample_lines("Legacy"),
+                LyricsSource::Lrclib,
+            ))))],
+            SqliteMetadataStore::open_in_memory().map(Arc::new).unwrap(),
+        );
+        assert_eq!(legacy_comp.provider_name(), "CompositeLyrics");
+        let (legacy_res, legacy_logs) = capture_logs(|| legacy_comp.fetch_lyrics(&track));
+        assert!(legacy_res.is_ok());
+        assert!(legacy_logs
+            .iter()
+            .any(|(lvl, msg)| *lvl == LogLevel::Info && msg.contains("cache_hit=false")));
+        let (_, legacy_cached_logs) = capture_logs(|| legacy_comp.fetch_lyrics(&track));
+        assert!(legacy_cached_logs
+            .iter()
+            .any(|(lvl, msg)| *lvl == LogLevel::Info && msg.contains("cache_hit=true")));
     }
 }

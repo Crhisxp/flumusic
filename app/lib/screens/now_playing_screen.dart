@@ -394,9 +394,11 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
                     Center(
-                      child: _ArtworkFrame(
-                        artworkUrl: track.artworkUrl,
-                        size: artworkSize,
+                      child: RepaintBoundary(
+                        child: _ArtworkFrame(
+                          artworkUrl: track.artworkUrl,
+                          size: artworkSize,
+                        ),
                       ),
                     ),
                     SizedBox(height: sectionGap),
@@ -404,6 +406,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                       track: track,
                       isFavorite: widget.isFavorite,
                       onToggleFavorite: widget.onToggleFavorite,
+                      onArtistTap: widget.onGoToArtist,
                       onOpenActions: () {
                         showTrackActionsSheet(
                           context,
@@ -422,17 +425,19 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                           ? FlumusicSpacing.sm
                           : FlumusicSpacing.md,
                     ),
-                    widget.positionMsListenable != null
-                        ? ValueListenableBuilder<int>(
-                            valueListenable: widget.positionMsListenable!,
-                            builder: (
-                              BuildContext context,
-                              int livePositionMs,
-                              _,
-                            ) =>
-                                buildScrubber(livePositionMs),
-                          )
-                        : buildScrubber(playback.positionMs.toInt()),
+                    RepaintBoundary(
+                      child: widget.positionMsListenable != null
+                          ? ValueListenableBuilder<int>(
+                              valueListenable: widget.positionMsListenable!,
+                              builder: (
+                                BuildContext context,
+                                int livePositionMs,
+                                _,
+                              ) =>
+                                  buildScrubber(livePositionMs),
+                            )
+                          : buildScrubber(playback.positionMs.toInt()),
+                    ),
                     if (qualityBadge != null) ...<Widget>[
                       SizedBox(
                         height: isCompactHeight
@@ -604,15 +609,26 @@ class _MetadataRow extends StatelessWidget {
     required this.isFavorite,
     required this.onToggleFavorite,
     required this.onOpenActions,
+    this.onArtistTap,
   });
 
   final Track track;
   final bool isFavorite;
   final VoidCallback? onToggleFavorite;
   final VoidCallback onOpenActions;
+  final VoidCallback? onArtistTap;
 
   @override
   Widget build(BuildContext context) {
+    final Widget artistText = Text(
+      track.artist,
+      style: FlumusicTypography.bodyMd.copyWith(
+        color: FlumusicColors.onSurfaceVariant,
+      ),
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+    );
+
     return Row(
       crossAxisAlignment: CrossAxisAlignment.center,
       children: <Widget>[
@@ -628,14 +644,25 @@ class _MetadataRow extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
               ),
               const SizedBox(height: FlumusicSpacing.xs),
-              Text(
-                track.artist,
-                style: FlumusicTypography.bodyMd.copyWith(
-                  color: FlumusicColors.onSurfaceVariant,
-                ),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
+              if (onArtistTap != null)
+                Semantics(
+                  button: true,
+                  label: 'Ver artista ${track.artist}',
+                  child: Material(
+                    type: MaterialType.transparency,
+                    child: InkWell(
+                      key: const ValueKey<String>('now_playing_artist_link'),
+                      onTap: onArtistTap,
+                      borderRadius: BorderRadius.circular(FlumusicRadius.sm),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 2.0),
+                        child: artistText,
+                      ),
+                    ),
+                  ),
+                )
+              else
+                artistText,
             ],
           ),
         ),

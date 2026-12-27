@@ -183,6 +183,26 @@ pub struct SearchResult {
     pub albums: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtistAlbum {
+    pub id: String,
+    pub title: String,
+    pub year: Option<String>,
+    pub artwork_url: Option<String>,
+    pub is_single: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtistDetail {
+    pub name: String,
+    pub browse_id: Option<String>,
+    pub avatar_url: Option<String>,
+    pub banner_url: Option<String>,
+    pub top_tracks: Vec<Track>,
+    pub albums: Vec<ArtistAlbum>,
+    pub videos: Vec<Track>,
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
@@ -380,5 +400,32 @@ mod tests {
         assert_eq!(report.skipped_count, 1);
         assert_eq!(report.not_found_count, 1);
         assert_eq!(report.not_found_titles, vec!["Missing Track"]);
+    }
+
+    #[test]
+    fn artist_album_and_detail_structs() {
+        let track = sample_track("top-1");
+        let video = sample_track("vid-1");
+        let album = ArtistAlbum {
+            id: "MPREb_1".to_string(),
+            title: "Random Access Memories".to_string(),
+            year: Some("2013".to_string()),
+            artwork_url: Some("https://example.com/album.jpg".to_string()),
+            is_single: false,
+        };
+        let detail = ArtistDetail {
+            name: "Daft Punk".to_string(),
+            browse_id: Some("UC_daft".to_string()),
+            avatar_url: Some("https://example.com/avatar.jpg".to_string()),
+            banner_url: Some("https://example.com/banner.jpg".to_string()),
+            top_tracks: vec![track],
+            albums: vec![album.clone()],
+            videos: vec![video],
+        };
+        assert_eq!(detail.name, "Daft Punk");
+        assert_eq!(detail.browse_id.as_deref(), Some("UC_daft"));
+        assert_eq!(detail.albums, vec![album]);
+        assert_eq!(detail.top_tracks.len(), 1);
+        assert_eq!(detail.videos.len(), 1);
     }
 }

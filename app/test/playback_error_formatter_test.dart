@@ -272,8 +272,11 @@ void main() {
       (WidgetTester tester) async {
         final FakeFlumusicGateway gateway = FakeFlumusicGateway();
         final FakePlatformMediaBridge bridge = FakePlatformMediaBridge();
-        final FlumusicController controller =
-            FlumusicController(gateway: gateway, bridge: bridge);
+        final FlumusicController controller = FlumusicController(
+          gateway: gateway,
+          bridge: bridge,
+          metadataDebounce: Duration.zero,
+        );
         int controllerNotifications = 0;
         void listener() => controllerNotifications++;
         controller.addListener(listener);

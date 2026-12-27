@@ -16,9 +16,10 @@ use flumusic_core::providers::{
 };
 use flumusic_core::storage::{MetadataSyncProvider, SqliteMetadataStore, LYRICS_CACHE_TTL_MS};
 use flumusic_ffi::api::{
-    fetch_autoplay_suggestions, fetch_lyrics, get_lyrics_offset_ms, import_playlist_from_url,
-    is_autoplay_enabled, list_playlists, record_autoplay_skip, record_track_listen_progress,
-    resolve_track_artwork, set_autoplay_enabled, set_lyrics_offset_ms,
+    fetch_artist_detail, fetch_autoplay_suggestions, fetch_lyrics, get_lyrics_offset_ms,
+    import_playlist_from_url, is_autoplay_enabled, list_playlists, record_autoplay_skip,
+    record_track_listen_progress, resolve_track_artwork, set_autoplay_enabled,
+    set_lyrics_offset_ms,
 };
 use flumusic_ffi::runtime::{
     with_runtime_result, FfiRuntime, MAX_CONCURRENT_LYRICS, MAX_CONCURRENT_SEARCHES,
@@ -890,4 +891,103 @@ fn ffi_api_resolve_track_artwork_and_import_playlist_from_url() {
 
     let persisted = list_playlists().unwrap();
     assert!(persisted.iter().any(|p| p.id == report.playlist.id));
+}
+
+#[test]
+fn ffi_api_fetch_artist_detail_parses_browse_and_falls_back_to_search() {
+    let _guard = GLOBAL_API_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    let db = TempDbPath::new("artist_detail");
+    let store: Arc<dyn MetadataSyncProvider> =
+        Arc::new(SqliteMetadataStore::open_file(db.as_str()).unwrap());
+    let audio: Arc<dyn AudioSourceProvider> = Arc::new(StubAudioSource::new(Duration::ZERO));
+    let lyrics: Arc<dyn LyricsProvider> = Arc::new(CountingLyricsProvider::new(Duration::ZERO));
+
+    let mock_http = Arc::new(ScriptedMockHttpClient::new(vec![
+        // 1. /search for artist browseId
+        Ok(HttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: r#"{"contents":{"musicShelfRenderer":{"contents":[{"musicResponsiveListItemRenderer":{"navigationEndpoint":{"browseEndpoint":{"browseId":"UC_ffi_artist"}}}}]}}}"#.to_string(),
+        }),
+        // 2. /browse artist detail
+        Ok(HttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: r#"{
+                "header": {
+                    "musicVisualHeaderRenderer": {
+                        "title": {"runs": [{"text": "FFI Artist"}]},
+                        "foregroundThumbnail": {"musicThumbnailRenderer": {"thumbnail": {"thumbnails": [{"url": "https://lh3.googleusercontent.com/av=w120-h120-l90-rj"}]}}},
+                        "thumbnail": {"musicThumbnailRenderer": {"thumbnail": {"thumbnails": [{"url": "https://lh3.googleusercontent.com/bn=w1200-h500-l90-rj"}]}}}
+                    }
+                },
+                "contents": {
+                    "sectionListRenderer": {
+                        "contents": [
+                            {
+                                "musicShelfRenderer": {
+                                    "contents": [{
+                                        "musicResponsiveListItemRenderer": {
+                                            "playlistItemData": {"videoId": "top-ffi-1"},
+                                            "flexColumns": [
+                                                {"musicResponsiveListItemFlexColumnRenderer": {"text": {"simpleText": "Hit Song"}}},
+                                                {"musicResponsiveListItemFlexColumnRenderer": {"text": {"simpleText": "FFI Artist • 3:30"}}}
+                                            ]
+                                        }
+                                    }]
+                                }
+                            },
+                            {
+                                "musicCarouselShelfRenderer": {
+                                    "header": {"musicCarouselShelfBasicHeaderRenderer": {"title": {"simpleText": "Singles"}}},
+                                    "contents": [{
+                                        "musicTwoRowItemRenderer": {
+                                            "title": {"simpleText": "Hit Single"},
+                                            "subtitle": {"simpleText": "Single • 2024"},
+                                            "navigationEndpoint": {"browseEndpoint": {"browseId": "MPREb_ffi"}}
+                                        }
+                                    }]
+                                }
+                            }
+                        ]
+                    }
+                }
+            }"#.to_string(),
+        }),
+        // 3. Fallback scenario: search finds no UC browseId -> falls back to audio_source.search
+        Ok(HttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: "{}".to_string(),
+        }),
+    ]));
+
+    with_runtime_result(|rt| {
+        rt.configure_providers(store, audio, lyrics);
+        rt.set_http_client(mock_http);
+        Ok(())
+    })
+    .unwrap();
+
+    let detail = fetch_artist_detail("FFI Artist".to_string(), None).unwrap();
+    assert_eq!(detail.name, "FFI Artist");
+    assert_eq!(detail.browse_id.as_deref(), Some("UC_ffi_artist"));
+    assert_eq!(
+        detail.avatar_url.as_deref(),
+        Some("https://lh3.googleusercontent.com/av=w600-h600-l90-rj")
+    );
+    assert_eq!(detail.top_tracks.len(), 1);
+    assert_eq!(detail.top_tracks[0].id.external_id, "top-ffi-1");
+    assert_eq!(detail.albums.len(), 1);
+    assert!(detail.albums[0].is_single);
+    assert_eq!(detail.albums[0].year.as_deref(), Some("2024"));
+
+    let fallback = fetch_artist_detail("Fallback Artist".to_string(), None).unwrap();
+    assert_eq!(fallback.name, "Fallback Artist");
+    assert_eq!(fallback.browse_id, None);
+    assert_eq!(fallback.top_tracks.len(), 1);
+    assert_eq!(fallback.top_tracks[0].id.external_id, "Fallback Artist");
 }
