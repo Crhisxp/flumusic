@@ -762,7 +762,9 @@ void main() {
       expect(find.byType(ArtistScreen), findsOneWidget);
 
       // Tap album card inside ArtistScreen -> opens AlbumScreen again.
-      await tester.ensureVisible(find.text('Discovery'));
+      // Scroll above the persistent bottom navigation bar overlay.
+      await tester.drag(find.byType(CustomScrollView), const Offset(0, -200));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Discovery'));
       await tester.pumpAndSettle();
       expect(find.byType(AlbumScreen), findsOneWidget);

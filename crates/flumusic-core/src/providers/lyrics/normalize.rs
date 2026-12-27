@@ -96,6 +96,40 @@ pub fn normalize_artist_for_lyrics(artist: &str) -> String {
     collapse_whitespace(&without_unbracketed)
 }
 
+/// Normalizes a track title for enhanced lyrics provider searches.
+///
+/// Applies [`normalize_title_for_lyrics`] and additionally strips common
+/// version/remix/edition tags such as `(Remix)`, `[Radio Edit]`, `(Single Version)`,
+/// `(Explicit)`, `(Clean)`, `(Acoustic)`, `(Live)`, `(2023 Remaster)`, and trailing
+/// `- Remix` / `- Acoustic` / `- Live` suffixes. Falls back to
+/// [`normalize_title_for_lyrics`] if stripping would produce an empty title.
+pub fn normalize_title_for_enhanced_search(title: &str) -> String {
+    let base = normalize_title_for_lyrics(title);
+    let without_brackets = strip_matching_brackets(&base, is_enhanced_search_noise_tag);
+    let mut current = collapse_whitespace(&without_brackets);
+
+    loop {
+        let after_noise = strip_trailing_separators_with(&current, is_enhanced_search_noise_tag);
+        let after_collab = strip_unbracketed_collaborators(&after_noise);
+        let next = collapse_whitespace(&after_collab);
+        if next == current {
+            break;
+        }
+        current = next;
+    }
+
+    fallback_non_empty(&current, &base)
+}
+
+/// Normalizes an artist name for enhanced lyrics searches by stripping `- Topic`,
+/// collaborator clauses (`feat.`/`ft.`/`featuring`), and multi-artist separators
+/// (`,`, `&`, `/`, `x`, `×`, `+`, `;`, `vs.`, `with`) to extract the primary artist.
+pub fn normalize_artist_for_enhanced_search(artist: &str) -> String {
+    let base = normalize_artist_for_lyrics(artist);
+    let primary = split_primary_artist(&base);
+    fallback_non_empty(&primary, &base)
+}
+
 /// Builds a deterministic lowercase cache key combining normalized title,
 /// normalized artist, and duration quantized into 5-second buckets
 /// (`(duration_ms + 2_500) / 5_000`).
@@ -137,6 +171,85 @@ fn find_next_bracket(input: &str) -> Option<(usize, char)> {
 pub(crate) fn is_noise_tag(inner: &str) -> bool {
     let normalized = collapse_whitespace(inner).to_ascii_lowercase();
     NOISE_TAGS.contains(&normalized.as_str())
+}
+
+fn is_enhanced_search_noise_tag(inner: &str) -> bool {
+    if is_noise_tag(inner) {
+        return true;
+    }
+    let normalized = collapse_whitespace(inner).to_ascii_lowercase();
+    if normalized.is_empty() {
+        return false;
+    }
+    matches!(
+        normalized.as_str(),
+        "remix"
+            | "radio edit"
+            | "radio version"
+            | "radio mix"
+            | "single version"
+            | "album version"
+            | "album edit"
+            | "original mix"
+            | "extended mix"
+            | "extended version"
+            | "club mix"
+            | "dub mix"
+            | "instrumental"
+            | "karaoke"
+            | "explicit"
+            | "clean"
+            | "clean version"
+            | "explicit version"
+            | "edited"
+            | "acoustic"
+            | "acoustic version"
+            | "unplugged"
+            | "live"
+            | "live version"
+            | "live session"
+            | "sped up"
+            | "slowed"
+            | "slowed + reverb"
+            | "slowed & reverb"
+            | "nightcore"
+            | "deluxe"
+            | "deluxe edition"
+            | "bonus track"
+            | "anniversary edition"
+    ) || normalized.ends_with(" remix")
+        || normalized.ends_with(" radio edit")
+        || normalized.ends_with(" remaster")
+        || normalized.ends_with(" remastered")
+        || normalized.ends_with(" mix")
+        || normalized.ends_with(" version")
+        || normalized.starts_with("remastered ")
+        || normalized.starts_with("live at ")
+        || normalized.starts_with("live in ")
+        || normalized.starts_with("live from ")
+        || normalized.starts_with("acoustic ")
+}
+
+fn split_primary_artist(input: &str) -> String {
+    const SEPARATORS: &[&str] = &[
+        ", ", " & ", " / ", " × ", " + ", "; ", " x ", " vs. ", " vs ", " with ",
+    ];
+    let lower = input.to_ascii_lowercase();
+    let mut earliest: Option<usize> = None;
+
+    for sep in SEPARATORS {
+        if let Some(idx) = lower.find(sep) {
+            earliest = Some(match earliest {
+                Some(prev) => prev.min(idx),
+                None => idx,
+            });
+        }
+    }
+
+    match earliest {
+        Some(idx) => collapse_whitespace(input.get(..idx).unwrap_or_default()),
+        None => input.to_string(),
+    }
 }
 
 pub(crate) fn collapse_whitespace(input: &str) -> String {
@@ -206,6 +319,13 @@ fn is_collaborator_tag(inner: &str) -> bool {
 }
 
 fn strip_trailing_noise_separators(input: &str) -> String {
+    strip_trailing_separators_with(input, is_noise_tag)
+}
+
+fn strip_trailing_separators_with<F>(input: &str, predicate: F) -> String
+where
+    F: Fn(&str) -> bool,
+{
     let mut current = input.to_string();
     loop {
         let mut stripped = None;
@@ -225,7 +345,7 @@ fn strip_trailing_noise_separators(input: &str) -> String {
         };
 
         if let Some((prefix, suffix)) = candidate {
-            if is_noise_tag(suffix) {
+            if predicate(suffix) {
                 stripped = Some(collapse_whitespace(prefix));
             }
         }
@@ -458,5 +578,55 @@ mod tests {
         // Next 5s bucket starts at 182_500 ms: (182_500 + 2_500) / 5_000 == 37
         let key_next_bucket = canonical_lyrics_cache_key("Instant Crush", "Daft Punk", 182_500);
         assert_eq!(key_next_bucket, "daft punk::instant crush::37");
+    }
+
+    #[test]
+    fn normalize_for_enhanced_search_cleans_remix_edition_and_multi_artist_separators() {
+        assert_eq!(
+            normalize_title_for_enhanced_search("Blinding Lights (Remix)"),
+            "Blinding Lights"
+        );
+        assert_eq!(
+            normalize_title_for_enhanced_search("Midnight City [Club Remix] (Radio Edit)"),
+            "Midnight City"
+        );
+        assert_eq!(
+            normalize_title_for_enhanced_search("Summertime Sadness (Cedric Gervais Remix)"),
+            "Summertime Sadness"
+        );
+        assert_eq!(
+            normalize_title_for_enhanced_search("Track (Single Version) [Explicit]"),
+            "Track"
+        );
+        assert_eq!(
+            normalize_title_for_enhanced_search("Track (Clean) (Acoustic) (Live at Wembley)"),
+            "Track"
+        );
+        assert_eq!(
+            normalize_title_for_enhanced_search("Track - Remix"),
+            "Track"
+        );
+        assert_eq!(
+            normalize_title_for_enhanced_search("Track (2023 Remaster) - Live"),
+            "Track"
+        );
+        assert_eq!(normalize_title_for_enhanced_search("(Remix)"), "(Remix)");
+
+        assert_eq!(
+            normalize_artist_for_enhanced_search("Daft Punk, Pharrell Williams - Topic"),
+            "Daft Punk"
+        );
+        assert_eq!(
+            normalize_artist_for_enhanced_search("Artist A & Artist B feat. Guest"),
+            "Artist A"
+        );
+        assert_eq!(
+            normalize_artist_for_enhanced_search("Artist A / Artist B"),
+            "Artist A"
+        );
+        assert_eq!(
+            normalize_artist_for_enhanced_search("Artist A x Artist B"),
+            "Artist A"
+        );
     }
 }

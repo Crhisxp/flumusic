@@ -6,11 +6,11 @@ use crate::domain::{LyricsKind, LyricsLine, LyricsPayload, LyricsSource, Playbac
 use crate::providers::http::{HttpClient, HttpRequest, HttpResponse};
 use crate::providers::youtube::resilience::parse_retry_after_ms;
 
-use super::lrc::{parse_lrc, parse_plain_lyrics, parse_yrc_lyrics};
+use super::lrc::{lyrics_kind_rank, parse_lrc, parse_plain_lyrics, parse_yrc_lyrics};
 use super::lrclib::percent_encode;
 use super::normalize::{
-    fallback_non_empty, normalize_artist_for_lyrics, normalize_title_for_lyrics,
-    text_similarity_score,
+    fallback_non_empty, normalize_artist_for_enhanced_search, normalize_artist_for_lyrics,
+    normalize_title_for_enhanced_search, text_similarity_score,
 };
 use super::{LyricsProvider, DEFAULT_LYRICS_PROVIDER_TIMEOUT_MS};
 
@@ -18,7 +18,9 @@ use super::{LyricsProvider, DEFAULT_LYRICS_PROVIDER_TIMEOUT_MS};
 pub const NETEASE_BASE_URL: &str = "https://music.163.com";
 
 /// Maximum allowed duration difference (ms) for NetEase search matches.
-pub const NETEASE_DURATION_TOLERANCE_MS: u64 = 10_000;
+pub const NETEASE_DURATION_TOLERANCE_MS: u64 = 8_000;
+
+const NETEASE_MAX_CANDIDATES_TO_INSPECT: usize = 3;
 
 const NETEASE_USER_AGENT: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36";
@@ -96,7 +98,7 @@ impl NetEaseLyricsProvider {
             (false, true) => percent_encode(artist),
             (true, true) => String::new(),
         };
-        format!("{}/api/search/get?s={query}&type=1&limit=5", self.base_url)
+        format!("{}/api/search/get?s={query}&type=1&limit=10", self.base_url)
     }
 
     fn build_lyric_url(&self, song_id: u64) -> String {
@@ -118,29 +120,30 @@ impl NetEaseLyricsProvider {
         }
     }
 
-    fn search_song_id(
+    fn search_candidate_song_ids(
         &self,
         track: &Track,
         norm_title: &str,
         norm_artist: &str,
-    ) -> Result<Option<u64>, PlaybackError> {
+    ) -> Result<Vec<u64>, PlaybackError> {
         let url = self.build_search_url(norm_artist, norm_title);
         let response = self.http.get(&self.build_request(url))?;
 
         match response.status {
             429 => Err(Self::rate_limited_error(track, &response)),
-            404 => Ok(None),
+            404 => Ok(Vec::new()),
             200 => {
                 let parsed: NetEaseSearchResponse =
                     serde_json::from_str(&response.body).map_err(|err| {
                         Self::network_error("/api/search/get", format!("invalid JSON: {err}"))
                     })?;
                 let songs = parsed.result.and_then(|res| res.songs).unwrap_or_default();
-                Ok(select_best_song_id(
+                Ok(rank_candidate_song_ids(
                     &songs,
                     norm_title,
                     norm_artist,
                     track.duration_ms,
+                    NETEASE_MAX_CANDIDATES_TO_INSPECT,
                 ))
             }
             status => Err(Self::network_error(
@@ -197,19 +200,51 @@ impl LyricsProvider for NetEaseLyricsProvider {
     }
 
     fn fetch_lyrics_payload(&self, track: &Track) -> Result<LyricsPayload, PlaybackError> {
-        let norm_title =
-            fallback_non_empty(&normalize_title_for_lyrics(&track.title), &track.title);
+        let norm_title = fallback_non_empty(
+            &normalize_title_for_enhanced_search(&track.title),
+            &track.title,
+        );
         if norm_title.is_empty() {
             return Ok(empty_lyrics_payload());
         }
-        let norm_artist =
-            fallback_non_empty(&normalize_artist_for_lyrics(&track.artist), &track.artist);
+        let norm_artist = fallback_non_empty(
+            &normalize_artist_for_enhanced_search(&track.artist),
+            &track.artist,
+        );
 
-        let Some(song_id) = self.search_song_id(track, &norm_title, &norm_artist)? else {
+        let candidate_ids = self.search_candidate_song_ids(track, &norm_title, &norm_artist)?;
+        if candidate_ids.is_empty() {
             return Ok(empty_lyrics_payload());
-        };
+        }
 
-        self.fetch_song_lyric_payload(track, song_id)
+        let mut best_payload: Option<LyricsPayload> = None;
+        let mut last_error: Option<PlaybackError> = None;
+
+        for song_id in candidate_ids {
+            match self.fetch_song_lyric_payload(track, song_id) {
+                Ok(payload) if payload.kind == LyricsKind::Enhanced => return Ok(payload),
+                Ok(payload) if payload.kind != LyricsKind::None => {
+                    let rank = lyrics_kind_rank(payload.kind);
+                    let best_rank = best_payload
+                        .as_ref()
+                        .map_or(0, |existing| lyrics_kind_rank(existing.kind));
+                    if rank > best_rank {
+                        best_payload = Some(payload);
+                    }
+                }
+                Ok(_) => {}
+                Err(err @ PlaybackError::RateLimited { .. }) => return Err(err),
+                Err(err) => last_error = Some(err),
+            }
+        }
+
+        if let Some(payload) = best_payload {
+            return Ok(payload);
+        }
+        if let Some(err) = last_error {
+            return Err(err);
+        }
+        Ok(empty_lyrics_payload())
     }
 }
 
@@ -272,7 +307,7 @@ fn extract_netease_lyrics_payload(parsed: &NetEaseLyricResponse) -> LyricsPayloa
     empty_lyrics_payload()
 }
 
-fn parse_plain_lyrics_filtering_tags(raw: &str) -> Vec<LyricsLine> {
+pub(super) fn parse_plain_lyrics_filtering_tags(raw: &str) -> Vec<LyricsLine> {
     let filtered: String = raw
         .lines()
         .map(str::trim)
@@ -286,18 +321,19 @@ fn parse_plain_lyrics_filtering_tags(raw: &str) -> Vec<LyricsLine> {
     parse_plain_lyrics(&filtered)
 }
 
-fn select_best_song_id(
+fn rank_candidate_song_ids(
     songs: &[NetEaseSong],
     target_title: &str,
     target_artist: &str,
     target_duration_ms: u64,
-) -> Option<u64> {
+    limit: usize,
+) -> Vec<u64> {
     let target_title_lower = target_title.to_lowercase();
     let target_artist_lower = target_artist.to_lowercase();
 
-    let mut best: Option<(u64, i64)> = None;
+    let mut scored: Vec<(u64, i64, usize)> = Vec::new();
 
-    for song in songs {
+    for (idx, song) in songs.iter().enumerate() {
         let song_duration_ms = song.duration.or(song.dt).unwrap_or(0);
         if target_duration_ms > 0
             && song_duration_ms > 0
@@ -309,7 +345,7 @@ fn select_best_song_id(
         let cand_title = song
             .name
             .as_deref()
-            .map(normalize_title_for_lyrics)
+            .map(normalize_title_for_enhanced_search)
             .unwrap_or_default()
             .to_lowercase();
         let title_score = text_similarity_score(&target_title_lower, &cand_title);
@@ -329,8 +365,10 @@ fn select_best_song_id(
                 .iter()
                 .filter_map(|a| a.name.as_deref())
                 .map(|name| {
-                    let norm = normalize_artist_for_lyrics(name).to_lowercase();
-                    text_similarity_score(&target_artist_lower, &norm)
+                    let norm_full = normalize_artist_for_lyrics(name).to_lowercase();
+                    let norm_primary = normalize_artist_for_enhanced_search(name).to_lowercase();
+                    text_similarity_score(&target_artist_lower, &norm_full)
+                        .max(text_similarity_score(&target_artist_lower, &norm_primary))
                 })
                 .max()
                 .unwrap_or(0)
@@ -344,16 +382,12 @@ fn select_best_song_id(
         };
 
         let total_score = title_score * 2 + artist_score + duration_bonus;
-        let replace = match best {
-            None => true,
-            Some((_, best_score)) => total_score > best_score,
-        };
-        if replace {
-            best = Some((song.id, total_score));
-        }
+        scored.push((song.id, total_score, idx));
     }
 
-    best.map(|(id, _)| id)
+    scored.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.2.cmp(&b.2)));
+    scored.truncate(limit);
+    scored.into_iter().map(|(id, _, _)| id).collect()
 }
 
 #[cfg(test)]
@@ -475,7 +509,7 @@ mod tests {
         assert_eq!(reqs.len(), 2);
         assert_eq!(
             reqs[0].url,
-            "https://music.163.com/api/search/get?s=Daft%20Punk+Instant%20Crush&type=1&limit=5"
+            "https://music.163.com/api/search/get?s=Daft%20Punk+Instant%20Crush&type=1&limit=10"
         );
         assert_eq!(reqs[0].connect_timeout_ms, 4_000);
         assert_eq!(reqs[0].read_timeout_ms, 4_000);
@@ -672,5 +706,80 @@ mod tests {
             LyricsKind::None
         );
         assert!(http_empty.recorded_requests().is_empty());
+    }
+
+    #[test]
+    fn inspects_top_three_candidates_for_yrc_enhanced_and_cleans_remix_and_multi_artist() {
+        let track = Track {
+            id: TrackId {
+                provider: ProviderId::YouTube,
+                external_id: "yt-remix".to_string(),
+            },
+            title: "Instant Crush (Radio Edit) [Club Remix]".to_string(),
+            artist: "Daft Punk, Julian Casablancas - Topic".to_string(),
+            album: None,
+            duration_ms: 337_000,
+            artwork_url: None,
+            explicit: false,
+        };
+
+        // Top 1 (337s) has only Synced LRC; Top 2 (338s) has YRC Enhanced; Top 3 (339s) is not called!
+        // Candidate 4 (346s) is outside NETEASE_DURATION_TOLERANCE_MS (8_000 ms).
+        let http = Arc::new(MockHttpClient::with_responses(vec![
+            ok_json(
+                r#"{
+                    "result": {
+                        "songs": [
+                            {"id": 100, "name": "Instant Crush", "duration": 337000, "artists": [{"name": "Daft Punk"}]},
+                            {"id": 200, "name": "Instant Crush", "duration": 338000, "artists": [{"name": "Daft Punk"}]},
+                            {"id": 300, "name": "Instant Crush", "duration": 339000, "artists": [{"name": "Daft Punk"}]},
+                            {"id": 400, "name": "Instant Crush", "duration": 346000, "artists": [{"name": "Daft Punk"}]}
+                        ]
+                    }
+                }"#,
+            ),
+            ok_json(r#"{"lrc":{"lyric":"[00:05.00]Synced first"}}"#),
+            ok_json(r#"{"yrc":{"lyric":"[5000,1000](5000,400,0)Word (5500,400,0)two"}}"#),
+        ]));
+
+        let provider = NetEaseLyricsProvider::new(http.clone());
+        let payload = provider.fetch_lyrics_payload(&track).unwrap();
+        assert_eq!(payload.kind, LyricsKind::Enhanced);
+        assert_eq!(payload.lines[0].text, "Word two");
+
+        let reqs = http.recorded_requests();
+        assert_eq!(reqs.len(), 3);
+        assert_eq!(
+            reqs[0].url,
+            "https://music.163.com/api/search/get?s=Daft%20Punk+Instant%20Crush&type=1&limit=10"
+        );
+        assert!(reqs[1].url.contains("id=100"));
+        assert!(reqs[2].url.contains("id=200"));
+
+        // When top 3 only have Plain and Synced (no Enhanced), keeps best (Synced > Plain)
+        let http_best_synced = Arc::new(MockHttpClient::with_responses(vec![
+            ok_json(
+                r#"{
+                    "result": {
+                        "songs": [
+                            {"id": 101, "name": "Instant Crush", "duration": 337000, "artists": [{"name": "Daft Punk"}]},
+                            {"id": 102, "name": "Instant Crush", "duration": 338000, "artists": [{"name": "Daft Punk"}]},
+                            {"id": 103, "name": "Instant Crush", "duration": 339000, "artists": [{"name": "Daft Punk"}]},
+                            {"id": 104, "name": "Instant Crush", "duration": 340000, "artists": [{"name": "Daft Punk"}]}
+                        ]
+                    }
+                }"#,
+            ),
+            ok_json(r#"{"lrc":{"lyric":"Plain only line"}}"#),
+            ok_json(r#"{"lrc":{"lyric":"[00:02.00]Synced winner"}}"#),
+            ok_json(r#"{"lrc":{"lyric":"Another plain"}}"#),
+        ]));
+        let synced_payload = NetEaseLyricsProvider::new(http_best_synced.clone())
+            .fetch_lyrics_payload(&track)
+            .unwrap();
+        assert_eq!(synced_payload.kind, LyricsKind::Synced);
+        assert_eq!(synced_payload.lines[0].text, "Synced winner");
+        // Only 3 candidates inspected (+1 search = 4 requests, 104 not fetched)
+        assert_eq!(http_best_synced.recorded_requests().len(), 4);
     }
 }

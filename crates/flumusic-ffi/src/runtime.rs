@@ -15,9 +15,10 @@ use flumusic_core::domain::{
 };
 use flumusic_core::logging;
 use flumusic_core::providers::{
-    AlbumDetailResolver, AudioSourceProvider, CompositeLyricsProvider, HttpClient, LrclibProvider,
-    LyricsProvider, NetEaseLyricsProvider, RadioSessionState, ResolutionLimiter, RustlsHttpClient,
-    YouTubeAudioSourceProvider, RADIO_EARLY_SKIP_THRESHOLD_MS,
+    stream_winning_client, AlbumDetailResolver, AudioSourceProvider, CompositeLyricsProvider,
+    HttpClient, KuGouLyricsProvider, LrclibProvider, LyricsProvider, NetEaseLyricsProvider,
+    RadioSessionState, ResolutionLimiter, RustlsHttpClient, YouTubeAudioSourceProvider,
+    RADIO_EARLY_SKIP_THRESHOLD_MS,
 };
 use flumusic_core::storage::{MetadataSyncProvider, SqliteMetadataStore};
 
@@ -237,12 +238,7 @@ impl FfiRuntime {
         let store: Arc<dyn MetadataSyncProvider> =
             Arc::new(SqliteMetadataStore::open_file(trimmed)?);
         let http: Arc<dyn HttpClient> = Arc::new(RustlsHttpClient::new());
-        let lrclib: Arc<dyn LyricsProvider> = Arc::new(LrclibProvider::new(http.clone()));
-        let netease: Arc<dyn LyricsProvider> = Arc::new(NetEaseLyricsProvider::new(http.clone()));
-        let lyrics_provider: Arc<dyn LyricsProvider> = Arc::new(CompositeLyricsProvider::new(
-            vec![lrclib, netease],
-            store.clone(),
-        ));
+        let lyrics_provider = build_default_lyrics_provider(&http, store.clone());
         let audio_source: Arc<dyn AudioSourceProvider> =
             Arc::new(YouTubeAudioSourceProvider::new(http.clone()));
         let decoder_factory: Arc<dyn DecoderFactory> =
@@ -311,11 +307,7 @@ impl FfiRuntime {
             return Ok(provider.clone());
         }
         let store = self.ensure_store()?;
-        let lrclib: Arc<dyn LyricsProvider> = Arc::new(LrclibProvider::new(Arc::clone(&self.http)));
-        let netease: Arc<dyn LyricsProvider> =
-            Arc::new(NetEaseLyricsProvider::new(Arc::clone(&self.http)));
-        let provider: Arc<dyn LyricsProvider> =
-            Arc::new(CompositeLyricsProvider::new(vec![lrclib, netease], store));
+        let provider = build_default_lyrics_provider(&self.http, store);
         self.lyrics_provider = Some(provider.clone());
         Ok(provider)
     }
@@ -967,6 +959,19 @@ fn create_platform_backend() -> PlatformAudioBackend {
     SimulatedAudioOutput::new()
 }
 
+fn build_default_lyrics_provider(
+    http: &Arc<dyn HttpClient>,
+    store: Arc<dyn MetadataSyncProvider>,
+) -> Arc<dyn LyricsProvider> {
+    let lrclib: Arc<dyn LyricsProvider> = Arc::new(LrclibProvider::new(Arc::clone(http)));
+    let netease: Arc<dyn LyricsProvider> = Arc::new(NetEaseLyricsProvider::new(Arc::clone(http)));
+    let kugou: Arc<dyn LyricsProvider> = Arc::new(KuGouLyricsProvider::new(Arc::clone(http)));
+    Arc::new(CompositeLyricsProvider::new(
+        vec![lrclib, netease, kugou],
+        store,
+    ))
+}
+
 fn placeholder_stream_source(track: &Track) -> StreamSource {
     StreamSource {
         track_id: track.id.clone(),
@@ -1312,7 +1317,7 @@ fn run_producer_worker(
         return;
     }
 
-    let source = match audio_source.resolve_stream(&track.id) {
+    let mut source = match audio_source.resolve_stream(&track.id) {
         Ok(src) => src,
         Err(err) => {
             report_worker_error(&handle, &worker_epoch, epoch, err);
@@ -1327,8 +1332,50 @@ fn run_producer_worker(
     let mut decoder = match decoder_factory.open(&source, Some(Arc::clone(&audio_source))) {
         Ok(dec) => dec,
         Err(err) => {
-            report_worker_error(&handle, &worker_epoch, epoch, err);
-            return;
+            let fallback_result = if matches!(err, PlaybackError::RateLimited { .. }) {
+                None
+            } else {
+                stream_winning_client(&source).map(str::to_string)
+            };
+
+            let Some(winning_client) = fallback_result else {
+                report_worker_error(&handle, &worker_epoch, epoch, err);
+                return;
+            };
+
+            logging::warn(&format!(
+                "worker decoder_open_failed winning_client={winning_client} variant={} action=re_resolve_excluding",
+                logging::playback_error_variant(&err),
+            ));
+
+            if is_cancelled() {
+                return;
+            }
+
+            let fallback_source = match audio_source
+                .resolve_stream_excluding(&track.id, &[winning_client.as_str()])
+            {
+                Ok(src) => src,
+                Err(resolve_err) => {
+                    report_worker_error(&handle, &worker_epoch, epoch, resolve_err);
+                    return;
+                }
+            };
+
+            if is_cancelled() {
+                return;
+            }
+
+            match decoder_factory.open(&fallback_source, Some(Arc::clone(&audio_source))) {
+                Ok(dec) => {
+                    source = fallback_source;
+                    dec
+                }
+                Err(fallback_err) => {
+                    report_worker_error(&handle, &worker_epoch, epoch, fallback_err);
+                    return;
+                }
+            }
         }
     };
 

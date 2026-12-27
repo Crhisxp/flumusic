@@ -22,10 +22,12 @@ pub use http_client::{
 };
 pub use lyrics::{
     canonical_lyrics_cache_key, is_duration_within_tolerance, lyrics_kind_rank, normalize_artist,
-    normalize_artist_for_lyrics, normalize_title, normalize_title_for_lyrics, parse_lrc,
+    normalize_artist_for_enhanced_search, normalize_artist_for_lyrics, normalize_title,
+    normalize_title_for_enhanced_search, normalize_title_for_lyrics, parse_krc_lyrics, parse_lrc,
     parse_lyrics_payload, parse_plain_lyrics, parse_ttml_lyrics, parse_yrc_lyrics,
-    CompositeLyricsProvider, LrclibProvider, LyricsProvider, NetEaseLyricsProvider,
-    DEFAULT_LYRICS_PROVIDER_TIMEOUT_MS, DURATION_TOLERANCE_MS, LRCLIB_BASE_URL, LRCLIB_USER_AGENT,
+    CompositeLyricsProvider, KuGouLyricsProvider, LrclibProvider, LyricsProvider,
+    NetEaseLyricsProvider, DEFAULT_LYRICS_PROVIDER_TIMEOUT_MS, DURATION_TOLERANCE_MS,
+    KUGOU_BASE_URL, KUGOU_DURATION_TOLERANCE_MS, LRCLIB_BASE_URL, LRCLIB_USER_AGENT,
     NETEASE_BASE_URL, NETEASE_DURATION_TOLERANCE_MS,
 };
 pub use playlist_import::{

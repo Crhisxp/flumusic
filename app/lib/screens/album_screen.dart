@@ -30,6 +30,7 @@ class AlbumScreen extends StatefulWidget {
     this.onArtistTap,
     this.isPowerSaveMode = false,
     this.ambientPalette,
+    this.bottomPadding = FlumusicSpacing.section,
   });
 
   final String browseId;
@@ -44,6 +45,7 @@ class AlbumScreen extends StatefulWidget {
   final void Function(String artistName, String? browseId)? onArtistTap;
   final bool isPowerSaveMode;
   final AlbumPalette? ambientPalette;
+  final double bottomPadding;
 
   @override
   State<AlbumScreen> createState() => _AlbumScreenState();
@@ -298,11 +300,11 @@ class _AlbumScreenState extends State<AlbumScreen> {
               )
             else
               SliverPadding(
-                padding: const EdgeInsets.fromLTRB(
+                padding: EdgeInsets.fromLTRB(
                   FlumusicSpacing.pageMargin,
                   FlumusicSpacing.sm,
                   FlumusicSpacing.pageMargin,
-                  FlumusicSpacing.section,
+                  widget.bottomPadding,
                 ),
                 sliver: SliverList.builder(
                   itemCount: tracks.length,

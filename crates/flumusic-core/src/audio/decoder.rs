@@ -102,40 +102,95 @@ impl SymphoniaAudioDecoder {
             })?;
 
         let format = probed.format;
-        let track = format
+        let mut candidates: Vec<(usize, bool)> = format
             .tracks()
             .iter()
-            .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
-            .ok_or_else(|| {
-                logging::error(&format!(
-                    "decoder no_audio_track codec_hint={codec_hint:?} track_count={}",
-                    format.tracks().len()
-                ));
-                PlaybackError::DecodeFailed {
-                    codec: codec_hint,
-                    detail: "no supported audio track found in container".to_string(),
-                    recoverable: false,
-                }
-            })?;
+            .enumerate()
+            .filter(|(_, t)| t.codec_params.codec != CODEC_TYPE_NULL)
+            .map(|(idx, t)| {
+                let has_audio_params =
+                    t.codec_params.sample_rate.is_some() || t.codec_params.channels.is_some();
+                (idx, has_audio_params)
+            })
+            .collect();
 
-        let track_id = track.id;
-        let track_codec = track.codec_params.codec;
-        let track_rate = track.codec_params.sample_rate;
-        let track_channels = track.codec_params.channels.map(|c| c.count());
+        if candidates.is_empty() {
+            logging::error(&format!(
+                "decoder no_audio_track codec_hint={codec_hint:?} track_count={}",
+                format.tracks().len()
+            ));
+            return Err(PlaybackError::DecodeFailed {
+                codec: codec_hint,
+                detail: "no supported audio track found in container".to_string(),
+                recoverable: false,
+            });
+        }
 
-        let decoder = symphonia::default::get_codecs()
-            .make(&track.codec_params, &DecoderOptions::default())
-            .map_err(|err| {
-                let err_str = logging::redact_sensitive_text(&err.to_string());
-                logging::error(&format!(
-                    "decoder codec_init_failed codec_hint={codec_hint:?} track_codec={track_codec:?} sample_rate={track_rate:?} ch={track_channels:?} reason={err_str}"
-                ));
-                PlaybackError::DecodeFailed {
-                    codec: codec_hint,
-                    detail: format!("failed to initialize decoder: {err_str}"),
-                    recoverable: false,
+        // Prioritize tracks that advertise audio sample_rate or channels (e.g., muxed MP4 itag=18
+        // where track 0 may be video without audio parameters).
+        candidates.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+        struct SelectedAudioTrack {
+            id: u32,
+            codec: symphonia::core::codecs::CodecType,
+            sample_rate: Option<u32>,
+            channels: Option<usize>,
+            decoder: Box<dyn Decoder>,
+        }
+
+        let mut selected: Option<SelectedAudioTrack> = None;
+        let mut last_codec_err: Option<String> = None;
+
+        for (idx, _) in candidates {
+            let Some(track) = format.tracks().get(idx) else {
+                continue;
+            };
+            match symphonia::default::get_codecs()
+                .make(&track.codec_params, &DecoderOptions::default())
+            {
+                Ok(decoder) => {
+                    selected = Some(SelectedAudioTrack {
+                        id: track.id,
+                        codec: track.codec_params.codec,
+                        sample_rate: track.codec_params.sample_rate,
+                        channels: track.codec_params.channels.map(|c| c.count()),
+                        decoder,
+                    });
+                    break;
                 }
-            })?;
+                Err(err) => {
+                    let err_str = logging::redact_sensitive_text(&err.to_string());
+                    logging::debug(&format!(
+                        "decoder skipping_track codec_hint={codec_hint:?} track_id={} track_codec={:?} sample_rate={:?} ch={:?} reason={err_str}",
+                        track.id,
+                        track.codec_params.codec,
+                        track.codec_params.sample_rate,
+                        track.codec_params.channels.map(|c| c.count()),
+                    ));
+                    last_codec_err = Some(err_str);
+                }
+            }
+        }
+
+        let Some(SelectedAudioTrack {
+            id: track_id,
+            codec: track_codec,
+            sample_rate: track_rate,
+            channels: track_channels,
+            decoder,
+        }) = selected
+        else {
+            let reason = last_codec_err.unwrap_or_else(|| "no supported codec".to_string());
+            logging::error(&format!(
+                "decoder codec_init_failed codec_hint={codec_hint:?} track_count={} reason={reason}",
+                format.tracks().len()
+            ));
+            return Err(PlaybackError::DecodeFailed {
+                codec: codec_hint,
+                detail: format!("failed to initialize decoder: {reason}"),
+                recoverable: false,
+            });
+        };
 
         let elapsed_ms = open_started.elapsed().as_millis();
         logging::info(&format!(
@@ -582,11 +637,20 @@ mod tests {
         mp4_box(box_type, &full)
     }
 
-    /// Builds a minimal valid fragmented MP4 (fMP4 / `itag 140`-style `ftyp` + `moov`/`mvex` +
-    /// `moof`/`mdat`) containing silent stereo 44.1 kHz AAC-LC (`mp4a.40.2`) frames.
     fn build_fmp4_aac_stream() -> Vec<u8> {
+        build_fmp4_aac_stream_with_prefix_track(false)
+    }
+
+    /// Builds a fragmented MP4 stream with optional track 1 (`Opus`, unsupported by Symphonia 0.5
+    /// pure-Rust decoder) before track 2 (`mp4a` AAC-LC), simulating multi-track / muxed selection.
+    fn build_fmp4_aac_stream_with_prefix_track(include_unsupported_first_track: bool) -> Vec<u8> {
         // Minimal valid silent stereo AAC-LC raw_data_block (CPE + END).
         const SILENT_AAC_FRAME: [u8; 6] = [0x21, 0x10, 0x04, 0x60, 0x8c, 0x1c];
+        let aac_track_id: u32 = if include_unsupported_first_track {
+            2
+        } else {
+            1
+        };
 
         // ftyp: major_brand="dash", minor=0, compat=["iso6", "mp41"]
         let mut ftyp_payload = Vec::new();
@@ -604,41 +668,71 @@ mod tests {
         mvhd_payload[32..36].copy_from_slice(&0x0001_0000u32.to_be_bytes());
         mvhd_payload[48..52].copy_from_slice(&0x0001_0000u32.to_be_bytes());
         mvhd_payload[64..68].copy_from_slice(&0x4000_0000u32.to_be_bytes());
-        mvhd_payload[92..96].copy_from_slice(&2u32.to_be_bytes());
+        mvhd_payload[92..96].copy_from_slice(&(aac_track_id + 1).to_be_bytes());
         let mvhd = mp4_full_box(b"mvhd", 0, 0, &mvhd_payload);
 
-        // tkhd (v0): 80 bytes payload
-        let mut tkhd_payload = vec![0u8; 80];
-        tkhd_payload[8..12].copy_from_slice(&1u32.to_be_bytes()); // track_id = 1
-        tkhd_payload[16..20].copy_from_slice(&2_048u32.to_be_bytes());
-        tkhd_payload[32..34].copy_from_slice(&0x0100u16.to_be_bytes());
-        tkhd_payload[36..40].copy_from_slice(&0x0001_0000u32.to_be_bytes());
-        tkhd_payload[52..56].copy_from_slice(&0x0001_0000u32.to_be_bytes());
-        tkhd_payload[68..72].copy_from_slice(&0x4000_0000u32.to_be_bytes());
-        let tkhd = mp4_full_box(b"tkhd", 0, 1, &tkhd_payload);
+        let build_audio_trak = |track_id: u32, sample_entry: Vec<u8>| {
+            let mut tkhd_payload = vec![0u8; 80];
+            tkhd_payload[8..12].copy_from_slice(&track_id.to_be_bytes());
+            tkhd_payload[16..20].copy_from_slice(&2_048u32.to_be_bytes());
+            tkhd_payload[32..34].copy_from_slice(&0x0100u16.to_be_bytes());
+            tkhd_payload[36..40].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+            tkhd_payload[52..56].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+            tkhd_payload[68..72].copy_from_slice(&0x4000_0000u32.to_be_bytes());
+            let tkhd = mp4_full_box(b"tkhd", 0, 1, &tkhd_payload);
 
-        // mdhd (v0): 20 bytes payload
-        let mut mdhd_payload = vec![0u8; 20];
-        mdhd_payload[8..12].copy_from_slice(&44_100u32.to_be_bytes());
-        mdhd_payload[12..16].copy_from_slice(&2_048u32.to_be_bytes());
-        mdhd_payload[16..18].copy_from_slice(&0x55C4u16.to_be_bytes());
-        let mdhd = mp4_full_box(b"mdhd", 0, 0, &mdhd_payload);
+            let mut mdhd_payload = vec![0u8; 20];
+            mdhd_payload[8..12].copy_from_slice(&44_100u32.to_be_bytes());
+            mdhd_payload[12..16].copy_from_slice(&2_048u32.to_be_bytes());
+            mdhd_payload[16..18].copy_from_slice(&0x55C4u16.to_be_bytes());
+            let mdhd = mp4_full_box(b"mdhd", 0, 0, &mdhd_payload);
 
-        // hdlr (v0): sound handler
-        let mut hdlr_payload = vec![0u8; 21];
-        hdlr_payload[4..8].copy_from_slice(b"soun");
-        let hdlr = mp4_full_box(b"hdlr", 0, 0, &hdlr_payload);
+            let mut hdlr_payload = vec![0u8; 21];
+            hdlr_payload[4..8].copy_from_slice(b"soun");
+            let hdlr = mp4_full_box(b"hdlr", 0, 0, &hdlr_payload);
 
-        // smhd (v0): 4 bytes
-        let smhd = mp4_full_box(b"smhd", 0, 0, &[0u8; 4]);
+            let smhd = mp4_full_box(b"smhd", 0, 0, &[0u8; 4]);
+            let url_box = mp4_full_box(b"url ", 0, 1, &[]);
+            let mut dref_payload = Vec::new();
+            dref_payload.extend_from_slice(&1u32.to_be_bytes());
+            dref_payload.extend_from_slice(&url_box);
+            let dref = mp4_full_box(b"dref", 0, 0, &dref_payload);
+            let dinf = mp4_box(b"dinf", &dref);
 
-        // dinf -> dref -> url
-        let url_box = mp4_full_box(b"url ", 0, 1, &[]);
-        let mut dref_payload = Vec::new();
-        dref_payload.extend_from_slice(&1u32.to_be_bytes());
-        dref_payload.extend_from_slice(&url_box);
-        let dref = mp4_full_box(b"dref", 0, 0, &dref_payload);
-        let dinf = mp4_box(b"dinf", &dref);
+            let mut stsd_payload = Vec::new();
+            stsd_payload.extend_from_slice(&1u32.to_be_bytes());
+            stsd_payload.extend_from_slice(&sample_entry);
+            let stsd = mp4_full_box(b"stsd", 0, 0, &stsd_payload);
+            let stts = mp4_full_box(b"stts", 0, 0, &0u32.to_be_bytes());
+            let stsc = mp4_full_box(b"stsc", 0, 0, &0u32.to_be_bytes());
+            let stsz = mp4_full_box(b"stsz", 0, 0, &[0u8; 8]);
+            let stco = mp4_full_box(b"stco", 0, 0, &0u32.to_be_bytes());
+
+            let mut stbl_payload = Vec::new();
+            stbl_payload.extend_from_slice(&stsd);
+            stbl_payload.extend_from_slice(&stts);
+            stbl_payload.extend_from_slice(&stsc);
+            stbl_payload.extend_from_slice(&stsz);
+            stbl_payload.extend_from_slice(&stco);
+            let stbl = mp4_box(b"stbl", &stbl_payload);
+
+            let mut minf_payload = Vec::new();
+            minf_payload.extend_from_slice(&smhd);
+            minf_payload.extend_from_slice(&dinf);
+            minf_payload.extend_from_slice(&stbl);
+            let minf = mp4_box(b"minf", &minf_payload);
+
+            let mut mdia_payload = Vec::new();
+            mdia_payload.extend_from_slice(&mdhd);
+            mdia_payload.extend_from_slice(&hdlr);
+            mdia_payload.extend_from_slice(&minf);
+            let mdia = mp4_box(b"mdia", &mdia_payload);
+
+            let mut trak_payload = Vec::new();
+            trak_payload.extend_from_slice(&tkhd);
+            trak_payload.extend_from_slice(&mdia);
+            mp4_box(b"trak", &trak_payload)
+        };
 
         // esds with AudioSpecificConfig = [0x12, 0x10] (AAC-LC, 44100 Hz, Stereo)
         let esds_payload: Vec<u8> = vec![
@@ -659,61 +753,56 @@ mod tests {
         mp4a_payload[24..28].copy_from_slice(&(44_100u32 << 16).to_be_bytes());
         mp4a_payload.extend_from_slice(&esds);
         let mp4a = mp4_box(b"mp4a", &mp4a_payload);
+        let aac_trak = build_audio_trak(aac_track_id, mp4a);
 
-        let mut stsd_payload = Vec::new();
-        stsd_payload.extend_from_slice(&1u32.to_be_bytes());
-        stsd_payload.extend_from_slice(&mp4a);
-        let stsd = mp4_full_box(b"stsd", 0, 0, &stsd_payload);
-        let stts = mp4_full_box(b"stts", 0, 0, &0u32.to_be_bytes());
-        let stsc = mp4_full_box(b"stsc", 0, 0, &0u32.to_be_bytes());
-        let stsz = mp4_full_box(b"stsz", 0, 0, &[0u8; 8]);
-        let stco = mp4_full_box(b"stco", 0, 0, &0u32.to_be_bytes());
+        let mut moov_payload = Vec::new();
+        moov_payload.extend_from_slice(&mvhd);
 
-        let mut stbl_payload = Vec::new();
-        stbl_payload.extend_from_slice(&stsd);
-        stbl_payload.extend_from_slice(&stts);
-        stbl_payload.extend_from_slice(&stsc);
-        stbl_payload.extend_from_slice(&stsz);
-        stbl_payload.extend_from_slice(&stco);
-        let stbl = mp4_box(b"stbl", &stbl_payload);
+        let mut mvex_payload = Vec::new();
+        if include_unsupported_first_track {
+            // Track 1: Opus sample entry with dOps box (unsupported by Symphonia 0.5 pure-Rust decoder)
+            let mut dops_payload = vec![0u8; 11];
+            dops_payload[0] = 0; // version
+            dops_payload[1] = 2; // channels
+            dops_payload[4..8].copy_from_slice(&48_000u32.to_be_bytes());
+            let dops = mp4_box(b"dOps", &dops_payload);
+            let mut opus_payload = vec![0u8; 28];
+            opus_payload[6..8].copy_from_slice(&1u16.to_be_bytes());
+            opus_payload[16..18].copy_from_slice(&2u16.to_be_bytes());
+            opus_payload[18..20].copy_from_slice(&16u16.to_be_bytes());
+            opus_payload[24..28].copy_from_slice(&(48_000u32 << 16).to_be_bytes());
+            opus_payload.extend_from_slice(&dops);
+            let opus = mp4_box(b"Opus", &opus_payload);
+            moov_payload.extend_from_slice(&build_audio_trak(1, opus));
 
-        let mut minf_payload = Vec::new();
-        minf_payload.extend_from_slice(&smhd);
-        minf_payload.extend_from_slice(&dinf);
-        minf_payload.extend_from_slice(&stbl);
-        let minf = mp4_box(b"minf", &minf_payload);
+            let mut trex1_payload = Vec::new();
+            trex1_payload.extend_from_slice(&1u32.to_be_bytes());
+            trex1_payload.extend_from_slice(&1u32.to_be_bytes());
+            trex1_payload.extend_from_slice(&960u32.to_be_bytes());
+            trex1_payload.extend_from_slice(&0u32.to_be_bytes());
+            trex1_payload.extend_from_slice(&0u32.to_be_bytes());
+            mvex_payload.extend_from_slice(&mp4_full_box(b"trex", 0, 0, &trex1_payload));
+        }
 
-        let mut mdia_payload = Vec::new();
-        mdia_payload.extend_from_slice(&mdhd);
-        mdia_payload.extend_from_slice(&hdlr);
-        mdia_payload.extend_from_slice(&minf);
-        let mdia = mp4_box(b"mdia", &mdia_payload);
+        moov_payload.extend_from_slice(&aac_trak);
 
-        let mut trak_payload = Vec::new();
-        trak_payload.extend_from_slice(&tkhd);
-        trak_payload.extend_from_slice(&mdia);
-        let trak = mp4_box(b"trak", &trak_payload);
-
-        // mvex -> trex
+        // mvex -> trex for AAC track
         let mut trex_payload = Vec::new();
-        trex_payload.extend_from_slice(&1u32.to_be_bytes()); // track_id = 1
+        trex_payload.extend_from_slice(&aac_track_id.to_be_bytes());
         trex_payload.extend_from_slice(&1u32.to_be_bytes()); // default_sample_description_index
         trex_payload.extend_from_slice(&1_024u32.to_be_bytes()); // default_sample_duration
         trex_payload.extend_from_slice(&0u32.to_be_bytes()); // default_sample_size
         trex_payload.extend_from_slice(&0u32.to_be_bytes()); // default_sample_flags
-        let trex = mp4_full_box(b"trex", 0, 0, &trex_payload);
-        let mvex = mp4_box(b"mvex", &trex);
+        mvex_payload.extend_from_slice(&mp4_full_box(b"trex", 0, 0, &trex_payload));
+        let mvex = mp4_box(b"mvex", &mvex_payload);
 
-        let mut moov_payload = Vec::new();
-        moov_payload.extend_from_slice(&mvhd);
-        moov_payload.extend_from_slice(&trak);
         moov_payload.extend_from_slice(&mvex);
         let moov = mp4_box(b"moov", &moov_payload);
 
         // moof: mfhd + traf(tfhd + trun)
         let mfhd = mp4_full_box(b"mfhd", 0, 0, &1u32.to_be_bytes());
         // tfhd flags = 0x020000 (default-base-is-moof)
-        let tfhd = mp4_full_box(b"tfhd", 0, 0x02_0000, &1u32.to_be_bytes());
+        let tfhd = mp4_full_box(b"tfhd", 0, 0x02_0000, &aac_track_id.to_be_bytes());
         // First build trun with placeholder data_offset to know exact moof size.
         let sample_size = u32::try_from(SILENT_AAC_FRAME.len()).unwrap();
         let make_moof = |data_offset: i32| {
@@ -988,5 +1077,22 @@ mod tests {
         let ranges = requested_ranges.lock().unwrap();
         assert_eq!(ranges.len(), 1);
         assert!(ranges[0].starts_with("bytes=0-"));
+    }
+
+    #[test]
+    fn skips_unsupported_first_track_and_decodes_subsequent_aac_track() {
+        let multi_track_mp4 = build_fmp4_aac_stream_with_prefix_track(true);
+        let mut decoder = SymphoniaAudioDecoder::open(
+            Box::new(Cursor::new(multi_track_mp4)),
+            Some(AudioCodec::Aac),
+        )
+        .unwrap();
+
+        let mut pcm = Vec::new();
+        let mut total_samples = 0usize;
+        while decoder.next_pcm_chunk(&mut pcm).unwrap() {
+            total_samples += pcm.len();
+        }
+        assert!(total_samples > 0);
     }
 }

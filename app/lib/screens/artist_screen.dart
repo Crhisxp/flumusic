@@ -31,6 +31,7 @@ class ArtistScreen extends StatefulWidget {
     this.onVideoTap,
     this.isPowerSaveMode = false,
     this.ambientPalette,
+    this.bottomPadding = FlumusicSpacing.section,
   });
 
   final String artistName;
@@ -43,6 +44,7 @@ class ArtistScreen extends StatefulWidget {
   final ValueChanged<Track>? onVideoTap;
   final bool isPowerSaveMode;
   final AlbumPalette? ambientPalette;
+  final double bottomPadding;
 
   @override
   State<ArtistScreen> createState() => _ArtistScreenState();
@@ -318,8 +320,8 @@ class _ArtistScreenState extends State<ArtistScreen> {
                   ),
                 ),
               ],
-              const SliverToBoxAdapter(
-                child: SizedBox(height: FlumusicSpacing.section),
+              SliverToBoxAdapter(
+                child: SizedBox(height: widget.bottomPadding),
               ),
             ],
           ],

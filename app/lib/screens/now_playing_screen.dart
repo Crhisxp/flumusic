@@ -380,136 +380,119 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
       builder: (BuildContext context, BoxConstraints constraints) {
         final bool isCompactHeight = constraints.maxHeight < 620.0;
         final double artworkSize = isCompactHeight
-            ? (constraints.maxHeight - 290.0).clamp(140.0, 260.0)
+            ? (constraints.maxHeight - 330.0).clamp(120.0, 210.0)
             : (constraints.maxWidth - FlumusicSpacing.pageMargin * 2)
-                .clamp(180.0, 320.0);
+                .clamp(150.0, 290.0);
         final double sectionGap =
-            isCompactHeight ? FlumusicSpacing.md : FlumusicSpacing.lg;
+            isCompactHeight ? FlumusicSpacing.sm + 4.0 : FlumusicSpacing.md;
+        final double tightGap =
+            isCompactHeight ? FlumusicSpacing.xs + 2.0 : FlumusicSpacing.sm + 2.0;
 
         return SingleChildScrollView(
-          padding: const EdgeInsets.symmetric(
-            horizontal: FlumusicSpacing.pageMargin,
-            vertical: FlumusicSpacing.sm,
+          padding: EdgeInsets.fromLTRB(
+            FlumusicSpacing.pageMargin,
+            isCompactHeight ? FlumusicSpacing.xs : FlumusicSpacing.sm,
+            FlumusicSpacing.pageMargin,
+            isCompactHeight ? FlumusicSpacing.sm : FlumusicSpacing.md,
           ),
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              minHeight: (constraints.maxHeight - FlumusicSpacing.md)
-                  .clamp(0.0, double.infinity),
-            ),
-            child: Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 440.0),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: <Widget>[
-                    if (widget.onSwitchMediaMode != null) ...<Widget>[
-                      Center(
-                        child: _MediaModeToggle(
-                          mediaMode: widget.mediaMode,
-                          isSwitching: widget.isSwitchingMediaMode,
-                          onSwitch: widget.onSwitchMediaMode!,
-                        ),
+          child: Align(
+            alignment: Alignment.topCenter,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 440.0),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  if (widget.onSwitchMediaMode != null) ...<Widget>[
+                    Center(
+                      child: _MediaModeToggle(
+                        mediaMode: widget.mediaMode,
+                        isSwitching: widget.isSwitchingMediaMode,
+                        onSwitch: widget.onSwitchMediaMode!,
                       ),
-                      if (widget.mediaModeNotice != null &&
-                          widget.mediaModeNotice!.trim().isNotEmpty) ...<Widget>[
-                        const SizedBox(height: FlumusicSpacing.xs),
-                        Center(
-                          child: _MediaModeNotice(
-                            message: widget.mediaModeNotice!,
-                          ),
+                    ),
+                    if (widget.mediaModeNotice != null &&
+                        widget.mediaModeNotice!.trim().isNotEmpty) ...<Widget>[
+                      const SizedBox(height: FlumusicSpacing.xs),
+                      Center(
+                        child: _MediaModeNotice(
+                          message: widget.mediaModeNotice!,
                         ),
-                      ],
-                      SizedBox(
-                        height: isCompactHeight
-                            ? FlumusicSpacing.sm
-                            : FlumusicSpacing.md,
                       ),
                     ],
-                    Center(
-                      child: RepaintBoundary(
-                        child: _ArtworkFrame(
-                          artworkUrl: widget.mediaMode == PlaybackMediaMode.video
-                              ? (widget.videoThumbnailUrl ?? track.artworkUrl)
-                              : track.artworkUrl,
-                          size: artworkSize,
-                          isVideoMode:
-                              widget.mediaMode == PlaybackMediaMode.video,
-                        ),
+                    SizedBox(height: tightGap + 2.0),
+                  ],
+                  Center(
+                    child: RepaintBoundary(
+                      child: _ArtworkFrame(
+                        artworkUrl: widget.mediaMode == PlaybackMediaMode.video
+                            ? (widget.videoThumbnailUrl ?? track.artworkUrl)
+                            : track.artworkUrl,
+                        size: artworkSize,
+                        isVideoMode:
+                            widget.mediaMode == PlaybackMediaMode.video,
                       ),
                     ),
-                    SizedBox(height: sectionGap),
-                    _MetadataRow(
-                      track: track,
-                      isFavorite: widget.isFavorite,
-                      onToggleFavorite: widget.onToggleFavorite,
-                      onArtistTap: widget.onGoToArtist,
-                      onOpenActions: () {
-                        showTrackActionsSheet(
-                          context,
-                          track: track,
-                          isPowerSaveMode: widget.isPowerSaveMode,
-                          onPlayNext: widget.onPlayNext,
-                          onAddToQueue: widget.onAddToQueue,
-                          onAddToPlaylist: widget.onAddToPlaylist,
-                          onGoToArtist: widget.onGoToArtist,
-                          onShare: widget.onShare,
-                        );
-                      },
-                    ),
-                    SizedBox(
-                      height: isCompactHeight
-                          ? FlumusicSpacing.sm
-                          : FlumusicSpacing.md,
-                    ),
-                    RepaintBoundary(
-                      child: widget.positionMsListenable != null
-                          ? ValueListenableBuilder<int>(
-                              valueListenable: widget.positionMsListenable!,
-                              builder: (
-                                BuildContext context,
-                                int livePositionMs,
-                                _,
-                              ) =>
-                                  buildScrubber(livePositionMs),
-                            )
-                          : buildScrubber(playback.positionMs.toInt()),
-                    ),
-                    if (qualityBadge != null) ...<Widget>[
-                      SizedBox(
-                        height: isCompactHeight
-                            ? FlumusicSpacing.sm
-                            : FlumusicSpacing.sm + 4.0,
-                      ),
-                      Center(
-                        child: _QualityBadge(label: qualityBadge),
-                      ),
-                    ],
-                    SizedBox(height: sectionGap),
-                    Center(
-                      child: _TransportBar(
-                        isPlaying: isPlaying,
-                        shuffleEnabled: playback.shuffleEnabled,
-                        repeatMode: playback.repeatMode,
+                  ),
+                  SizedBox(height: sectionGap),
+                  _MetadataRow(
+                    track: track,
+                    isFavorite: widget.isFavorite,
+                    onToggleFavorite: widget.onToggleFavorite,
+                    onArtistTap: widget.onGoToArtist,
+                    onOpenActions: () {
+                      showTrackActionsSheet(
+                        context,
+                        track: track,
                         isPowerSaveMode: widget.isPowerSaveMode,
-                        onToggleShuffle: widget.onToggleShuffle,
-                        onPreviousTrack: widget.onPreviousTrack,
-                        onPlayPause: widget.onPlayPause,
-                        onNextTrack: widget.onNextTrack,
-                        onCycleRepeat: widget.onCycleRepeat,
-                      ),
-                    ),
-                    SizedBox(
-                      height: isCompactHeight
-                          ? FlumusicSpacing.sm
-                          : FlumusicSpacing.md,
-                    ),
-                    _UtilityRow(
-                      onOpenLyrics: () => _handleOpenLyrics(context),
-                      onOpenQueue: () => _handleOpenQueue(context),
+                        onPlayNext: widget.onPlayNext,
+                        onAddToQueue: widget.onAddToQueue,
+                        onAddToPlaylist: widget.onAddToPlaylist,
+                        onGoToArtist: widget.onGoToArtist,
+                        onShare: widget.onShare,
+                      );
+                    },
+                  ),
+                  SizedBox(height: tightGap),
+                  RepaintBoundary(
+                    child: widget.positionMsListenable != null
+                        ? ValueListenableBuilder<int>(
+                            valueListenable: widget.positionMsListenable!,
+                            builder: (
+                              BuildContext context,
+                              int livePositionMs,
+                              _,
+                            ) =>
+                                buildScrubber(livePositionMs),
+                          )
+                        : buildScrubber(playback.positionMs.toInt()),
+                  ),
+                  if (qualityBadge != null) ...<Widget>[
+                    SizedBox(height: tightGap),
+                    Center(
+                      child: _QualityBadge(label: qualityBadge),
                     ),
                   ],
-                ),
+                  SizedBox(height: sectionGap),
+                  Center(
+                    child: _TransportBar(
+                      isPlaying: isPlaying,
+                      shuffleEnabled: playback.shuffleEnabled,
+                      repeatMode: playback.repeatMode,
+                      isPowerSaveMode: widget.isPowerSaveMode,
+                      onToggleShuffle: widget.onToggleShuffle,
+                      onPreviousTrack: widget.onPreviousTrack,
+                      onPlayPause: widget.onPlayPause,
+                      onNextTrack: widget.onNextTrack,
+                      onCycleRepeat: widget.onCycleRepeat,
+                    ),
+                  ),
+                  SizedBox(height: tightGap),
+                  _UtilityRow(
+                    onOpenLyrics: () => _handleOpenLyrics(context),
+                    onOpenQueue: () => _handleOpenQueue(context),
+                  ),
+                ],
               ),
             ),
           ),
@@ -1139,26 +1122,29 @@ class _UtilityRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: <Widget>[
-        IconButton(
-          onPressed: onOpenLyrics,
-          tooltip: 'Synced Lyrics',
-          icon: const Icon(
-            Icons.lyrics_rounded,
-            color: FlumusicColors.onSurfaceVariant,
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: FlumusicSpacing.lg),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: <Widget>[
+          IconButton(
+            onPressed: onOpenLyrics,
+            tooltip: 'Synced Lyrics',
+            icon: const Icon(
+              Icons.lyrics_rounded,
+              color: FlumusicColors.onSurfaceVariant,
+            ),
           ),
-        ),
-        IconButton(
-          onPressed: onOpenQueue,
-          tooltip: 'Up Next Queue',
-          icon: const Icon(
-            Icons.queue_music_rounded,
-            color: FlumusicColors.onSurfaceVariant,
+          IconButton(
+            onPressed: onOpenQueue,
+            tooltip: 'Up Next Queue',
+            icon: const Icon(
+              Icons.queue_music_rounded,
+              color: FlumusicColors.onSurfaceVariant,
+            ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }

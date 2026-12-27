@@ -16,6 +16,97 @@ enum SearchFilter {
   videos,
 }
 
+/// Genre or mood browse card displayed in the empty state of [SearchScreen].
+class SearchGenreItem {
+  const SearchGenreItem({
+    required this.label,
+    required this.query,
+    required this.icon,
+    required this.gradientColors,
+  });
+
+  final String label;
+  final String query;
+  final IconData icon;
+  final List<Color> gradientColors;
+}
+
+/// Curated 12 genres and moods shown when the search input is empty.
+const List<SearchGenreItem> kSearchGenres = <SearchGenreItem>[
+  SearchGenreItem(
+    label: 'Pop',
+    query: 'Pop',
+    icon: Icons.star_rounded,
+    gradientColors: <Color>[Color(0xFF4A1942), Color(0xFF211226)],
+  ),
+  SearchGenreItem(
+    label: 'Rock',
+    query: 'Rock',
+    icon: Icons.electric_bolt_rounded,
+    gradientColors: <Color>[Color(0xFF4A1C1C), Color(0xFF221315)],
+  ),
+  SearchGenreItem(
+    label: 'Hip-Hop / Rap',
+    query: 'Hip-Hop / Rap',
+    icon: Icons.mic_rounded,
+    gradientColors: <Color>[Color(0xFF473116), Color(0xFF201A13)],
+  ),
+  SearchGenreItem(
+    label: 'Latina / Reggaetón',
+    query: 'Latina / Reggaetón',
+    icon: Icons.local_fire_department_rounded,
+    gradientColors: <Color>[Color(0xFF52211D), Color(0xFF261414)],
+  ),
+  SearchGenreItem(
+    label: 'Electrónica',
+    query: 'Electrónica',
+    icon: Icons.graphic_eq_rounded,
+    gradientColors: <Color>[Color(0xFF143C4A), Color(0xFF111D24)],
+  ),
+  SearchGenreItem(
+    label: 'Indie / Alternativo',
+    query: 'Indie / Alternativo',
+    icon: Icons.album_rounded,
+    gradientColors: <Color>[Color(0xFF1E3E33), Color(0xFF121E1B)],
+  ),
+  SearchGenreItem(
+    label: 'R&B / Soul',
+    query: 'R&B / Soul',
+    icon: Icons.nightlight_round,
+    gradientColors: <Color>[Color(0xFF33204E), Color(0xFF1A1424)],
+  ),
+  SearchGenreItem(
+    label: 'Baladas',
+    query: 'Baladas',
+    icon: Icons.favorite_rounded,
+    gradientColors: <Color>[Color(0xFF4D1E34), Color(0xFF22131D)],
+  ),
+  SearchGenreItem(
+    label: 'Relax / Lo-fi',
+    query: 'Relax / Lo-fi',
+    icon: Icons.headphones_rounded,
+    gradientColors: <Color>[Color(0xFF1C3048), Color(0xFF121822)],
+  ),
+  SearchGenreItem(
+    label: 'Entrenamiento',
+    query: 'Entrenamiento',
+    icon: Icons.fitness_center_rounded,
+    gradientColors: <Color>[Color(0xFF19422D), Color(0xFF111E18)],
+  ),
+  SearchGenreItem(
+    label: 'Focus',
+    query: 'Focus',
+    icon: Icons.center_focus_strong_rounded,
+    gradientColors: <Color>[Color(0xFF243442), Color(0xFF14191F)],
+  ),
+  SearchGenreItem(
+    label: 'Jazz',
+    query: 'Jazz',
+    icon: Icons.music_note_rounded,
+    gradientColors: <Color>[Color(0xFF3E2E1D), Color(0xFF1D1813)],
+  ),
+];
+
 /// Search screen (`SCR-02`) with glass search bar, filter pills, and grouped
 /// YouTube Music / Spotify style results.
 class SearchScreen extends StatefulWidget {
@@ -49,6 +140,7 @@ class SearchScreen extends StatefulWidget {
     this.onAlbumTap,
     this.onVideoTap,
     this.onRecentQueryTap,
+    this.onGenreTap,
   });
 
   final FlumusicViewState state;
@@ -73,6 +165,7 @@ class SearchScreen extends StatefulWidget {
   final ValueChanged<AlbumSearchItem>? onAlbumTap;
   final ValueChanged<Track>? onVideoTap;
   final ValueChanged<String>? onRecentQueryTap;
+  final ValueChanged<String>? onGenreTap;
 
   @override
   State<SearchScreen> createState() => _SearchScreenState();
@@ -122,6 +215,17 @@ class _SearchScreenState extends State<SearchScreen> {
       _selectedFilter = filter;
     });
     widget.onFilterChanged?.call(filter);
+  }
+
+  void _handleGenreTap(SearchGenreItem genre) {
+    _controller.value = TextEditingValue(
+      text: genre.query,
+      selection: TextSelection.collapsed(offset: genre.query.length),
+    );
+    setState(() {});
+    final ValueChanged<String>? handler =
+        widget.onGenreTap ?? widget.onQueryChanged;
+    handler?.call(genre.query);
   }
 
   @override
@@ -186,6 +290,33 @@ class _SearchScreenState extends State<SearchScreen> {
                       ),
                     )
                     .toList(growable: false),
+              ),
+            ],
+            if (!hasQuery) ...<Widget>[
+              const SizedBox(height: FlumusicSpacing.lg),
+              const Text(
+                'Géneros y estados de ánimo',
+                style: FlumusicTypography.headlineMd,
+              ),
+              const SizedBox(height: FlumusicSpacing.sm),
+              GridView.builder(
+                key: const ValueKey<String>('search_genres_grid'),
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                itemCount: kSearchGenres.length,
+                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: 2,
+                  mainAxisSpacing: FlumusicSpacing.sm,
+                  crossAxisSpacing: FlumusicSpacing.sm,
+                  childAspectRatio: 2.35,
+                ),
+                itemBuilder: (BuildContext context, int index) {
+                  final SearchGenreItem genre = kSearchGenres[index];
+                  return _GenreCard(
+                    genre: genre,
+                    onTap: () => _handleGenreTap(genre),
+                  );
+                },
               ),
             ],
           ],
@@ -330,18 +461,6 @@ class _SearchScreenState extends State<SearchScreen> {
           ),
           const SizedBox(height: FlumusicSpacing.lg),
         ],
-        if (artists.isNotEmpty) ...<Widget>[
-          const Text('Artistas', style: FlumusicTypography.headlineMd),
-          const SizedBox(height: FlumusicSpacing.sm),
-          ...artists.map(
-            (ArtistSearchItem artist) => _ArtistSearchRow(
-              artist: artist,
-              onTap: () => _handleArtistItemTap(artist),
-            ),
-          ),
-          if (songs.isNotEmpty || albums.isNotEmpty || videos.isNotEmpty)
-            const SizedBox(height: FlumusicSpacing.lg),
-        ],
         if (songs.isNotEmpty) ...<Widget>[
           const Text('Canciones', style: FlumusicTypography.headlineMd),
           const SizedBox(height: FlumusicSpacing.sm),
@@ -350,6 +469,18 @@ class _SearchScreenState extends State<SearchScreen> {
               track: track,
               onTap: () => widget.onTrackTap?.call(track),
               onMenuTap: () => widget.onTrackMenuTap?.call(track),
+            ),
+          ),
+          if (artists.isNotEmpty || albums.isNotEmpty || videos.isNotEmpty)
+            const SizedBox(height: FlumusicSpacing.lg),
+        ],
+        if (artists.isNotEmpty) ...<Widget>[
+          const Text('Artistas', style: FlumusicTypography.headlineMd),
+          const SizedBox(height: FlumusicSpacing.sm),
+          ...artists.map(
+            (ArtistSearchItem artist) => _ArtistSearchRow(
+              artist: artist,
+              onTap: () => _handleArtistItemTap(artist),
             ),
           ),
           if (albums.isNotEmpty || videos.isNotEmpty)
@@ -369,11 +500,19 @@ class _SearchScreenState extends State<SearchScreen> {
           if (videos.isNotEmpty) const SizedBox(height: FlumusicSpacing.lg),
         ],
         if (videos.isNotEmpty) ...<Widget>[
-          const Text('Videos', style: FlumusicTypography.headlineMd),
+          Text(
+            'Videos',
+            style: isAll
+                ? FlumusicTypography.labelMd.copyWith(
+                    color: FlumusicColors.muted,
+                  )
+                : FlumusicTypography.headlineMd,
+          ),
           const SizedBox(height: FlumusicSpacing.sm),
           ...videos.map(
             (Track video) => _SearchVideoRow(
               video: video,
+              isSecondary: isAll,
               onTap: () {
                 if (widget.onVideoTap != null) {
                   widget.onVideoTap!(video);
@@ -599,6 +738,70 @@ class _RecentQueryChip extends StatelessWidget {
                 ),
               ),
             ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _GenreCard extends StatelessWidget {
+  const _GenreCard({
+    required this.genre,
+    required this.onTap,
+  });
+
+  final SearchGenreItem genre;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final BorderRadius radius = BorderRadius.circular(FlumusicRadius.base);
+    return Semantics(
+      button: true,
+      label: genre.label,
+      child: Material(
+        type: MaterialType.transparency,
+        child: Ink(
+          decoration: BoxDecoration(
+            borderRadius: radius,
+            border: Border.all(color: FlumusicColors.glassBorder),
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: genre.gradientColors,
+            ),
+          ),
+          child: InkWell(
+            borderRadius: radius,
+            onTap: onTap,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(
+                horizontal: FlumusicSpacing.md - 2.0,
+                vertical: FlumusicSpacing.sm,
+              ),
+              child: Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Text(
+                      genre.label,
+                      style: FlumusicTypography.titleMd.copyWith(
+                        fontSize: 13.5,
+                        height: 1.2,
+                      ),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  const SizedBox(width: FlumusicSpacing.xs),
+                  Icon(
+                    genre.icon,
+                    size: 20.0,
+                    color: FlumusicColors.onSurface.withValues(alpha: 0.72),
+                  ),
+                ],
+              ),
+            ),
           ),
         ),
       ),
@@ -1041,13 +1244,22 @@ class _SearchVideoRow extends StatelessWidget {
   const _SearchVideoRow({
     required this.video,
     required this.onTap,
+    this.isSecondary = false,
   });
 
   final Track video;
   final VoidCallback onTap;
+  final bool isSecondary;
 
   @override
   Widget build(BuildContext context) {
+    final TextStyle titleStyle = isSecondary
+        ? FlumusicTypography.titleMd.copyWith(
+            fontSize: 14.0,
+            color: FlumusicColors.onSurfaceVariant,
+          )
+        : FlumusicTypography.titleMd;
+
     return Material(
       type: MaterialType.transparency,
       child: InkWell(
@@ -1059,8 +1271,8 @@ class _SearchVideoRow extends StatelessWidget {
             children: <Widget>[
               _VideoThumbnail(
                 thumbnailUrl: video.artworkUrl,
-                width: 96.0,
-                height: 54.0,
+                width: isSecondary ? 80.0 : 96.0,
+                height: isSecondary ? 45.0 : 54.0,
               ),
               const SizedBox(width: FlumusicSpacing.md),
               Expanded(
@@ -1069,13 +1281,17 @@ class _SearchVideoRow extends StatelessWidget {
                   children: <Widget>[
                     Text(
                       video.title,
-                      style: FlumusicTypography.titleMd,
+                      style: titleStyle,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                     ),
                     Text(
                       video.artist,
-                      style: FlumusicTypography.bodySm,
+                      style: FlumusicTypography.bodySm.copyWith(
+                        color: isSecondary
+                            ? FlumusicColors.muted
+                            : FlumusicColors.onSurfaceVariant,
+                      ),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
@@ -1085,7 +1301,12 @@ class _SearchVideoRow extends StatelessWidget {
               const SizedBox(width: FlumusicSpacing.sm),
               Text(
                 _formatDuration(video.durationMs),
-                style: FlumusicTypography.tabular(FlumusicTypography.bodySm),
+                style: FlumusicTypography.tabular(FlumusicTypography.bodySm)
+                    .copyWith(
+                  color: isSecondary
+                      ? FlumusicColors.muted
+                      : FlumusicColors.onSurfaceVariant,
+                ),
               ),
             ],
           ),

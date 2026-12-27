@@ -79,15 +79,170 @@ String stripEnhancedLrcTags(String rawText) {
       .trim();
 }
 
+const String _closingPunctuationChars = '.,!?;:)]}\'"’”»';
+const String _openingPunctuationChars = '([¡¿-«“‘';
+
+bool _isCjkCodePoint(int rune) {
+  return (rune >= 0x3000 && rune <= 0x30FF) || // CJK punct, Hiragana, Katakana
+      (rune >= 0x3400 && rune <= 0x4DBF) || // CJK Unified Ext A
+      (rune >= 0x4E00 && rune <= 0x9FFF) || // CJK Unified Ideographs
+      (rune >= 0xAC00 && rune <= 0xD7AF) || // Hangul Syllables
+      (rune >= 0xF900 && rune <= 0xFAFF) || // CJK Compatibility Ideographs
+      (rune >= 0xFF00 && rune <= 0xFFEF); // Halfwidth/Fullwidth Forms
+}
+
+bool _startsWithClosingPunctuation(String text) {
+  if (text.isEmpty) return false;
+  return _closingPunctuationChars.contains(text[0]);
+}
+
+bool _endsWithOpeningPunctuation(String text) {
+  if (text.isEmpty) return false;
+  return _openingPunctuationChars.contains(text[text.length - 1]);
+}
+
+bool _hasWhitespace(String value) => value.contains(RegExp(r'\s'));
+
+int? _findCoreMatch(String source, String core, int startOffset) {
+  if (core.isEmpty || startOffset > source.length) {
+    return null;
+  }
+  final int exact = source.indexOf(core, startOffset);
+  if (exact >= 0) {
+    return exact;
+  }
+  return source.toLowerCase().indexOf(core.toLowerCase(), startOffset);
+}
+
+/// Normalizes inter-word spacing for Enhanced LRC / karaoke word timings.
+///
+/// - Preserves existing spaces and collapses repeated whitespace to `' '`.
+/// - Repairs legacy SQLite-cached word lists whose tokens were trimmed without
+///   trailing spaces by injecting `' '` between adjacent words when appropriate.
+/// - Respects closing/opening punctuation, CJK characters, and glued syllables
+///   indicated by [fullLineText].
+/// - Ensures the first word has no leading space, the last word has no trailing
+///   space, and any leading space is moved to the trailing end of the previous
+///   word to avoid phantom spaces on line wraps.
+List<ParsedLyricWord> normalizeKaraokeWordSpacing(
+  List<ParsedLyricWord> words, {
+  String? fullLineText,
+}) {
+  if (words.isEmpty) {
+    return const <ParsedLyricWord>[];
+  }
+
+  final List<({ParsedLyricWord word, String core})> tokens =
+      <({ParsedLyricWord word, String core})>[];
+  final List<bool> explicitSpaceAfter = <bool>[];
+  bool pendingSpace = false;
+
+  for (final ParsedLyricWord raw in words) {
+    final String collapsed = raw.text.replaceAll(RegExp(r'\s+'), ' ');
+    final bool hasLeading = collapsed.startsWith(' ');
+    final bool hasTrailing = collapsed.endsWith(' ');
+    final String core = collapsed.trim();
+
+    if (core.isEmpty) {
+      if (collapsed.isNotEmpty) {
+        pendingSpace = true;
+      }
+      continue;
+    }
+
+    if (tokens.isNotEmpty && (pendingSpace || hasLeading)) {
+      explicitSpaceAfter[explicitSpaceAfter.length - 1] = true;
+    }
+    tokens.add((word: raw, core: core));
+    explicitSpaceAfter.add(hasTrailing);
+    pendingSpace = false;
+  }
+
+  if (tokens.isEmpty) {
+    return const <ParsedLyricWord>[];
+  }
+
+  final String? lineRef =
+      fullLineText != null && fullLineText.trim().isNotEmpty
+          ? fullLineText.trim()
+          : null;
+  int refCursor = 0;
+
+  final List<ParsedLyricWord> normalized = <ParsedLyricWord>[];
+  for (int i = 0; i < tokens.length; i++) {
+    final ({ParsedLyricWord word, String core}) current = tokens[i];
+    final bool isLast = i == tokens.length - 1;
+
+    if (isLast) {
+      normalized.add(
+        ParsedLyricWord(
+          startMs: current.word.startMs,
+          endMs: current.word.endMs,
+          text: current.core,
+        ),
+      );
+      break;
+    }
+
+    final ({ParsedLyricWord word, String core}) next = tokens[i + 1];
+    bool appendSpace = explicitSpaceAfter[i];
+
+    bool? refHasSpace;
+    if (lineRef != null) {
+      final int? curIdx = _findCoreMatch(lineRef, current.core, refCursor);
+      if (curIdx != null) {
+        final int curEnd = curIdx + current.core.length;
+        final int? nextIdx = _findCoreMatch(lineRef, next.core, curEnd);
+        if (nextIdx != null) {
+          final String gap = lineRef.substring(curEnd, nextIdx);
+          if (gap.isEmpty) {
+            refHasSpace = false;
+          } else if (gap.trim().isEmpty && _hasWhitespace(gap)) {
+            refHasSpace = true;
+          }
+          refCursor = curEnd;
+        } else {
+          refCursor = curEnd;
+        }
+      }
+    }
+
+    if (!appendSpace) {
+      if (refHasSpace != null) {
+        appendSpace = refHasSpace;
+      } else if (_endsWithOpeningPunctuation(current.core) ||
+          _startsWithClosingPunctuation(next.core)) {
+        appendSpace = false;
+      } else if (_isCjkCodePoint(current.core.runes.last) ||
+          _isCjkCodePoint(next.core.runes.first)) {
+        appendSpace = false;
+      } else {
+        appendSpace = true;
+      }
+    }
+
+    normalized.add(
+      ParsedLyricWord(
+        startMs: current.word.startMs,
+        endMs: current.word.endMs,
+        text: appendSpace ? '${current.core} ' : current.core,
+      ),
+    );
+  }
+
+  return normalized;
+}
+
 /// Extracts progressive word timings from [line.words] or inline Enhanced LRC
 /// timestamps (`<mm:ss.xx>` / `<mm:ss.xxx>`) in [line.text].
 ///
 /// Returns `null` for standard line-synced LRCLIB lyrics so they render cleanly
 /// without artificial word-by-word staggering.
 List<ParsedLyricWord>? resolveEnhancedWords(LyricsLine line) {
+  final String fullLineText = stripEnhancedLrcTags(line.text);
   final List<LyricsWord>? structured = line.words;
   if (structured != null && structured.isNotEmpty) {
-    return structured
+    final List<ParsedLyricWord> rawWords = structured
         .map(
           (LyricsWord w) => ParsedLyricWord(
             startMs: w.startMs.toInt(),
@@ -98,6 +253,7 @@ List<ParsedLyricWord>? resolveEnhancedWords(LyricsLine line) {
           ),
         )
         .toList(growable: false);
+    return normalizeKaraokeWordSpacing(rawWords, fullLineText: fullLineText);
   }
 
   final List<RegExpMatch> matches =
@@ -142,7 +298,7 @@ List<ParsedLyricWord>? resolveEnhancedWords(LyricsLine line) {
           ),
         );
       }
-      return closed;
+      return normalizeKaraokeWordSpacing(closed, fullLineText: fullLineText);
     }
   }
 
@@ -165,7 +321,7 @@ List<ParsedLyricWord>? resolveEnhancedWords(LyricsLine line) {
       ),
     );
   }
-  return result;
+  return normalizeKaraokeWordSpacing(result, fullLineText: fullLineText);
 }
 
 /// Detects instrumental breaks strictly longer than
@@ -1416,64 +1572,72 @@ class _LyricLineTile extends StatelessWidget {
     if (isActive && enhancedWords != null && enhancedWords.isNotEmpty) {
       final Color upcomingColor =
           FlumusicColors.onSurface.withValues(alpha: 0.42);
-      contentWidget = ValueListenableBuilder<int>(
-        valueListenable: positionMsListenable,
-        builder: (BuildContext context, int effectivePosMs, _) {
-          return Text.rich(
-            TextSpan(
-              style: textStyle,
-              children: enhancedWords.map((ParsedLyricWord word) {
-                final Color wordColor;
-                final List<Shadow>? shadows;
-                if (effectivePosMs >= word.endMs) {
-                  wordColor = FlumusicColors.onSurface;
-                  shadows = <Shadow>[
-                    Shadow(
-                      color: Colors.black.withValues(alpha: 0.42),
-                      blurRadius: 8.0,
-                      offset: const Offset(0.0, 1.0),
-                    ),
-                  ];
-                } else if (effectivePosMs >= word.startMs) {
-                  final int duration = word.endMs - word.startMs;
-                  final double rawT = duration > 0
-                      ? ((effectivePosMs - word.startMs) / duration)
-                          .clamp(0.0, 1.0)
-                      : 1.0;
-                  final double t =
-                      reduceEffects ? 1.0 : Curves.easeOut.transform(rawT);
-                  wordColor = Color.lerp(
-                    upcomingColor,
-                    FlumusicColors.onSurface,
-                    t,
-                  )!;
-                  shadows = <Shadow>[
-                    Shadow(
-                      color: Colors.black.withValues(alpha: 0.25 + 0.20 * t),
-                      blurRadius: 6.0 + 4.0 * t,
-                      offset: const Offset(0.0, 1.0),
-                    ),
-                    if (!reduceEffects)
+      contentWidget = RepaintBoundary(
+        key: const ValueKey<String>('lyrics_karaoke_repaint_boundary'),
+        child: ValueListenableBuilder<int>(
+          valueListenable: positionMsListenable,
+          builder: (BuildContext context, int effectivePosMs, _) {
+            return Text.rich(
+              TextSpan(
+                style: textStyle,
+                children: enhancedWords.map((ParsedLyricWord word) {
+                  final Color wordColor;
+                  final FontWeight wordWeight;
+                  final List<Shadow>? shadows;
+                  if (effectivePosMs >= word.endMs) {
+                    wordColor = FlumusicColors.onSurface;
+                    wordWeight = FontWeight.w700;
+                    shadows = <Shadow>[
                       Shadow(
-                        color: Colors.white.withValues(alpha: 0.20 * t),
-                        blurRadius: 10.0,
+                        color: Colors.black.withValues(alpha: 0.42),
+                        blurRadius: 8.0,
+                        offset: const Offset(0.0, 1.0),
                       ),
-                  ];
-                } else {
-                  wordColor = upcomingColor;
-                  shadows = null;
-                }
-                return TextSpan(
-                  text: word.text,
-                  style: textStyle.copyWith(
-                    color: wordColor,
-                    shadows: shadows,
-                  ),
-                );
-              }).toList(growable: false),
-            ),
-          );
-        },
+                    ];
+                  } else if (effectivePosMs >= word.startMs) {
+                    final int duration = word.endMs - word.startMs;
+                    final double rawT = duration > 0
+                        ? ((effectivePosMs - word.startMs) / duration)
+                            .clamp(0.0, 1.0)
+                        : 1.0;
+                    final double t =
+                        reduceEffects ? 1.0 : Curves.easeOut.transform(rawT);
+                    wordColor = Color.lerp(
+                      upcomingColor,
+                      FlumusicColors.onSurface,
+                      t,
+                    )!;
+                    wordWeight = FontWeight.w700;
+                    shadows = <Shadow>[
+                      Shadow(
+                        color: Colors.black.withValues(alpha: 0.25 + 0.20 * t),
+                        blurRadius: 6.0 + 4.0 * t,
+                        offset: const Offset(0.0, 1.0),
+                      ),
+                      if (!reduceEffects)
+                        Shadow(
+                          color: Colors.white.withValues(alpha: 0.24 * t),
+                          blurRadius: 10.0,
+                        ),
+                    ];
+                  } else {
+                    wordColor = upcomingColor;
+                    wordWeight = FontWeight.w600;
+                    shadows = null;
+                  }
+                  return TextSpan(
+                    text: word.text,
+                    style: textStyle.copyWith(
+                      color: wordColor,
+                      fontWeight: wordWeight,
+                      shadows: shadows,
+                    ),
+                  );
+                }).toList(growable: false),
+              ),
+            );
+          },
+        ),
       );
     } else {
       contentWidget = Text(

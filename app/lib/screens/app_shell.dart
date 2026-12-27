@@ -2,6 +2,7 @@ import 'dart:async';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
 
 import '../src/rust/third_party/flumusic_core/domain/types.dart';
 import '../state/album_palette_service.dart';
@@ -66,12 +67,39 @@ class AppShell extends StatefulWidget {
 }
 
 class _AppShellState extends State<AppShell> {
+  final GlobalKey<NavigatorState> _contentNavigatorKey =
+      GlobalKey<NavigatorState>();
+  late final _ContentRouteObserver _contentRouteObserver;
   late AppTab _currentTab;
+  int _nestedRouteDepth = 0;
 
   @override
   void initState() {
     super.initState();
     _currentTab = widget.initialTab;
+    _contentRouteObserver = _ContentRouteObserver(
+      onDepthChanged: _onNestedDepthChanged,
+    );
+  }
+
+  void _onNestedDepthChanged(int depth) {
+    if (_nestedRouteDepth == depth || !mounted) {
+      return;
+    }
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _nestedRouteDepth != depth) {
+          setState(() {
+            _nestedRouteDepth = depth;
+          });
+        }
+      });
+    } else {
+      setState(() {
+        _nestedRouteDepth = depth;
+      });
+    }
   }
 
   void _showComingSoon(BuildContext context) {
@@ -91,13 +119,13 @@ class _AppShellState extends State<AppShell> {
     final FlumusicController? controller = widget.controller;
     final bool disableAnimations =
         MediaQuery.maybeDisableAnimationsOf(context) ?? false;
-    Navigator.of(context).push(
+    Navigator.of(context, rootNavigator: true).push(
       PageRouteBuilder<void>(
         transitionDuration:
             disableAnimations ? Duration.zero : FlumusicMotion.surfaceEnter,
         reverseTransitionDuration:
             disableAnimations ? Duration.zero : FlumusicMotion.surfaceExit,
-        pageBuilder: (context, animation, secondaryAnimation) {
+        pageBuilder: (sheetRouteContext, animation, secondaryAnimation) {
           if (controller == null) {
             return NowPlayingScreen(
               playbackState: playbackState,
@@ -176,11 +204,14 @@ class _AppShellState extends State<AppShell> {
                         ),
                 onGoToArtist: currentTrack == null
                     ? null
-                    : () => _openWiredArtist(
-                          sheetContext,
+                    : () {
+                        Navigator.of(sheetContext).pop();
+                        _openWiredArtist(
+                          context,
                           controller,
                           currentTrack.artist,
-                        ),
+                        );
+                      },
                 onShare: () => _showComingSoon(sheetContext),
               );
             },
@@ -216,21 +247,28 @@ class _AppShellState extends State<AppShell> {
     String artistName, {
     String? browseId,
   }) {
+    final NavigatorState? navigator = _contentNavigatorKey.currentState;
+    if (navigator == null) {
+      return;
+    }
     final bool disableAnimations =
         MediaQuery.maybeDisableAnimationsOf(context) ?? false;
-    Navigator.of(context).push(
+    navigator.push(
       PageRouteBuilder<void>(
         transitionDuration:
             disableAnimations ? Duration.zero : FlumusicMotion.surfaceEnter,
         reverseTransitionDuration:
             disableAnimations ? Duration.zero : FlumusicMotion.surfaceExit,
-        pageBuilder: (context, animation, secondaryAnimation) =>
+        pageBuilder: (routeContext, animation, secondaryAnimation) =>
             ListenableBuilder(
           listenable: controller,
           builder: (BuildContext artistContext, _) {
+            final double bottomPadding =
+                _AppShellContentScope.of(artistContext).reservedBottomPadding;
             return ArtistScreen(
               artistName: artistName,
               browseId: browseId,
+              bottomPadding: bottomPadding,
               fetchArtistDetail: ({
                 required String artistName,
                 String? browseId,
@@ -270,23 +308,30 @@ class _AppShellState extends State<AppShell> {
     String? artist,
     String? artworkUrl,
   }) {
+    final NavigatorState? navigator = _contentNavigatorKey.currentState;
+    if (navigator == null) {
+      return;
+    }
     final bool disableAnimations =
         MediaQuery.maybeDisableAnimationsOf(context) ?? false;
-    Navigator.of(context).push(
+    navigator.push(
       PageRouteBuilder<void>(
         transitionDuration:
             disableAnimations ? Duration.zero : FlumusicMotion.surfaceEnter,
         reverseTransitionDuration:
             disableAnimations ? Duration.zero : FlumusicMotion.surfaceExit,
-        pageBuilder: (context, animation, secondaryAnimation) =>
+        pageBuilder: (routeContext, animation, secondaryAnimation) =>
             ListenableBuilder(
           listenable: controller,
           builder: (BuildContext albumContext, _) {
+            final double bottomPadding =
+                _AppShellContentScope.of(albumContext).reservedBottomPadding;
             return AlbumScreen(
               browseId: browseId,
               initialTitle: title,
               initialArtist: artist,
               initialArtworkUrl: artworkUrl,
+              bottomPadding: bottomPadding,
               fetchAlbumDetail: controller.fetchAlbumDetail,
               onPlayAll: (List<Track> tracks) =>
                   unawaited(controller.playTracks(tracks, startIndex: 0)),
@@ -314,7 +359,7 @@ class _AppShellState extends State<AppShell> {
     unawaited(controller.loadLyricsForCurrentTrack());
     final bool disableAnimations =
         MediaQuery.maybeDisableAnimationsOf(context) ?? false;
-    Navigator.of(context).push(
+    Navigator.of(context, rootNavigator: true).push(
       PageRouteBuilder<void>(
         transitionDuration:
             disableAnimations ? Duration.zero : FlumusicMotion.surfaceEnter,
@@ -378,6 +423,7 @@ class _AppShellState extends State<AppShell> {
   void _openWiredQueue(BuildContext context, FlumusicController controller) {
     showModalBottomSheet<void>(
       context: context,
+      useRootNavigator: true,
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
       builder: (BuildContext sheetContext) {
@@ -417,7 +463,7 @@ class _AppShellState extends State<AppShell> {
     BuildContext context,
     FlumusicController controller,
   ) {
-    Navigator.of(context).push(
+    Navigator.of(context, rootNavigator: true).push(
       MaterialPageRoute<void>(
         builder: (_) => ListenableBuilder(
           listenable: controller,
@@ -472,6 +518,7 @@ class _AppShellState extends State<AppShell> {
   Future<void> _showLicenseDialog(BuildContext context) {
     return showDialog<void>(
       context: context,
+      useRootNavigator: true,
       builder: (BuildContext dialogContext) {
         return AlertDialog(
           backgroundColor: FlumusicColors.surfaceContainer,
@@ -529,6 +576,7 @@ class _AppShellState extends State<AppShell> {
     try {
       return await showDialog<String>(
         context: context,
+        useRootNavigator: true,
         builder: (BuildContext dialogContext) {
           return AlertDialog(
             backgroundColor: FlumusicColors.surfaceContainer,
@@ -616,6 +664,7 @@ class _AppShellState extends State<AppShell> {
   ) async {
     final bool? confirmed = await showDialog<bool>(
       context: context,
+      useRootNavigator: true,
       builder: (BuildContext dialogContext) {
         return AlertDialog(
           backgroundColor: FlumusicColors.surfaceContainer,
@@ -646,6 +695,7 @@ class _AppShellState extends State<AppShell> {
   ) {
     return showModalBottomSheet<void>(
       context: context,
+      useRootNavigator: true,
       backgroundColor: Colors.transparent,
       builder: (BuildContext sheetContext) {
         return ListenableBuilder(
@@ -822,6 +872,7 @@ class _AppShellState extends State<AppShell> {
                     onFilterChanged: controller.setSearchFilter,
                     onRetry: () => unawaited(controller.retrySearch()),
                     onRecentQueryTap: controller.onSearchQueryChanged,
+                    onGenreTap: controller.searchGenre,
                     onTrackTap: (Track track) =>
                         unawaited(controller.playTrack(track)),
                     onTrackMenuTap: (Track track) =>
@@ -884,60 +935,90 @@ class _AppShellState extends State<AppShell> {
                     isPowerSaveMode: isPowerSaveMode,
                   ));
 
-    return Scaffold(
-      backgroundColor: FlumusicColors.obsidian,
-      body: AmbientBackground(
-        accentColor: widget.ambientColor,
-        palette: activePalette,
-        isPowerSaveMode: isPowerSaveMode,
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            IndexedStack(
-              index: _currentTab.index,
-              children: [
-                homeTab,
-                searchTab,
-                libraryTab,
-              ],
-            ),
-            if (hasMiniPlayer && playbackState != null)
-              Positioned(
-                left: FlumusicSpacing.md,
-                right: FlumusicSpacing.md,
-                bottom: bottomSafeInset +
-                    FlumusicLayout.bottomNavHeight +
-                    FlumusicLayout.miniPlayerBottomGap,
-                child: MiniPlayer(
-                  playbackState: playbackState,
-                  positionMsListenable: controller?.positionMsListenable,
-                  ambientPalette: activePalette,
-                  onPlayPause: controller != null
-                      ? () => unawaited(controller.togglePlayPause())
-                      : (widget.onPlayPause ?? () {}),
-                  onTap: () => _handleOpenNowPlaying(context, playbackState),
-                  isPowerSaveMode: isPowerSaveMode,
+    final Widget tabStack = IndexedStack(
+      index: _currentTab.index,
+      children: [
+        homeTab,
+        searchTab,
+        libraryTab,
+      ],
+    );
+
+    return PopScope(
+      canPop: _nestedRouteDepth == 0,
+      onPopInvokedWithResult: (bool didPop, Object? result) {
+        if (!didPop) {
+          _contentNavigatorKey.currentState?.maybePop();
+        }
+      },
+      child: Scaffold(
+        backgroundColor: FlumusicColors.obsidian,
+        body: AmbientBackground(
+          accentColor: widget.ambientColor,
+          palette: activePalette,
+          isPowerSaveMode: isPowerSaveMode,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              _AppShellContentScope(
+                childWidget: tabStack,
+                reservedBottomPadding: reservedBottomPadding,
+                child: Navigator(
+                  key: _contentNavigatorKey,
+                  observers: <NavigatorObserver>[_contentRouteObserver],
+                  onGenerateRoute: (_) => PageRouteBuilder<void>(
+                    transitionDuration: Duration.zero,
+                    reverseTransitionDuration: Duration.zero,
+                    pageBuilder: (
+                      BuildContext navContext,
+                      Animation<double> animation,
+                      Animation<double> secondaryAnimation,
+                    ) =>
+                        _AppShellContentScope.of(navContext).childWidget,
+                  ),
                 ),
               ),
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: 0,
-              child: _BottomNavBar(
-                currentTab: _currentTab,
-                bottomSafeInset: bottomSafeInset,
-                isPowerSaveMode: isPowerSaveMode,
-                onTabSelected: (tab) {
-                  if (_currentTab == tab) {
-                    return;
-                  }
-                  setState(() {
-                    _currentTab = tab;
-                  });
-                },
+              if (hasMiniPlayer && playbackState != null)
+                Positioned(
+                  left: FlumusicSpacing.md,
+                  right: FlumusicSpacing.md,
+                  bottom: bottomSafeInset +
+                      FlumusicLayout.bottomNavHeight +
+                      FlumusicLayout.miniPlayerBottomGap,
+                  child: MiniPlayer(
+                    playbackState: playbackState,
+                    positionMsListenable: controller?.positionMsListenable,
+                    ambientPalette: activePalette,
+                    onPlayPause: controller != null
+                        ? () => unawaited(controller.togglePlayPause())
+                        : (widget.onPlayPause ?? () {}),
+                    onTap: () => _handleOpenNowPlaying(context, playbackState),
+                    isPowerSaveMode: isPowerSaveMode,
+                  ),
+                ),
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: _BottomNavBar(
+                  currentTab: _currentTab,
+                  bottomSafeInset: bottomSafeInset,
+                  isPowerSaveMode: isPowerSaveMode,
+                  onTabSelected: (tab) {
+                    if (_nestedRouteDepth > 0) {
+                      _contentNavigatorKey.currentState
+                          ?.popUntil((Route<dynamic> route) => route.isFirst);
+                    }
+                    if (_currentTab != tab) {
+                      setState(() {
+                        _currentTab = tab;
+                      });
+                    }
+                  },
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -954,6 +1035,65 @@ class _AppShellState extends State<AppShell> {
       builder: (BuildContext context, _) =>
           _buildShell(context, controller: controller),
     );
+  }
+}
+
+class _ContentRouteObserver extends NavigatorObserver {
+  _ContentRouteObserver({required this.onDepthChanged});
+
+  final ValueChanged<int> onDepthChanged;
+  int _depth = 0;
+
+  void _sync(int next) {
+    final int clamped = next < 0 ? 0 : next;
+    if (clamped == _depth) {
+      return;
+    }
+    _depth = clamped;
+    onDepthChanged(_depth);
+  }
+
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    if (previousRoute != null) {
+      _sync(_depth + 1);
+    }
+  }
+
+  @override
+  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    if (previousRoute != null) {
+      _sync(_depth - 1);
+    }
+  }
+
+  @override
+  void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    if (!route.isFirst) {
+      _sync(_depth - 1);
+    }
+  }
+}
+
+class _AppShellContentScope extends InheritedWidget {
+  const _AppShellContentScope({
+    required this.childWidget,
+    required this.reservedBottomPadding,
+    required super.child,
+  });
+
+  final Widget childWidget;
+  final double reservedBottomPadding;
+
+  static _AppShellContentScope of(BuildContext context) {
+    return context
+        .dependOnInheritedWidgetOfExactType<_AppShellContentScope>()!;
+  }
+
+  @override
+  bool updateShouldNotify(covariant _AppShellContentScope oldWidget) {
+    return childWidget != oldWidget.childWidget ||
+        reservedBottomPadding != oldWidget.reservedBottomPadding;
   }
 }
 

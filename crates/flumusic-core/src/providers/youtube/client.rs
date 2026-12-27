@@ -1,7 +1,9 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
-use crate::domain::{PlaybackError, ProviderId, SearchResult, StreamSource, Track, TrackId};
+use crate::domain::{
+    AudioCodec, PlaybackError, ProviderId, SearchResult, StreamSource, Track, TrackId,
+};
 use crate::logging;
 use crate::providers::http::{
     is_internal_stream_header, set_stream_ip_mode, set_stream_winning_client, stream_ip_mode,
@@ -547,6 +549,12 @@ impl YouTubeAudioSourceProvider {
             recoverable: true,
         };
         let mut saw_antibot_on_auto = false;
+        let mut opus_fallback: Option<(
+            StreamSource,
+            InnerTubeClient,
+            IpMode,
+            PlayerResponseDiagnostics,
+        )> = None;
 
         for client in self.ordered_cascade(blacklisted_clients) {
             let po_token = if client.supports_po_token() {
@@ -588,6 +596,11 @@ impl YouTubeAudioSourceProvider {
                         logging::playback_error_variant(&err),
                         logging::redact_sensitive_text(&err.to_string())
                     ));
+                    if !matches!(err, PlaybackError::RateLimited { .. }) && opus_fallback.is_some()
+                    {
+                        last_error = err;
+                        continue;
+                    }
                     return Err(err);
                 }
             };
@@ -630,7 +643,7 @@ impl YouTubeAudioSourceProvider {
             match response.status {
                 429 => return Err(rate_limited_error(ProviderId::YouTube, &response)),
                 400 | 404 => {
-                    return Err(PlaybackError::SourceResolutionFailed {
+                    let err = PlaybackError::SourceResolutionFailed {
                         provider: ProviderId::YouTube,
                         detail: format!(
                             "innertube /player ({}) returned HTTP {}",
@@ -638,42 +651,38 @@ impl YouTubeAudioSourceProvider {
                             response.status
                         ),
                         recoverable: false,
-                    });
+                    };
+                    if opus_fallback.is_some() {
+                        last_error = err;
+                        continue;
+                    }
+                    return Err(err);
                 }
                 200 => match parse_result {
                     Ok(mut source) => {
-                        self.set_last_working_client(Some(client));
                         set_stream_ip_mode(&mut source, effective_ip_mode);
                         set_stream_winning_client(&mut source, client.client_name());
 
-                        let url_flags = logging::inspect_stream_url_flags(&source.uri);
-                        let itag_str = diagnostics
-                            .selected_itag
-                            .or(url_flags.itag)
-                            .map_or_else(|| "none".to_string(), |v| v.to_string());
-                        let mime_str = diagnostics
-                            .selected_mime
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|m| !m.is_empty())
-                            .unwrap_or("none");
-                        let ua_matches_client = source.headers.iter().any(|(k, v)| {
-                            k.eq_ignore_ascii_case("user-agent") && v == client.user_agent()
-                        });
-                        let has_origin_header = source
-                            .headers
-                            .iter()
-                            .any(|(k, v)| k.eq_ignore_ascii_case("origin") && !v.trim().is_empty());
+                        if source.codec == AudioCodec::Opus {
+                            logging::info(&format!(
+                                "innertube /player client={} resolved opus_only action=save_fallback_and_continue",
+                                client.client_name(),
+                            ));
+                            if opus_fallback.is_none() {
+                                opus_fallback =
+                                    Some((source, client, effective_ip_mode, diagnostics));
+                            }
+                            continue;
+                        }
 
-                        logging::info(&format!(
-                            "innertube /player resolved winning_client={} ip_mode={effective_ip_mode:?} itag={itag_str} mime={mime_str} has_visitor_data={} has_pot_param={} has_n_param={} has_sig_param={} ua_matches_client={ua_matches_client} has_origin_header={has_origin_header} target={}",
-                            client.client_name(),
+                        self.set_last_working_client(Some(client));
+                        log_resolved_stream(
+                            &source,
+                            client,
+                            effective_ip_mode,
+                            &diagnostics,
                             visitor_data.is_some(),
-                            url_flags.has_pot_param,
-                            url_flags.has_n_param,
-                            url_flags.has_sig_param,
-                            logging::summarize_url_for_log(&source.uri),
-                        ));
+                        );
                         return Ok(CascadeAttempt::Resolved(source));
                     }
                     Err(err) => {
@@ -705,11 +714,60 @@ impl YouTubeAudioSourceProvider {
             }
         }
 
+        if let Some((source, client, effective_ip_mode, diagnostics)) = opus_fallback {
+            self.set_last_working_client(Some(client));
+            log_resolved_stream(
+                &source,
+                client,
+                effective_ip_mode,
+                &diagnostics,
+                visitor_data.is_some(),
+            );
+            return Ok(CascadeAttempt::Resolved(source));
+        }
+
         Ok(CascadeAttempt::Failed {
             last_error,
             saw_antibot_on_auto,
         })
     }
+}
+
+fn log_resolved_stream(
+    source: &StreamSource,
+    client: InnerTubeClient,
+    effective_ip_mode: IpMode,
+    diagnostics: &PlayerResponseDiagnostics,
+    has_visitor_data: bool,
+) {
+    let url_flags = logging::inspect_stream_url_flags(&source.uri);
+    let itag_str = diagnostics
+        .selected_itag
+        .or(url_flags.itag)
+        .map_or_else(|| "none".to_string(), |v| v.to_string());
+    let mime_str = diagnostics
+        .selected_mime
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .unwrap_or("none");
+    let ua_matches_client = source
+        .headers
+        .iter()
+        .any(|(k, v)| k.eq_ignore_ascii_case("user-agent") && v == client.user_agent());
+    let has_origin_header = source
+        .headers
+        .iter()
+        .any(|(k, v)| k.eq_ignore_ascii_case("origin") && !v.trim().is_empty());
+
+    logging::info(&format!(
+        "innertube /player resolved winning_client={} ip_mode={effective_ip_mode:?} itag={itag_str} mime={mime_str} has_visitor_data={has_visitor_data} has_pot_param={} has_n_param={} has_sig_param={} ua_matches_client={ua_matches_client} has_origin_header={has_origin_header} target={}",
+        client.client_name(),
+        url_flags.has_pot_param,
+        url_flags.has_n_param,
+        url_flags.has_sig_param,
+        logging::summarize_url_for_log(&source.uri),
+    ));
 }
 
 impl AudioSourceProvider for YouTubeAudioSourceProvider {
@@ -844,7 +902,7 @@ mod tests {
     use std::thread;
     use std::time::Duration;
 
-    use crate::domain::{AudioCodec, AudioQuality};
+    use crate::domain::AudioQuality;
     use crate::providers::http::HttpMethod;
     use crate::providers::youtube::resilience::STREAM_EXPIRY_MARGIN_MS;
 
@@ -959,7 +1017,7 @@ mod tests {
             self.peak.fetch_max(current, Ordering::SeqCst);
             thread::sleep(Duration::from_millis(20));
             self.active.fetch_sub(1, Ordering::SeqCst);
-            ok_json(&player_ok_json(
+            ok_json(&player_ok_aac_json(
                 "https://cdn.example/opus?expire=1800000000",
             ))
         }
@@ -1556,7 +1614,9 @@ mod tests {
     fn falls_back_from_ipv6_auto_to_force_ipv4_on_403_and_network_error() {
         let http_403 = Arc::new(MockHttpClient::new(vec![
             status_resp(403, vec![]),
-            ok_json(&player_ok_json("https://cdn.example/v4?expire=1800000000")),
+            ok_json(&player_ok_aac_json(
+                "https://cdn.example/v4?expire=1800000000",
+            )),
         ]));
         let (provider, _) = make_provider(http_403.clone());
         let source = provider.resolve_stream(&track_id()).unwrap();
@@ -1571,7 +1631,7 @@ mod tests {
                 detail: "ipv6 unreachable".to_string(),
                 recoverable: true,
             }),
-            ok_json(&player_ok_json(
+            ok_json(&player_ok_aac_json(
                 "https://cdn.example/v4net?expire=1800000000",
             )),
         ]));
@@ -1647,7 +1707,7 @@ mod tests {
             expires_at_epoch_ms: Some(now + STREAM_EXPIRY_MARGIN_MS),
             ..fresh
         };
-        let http_refresh = Arc::new(MockHttpClient::new(vec![ok_json(&player_ok_json(
+        let http_refresh = Arc::new(MockHttpClient::new(vec![ok_json(&player_ok_aac_json(
             "https://cdn.example/refreshed?expire=1800000000",
         ))]));
         let (provider, _) = make_provider(http_refresh.clone());
@@ -1666,7 +1726,7 @@ mod tests {
         for status in [403_u16, 410_u16] {
             let http = Arc::new(MockHttpClient::new(vec![
                 status_resp(status, vec![]),
-                ok_json(&player_ok_json(
+                ok_json(&player_ok_aac_json(
                     "https://cdn.example/renewed?expire=1800000000",
                 )),
                 status_resp(206, vec![]),
@@ -1704,7 +1764,7 @@ mod tests {
         // Renewed stream still returns 403 -> StreamExpired
         let http_expired = Arc::new(MockHttpClient::new(vec![
             status_resp(403, vec![]),
-            ok_json(&player_ok_json(
+            ok_json(&player_ok_aac_json(
                 "https://cdn.example/still-bad?expire=1800000000",
             )),
             status_resp(403, vec![]),
@@ -1811,7 +1871,7 @@ mod tests {
             .collect();
 
         for handle in handles {
-            assert_eq!(handle.join().unwrap().codec, AudioCodec::Opus);
+            assert_eq!(handle.join().unwrap().codec, AudioCodec::Aac);
         }
 
         assert!(http.peak.load(Ordering::SeqCst) <= MAX_CONCURRENT_RESOLUTIONS);
@@ -2184,5 +2244,53 @@ mod tests {
         let tracks_v4 = provider_403.fetch_radio_tracks("seed-v4").unwrap();
         assert_eq!(tracks_v4.len(), 1);
         assert_eq!(http_403_v4.recorded()[1].ip_mode, IpMode::ForceIpv4);
+    }
+
+    #[test]
+    fn skips_opus_only_client_to_aac_and_falls_back_to_opus_only_when_no_decodable_stream() {
+        // 1. Client 1 (VISIONOS) returns Opus only -> saved as fallback, continues to Client 2 (ANDROID_VR) which returns AAC!
+        let http_prefer_aac = Arc::new(MockHttpClient::new(vec![
+            ok_json(&player_ok_json(
+                "https://cdn.example/vision-opus?expire=1800000000",
+            )),
+            ok_json(&player_ok_aac_json(
+                "https://cdn.example/vr-aac?expire=1800000000",
+            )),
+        ]));
+        let (provider_aac, _) = make_provider(http_prefer_aac.clone());
+        let resolved_aac = provider_aac.resolve_stream(&track_id()).unwrap();
+        assert_eq!(resolved_aac.codec, AudioCodec::Aac);
+        assert_eq!(
+            resolved_aac.uri,
+            "https://cdn.example/vr-aac?expire=1800000000"
+        );
+        assert_eq!(stream_winning_client(&resolved_aac), Some("ANDROID_VR"));
+        assert_eq!(
+            provider_aac.last_working_client(),
+            Some(InnerTubeClient::AndroidVr)
+        );
+        assert_eq!(http_prefer_aac.recorded().len(), 2);
+
+        // 2. Client 1 (VISIONOS) returns Opus only, all subsequent clients fail -> falls back to VISIONOS Opus!
+        let mut fallback_responses = vec![ok_json(&player_ok_json(
+            "https://cdn.example/vision-opus-fallback?expire=1800000000",
+        ))];
+        for _ in 1..INNERTUBE_CASCADE.len() {
+            fallback_responses.push(ok_json(r#"{"playabilityStatus":{"status":"ERROR"}}"#));
+        }
+        let http_opus_fallback = Arc::new(MockHttpClient::new(fallback_responses));
+        let (provider_opus, _) = make_provider(http_opus_fallback.clone());
+        let resolved_opus = provider_opus.resolve_stream(&track_id()).unwrap();
+        assert_eq!(resolved_opus.codec, AudioCodec::Opus);
+        assert_eq!(
+            resolved_opus.uri,
+            "https://cdn.example/vision-opus-fallback?expire=1800000000"
+        );
+        assert_eq!(stream_winning_client(&resolved_opus), Some("VISIONOS"));
+        assert_eq!(
+            provider_opus.last_working_client(),
+            Some(InnerTubeClient::VisionOs)
+        );
+        assert_eq!(http_opus_fallback.recorded().len(), INNERTUBE_CASCADE.len());
     }
 }

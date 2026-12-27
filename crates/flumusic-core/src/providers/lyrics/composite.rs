@@ -877,4 +877,88 @@ mod tests {
             .iter()
             .any(|(lvl, msg)| *lvl == LogLevel::Info && msg.contains("cache_hit=true")));
     }
+
+    #[test]
+    fn three_provider_cascade_upgrades_from_third_provider_and_respects_anti_degradation() {
+        use crate::domain::LyricsWord;
+
+        let cache = Arc::new(SqliteMetadataStore::open_in_memory().unwrap());
+        let track = sample_track();
+        let canonical_key =
+            canonical_lyrics_cache_key(&track.title, &track.artist, track.duration_ms);
+
+        let lrclib_synced = Arc::new(StubLyricsProvider::named_payload(
+            "LRCLIB",
+            Ok(LyricsPayload {
+                kind: LyricsKind::Synced,
+                source: LyricsSource::Lrclib,
+                lines: sample_lines("LRCLIB synced"),
+            }),
+        ));
+        let netease_none = Arc::new(StubLyricsProvider::named_payload(
+            "NetEase",
+            Ok(LyricsPayload {
+                kind: LyricsKind::None,
+                source: LyricsSource::None,
+                lines: Vec::new(),
+            }),
+        ));
+        let kugou_enhanced = Arc::new(StubLyricsProvider::named_payload(
+            "KuGou",
+            Ok(LyricsPayload {
+                kind: LyricsKind::Enhanced,
+                source: LyricsSource::Embedded,
+                lines: vec![LyricsLine {
+                    start_ms: 1_000,
+                    end_ms: Some(2_000),
+                    text: "KuGou word".to_string(),
+                    words: Some(vec![
+                        LyricsWord {
+                            start_ms: 1_000,
+                            end_ms: 1_500,
+                            text: "KuGou ".to_string(),
+                        },
+                        LyricsWord {
+                            start_ms: 1_500,
+                            end_ms: 2_000,
+                            text: "word".to_string(),
+                        },
+                    ]),
+                }],
+            }),
+        ));
+
+        let composite = CompositeLyricsProvider::with_clock(
+            vec![
+                lrclib_synced.clone(),
+                netease_none.clone(),
+                kugou_enhanced.clone(),
+            ],
+            cache.clone(),
+            Arc::new(|| 1_000),
+        );
+
+        let result = composite.fetch_lyrics_payload(&track).unwrap();
+        assert_eq!(result.kind, LyricsKind::Enhanced);
+        assert_eq!(result.source, LyricsSource::Embedded);
+        assert_eq!(lrclib_synced.call_count(), 1);
+        assert_eq!(netease_none.call_count(), 1);
+        assert_eq!(kugou_enhanced.call_count(), 1);
+
+        // Attempting to overwrite the active Enhanced cache entry with Synced does not degrade it
+        let synced_only = LyricsPayload {
+            kind: LyricsKind::Synced,
+            source: LyricsSource::Lrclib,
+            lines: sample_lines("Downgrade attempt"),
+        };
+        cache
+            .save_canonical_lyrics_cache(&canonical_key, &synced_only, 2_000)
+            .unwrap();
+        let cached = cache
+            .load_canonical_lyrics_cache(&canonical_key, 2_500)
+            .unwrap()
+            .unwrap();
+        assert_eq!(cached.kind, LyricsKind::Enhanced);
+        assert_eq!(cached.lines[0].text, "KuGou word");
+    }
 }

@@ -1151,3 +1151,64 @@ fn ffi_api_search_music_album_detail_cache_and_track_counterpart() {
         .unwrap()
         .is_none());
 }
+
+#[test]
+fn runtime_default_three_provider_cascade_falls_back_to_kugou_enhanced() {
+    let mock_http = Arc::new(ScriptedMockHttpClient::new(vec![
+        // 1. LRCLIB /api/get -> 404
+        Ok(HttpResponse {
+            status: 404,
+            headers: Vec::new(),
+            body: String::new(),
+        }),
+        // 2. LRCLIB /api/search -> []
+        Ok(HttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: "[]".to_string(),
+        }),
+        // 3. NetEase /api/search/get -> empty songs
+        Ok(HttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: r#"{"result":{"songs":[]}}"#.to_string(),
+        }),
+        // 4. KuGou /search -> matching candidate
+        Ok(HttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: r#"{"candidates":[{"id":"kg-1","accesskey":"ak-1","song":"Cascade Song","singer":"Cascade Artist","duration":180000,"score":95}]}"#.to_string(),
+        }),
+        // 5. KuGou /download -> Base64 KRC Enhanced lyrics ("[1000,2000]<0,400,0>Hello <400,500,0>world")
+        Ok(HttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: r#"{"content":"WzEwMDAsMjAwMF08MCw0MDAsMD5IZWxsbyA8NDAwLDUwMCwwPndvcmxk"}"#.to_string(),
+        }),
+    ]));
+
+    let mut rt = FfiRuntime::new();
+    rt.set_http_client(mock_http);
+    let (provider, _) = rt.lyrics_handle().unwrap();
+    let track = Track {
+        id: TrackId {
+            provider: ProviderId::YouTube,
+            external_id: "cascade-yt-1".to_string(),
+        },
+        title: "Cascade Song (Remix)".to_string(),
+        artist: "Cascade Artist - Topic".to_string(),
+        album: None,
+        duration_ms: 180_000,
+        artwork_url: None,
+        explicit: false,
+    };
+
+    let payload = provider.fetch_lyrics_payload(&track).unwrap();
+    assert_eq!(payload.kind, LyricsKind::Enhanced);
+    assert_eq!(payload.source, LyricsSource::Embedded);
+    assert_eq!(payload.lines.len(), 1);
+    assert_eq!(payload.lines[0].text, "Hello world");
+    let words = payload.lines[0].words.as_ref().unwrap();
+    assert_eq!(words[0].text, "Hello ");
+    assert_eq!(words[1].text, "world");
+}

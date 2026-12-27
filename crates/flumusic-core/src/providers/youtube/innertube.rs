@@ -759,12 +759,15 @@ fn select_best_audio_format(formats: &[RawFormat], allow_muxed: bool) -> FormatS
     let mut cipher_count = 0usize;
 
     for raw in formats {
-        let Some(mime_type) = raw.mime_type.as_deref() else {
+        let Some(codec) = detect_audio_codec(raw.mime_type.as_deref(), raw.itag, allow_muxed)
+        else {
             continue;
         };
-        let Some(codec) = detect_audio_codec(mime_type, allow_muxed) else {
-            continue;
-        };
+        let mime_type = raw.mime_type.as_deref().unwrap_or(match codec {
+            AudioCodec::Mp3 => "audio/mpeg",
+            AudioCodec::Opus => "audio/webm",
+            _ => "audio/mp4",
+        });
 
         let has_cipher = raw
             .signature_cipher
@@ -831,20 +834,44 @@ fn select_best_audio_format(formats: &[RawFormat], allow_muxed: bool) -> FormatS
 /// requiring a C `libopus` toolchain.
 fn codec_priority(codec: AudioCodec) -> u8 {
     match codec {
-        AudioCodec::Aac => 2,
+        AudioCodec::Aac => 3,
+        AudioCodec::Mp3 => 2,
         AudioCodec::Opus => 1,
         _ => 0,
     }
 }
 
-fn detect_audio_codec(mime_type: &str, allow_muxed: bool) -> Option<AudioCodec> {
-    let lower = mime_type.trim().to_ascii_lowercase();
+fn detect_audio_codec(
+    mime_type: Option<&str>,
+    itag: Option<u32>,
+    allow_muxed: bool,
+) -> Option<AudioCodec> {
+    let is_known_adaptive_aac_itag = matches!(itag, Some(139 | 140 | 141 | 256 | 258));
+    let is_known_muxed_aac_itag = allow_muxed && matches!(itag, Some(18 | 22));
+
+    let Some(raw_mime) = mime_type.map(str::trim).filter(|m| !m.is_empty()) else {
+        if is_known_adaptive_aac_itag || is_known_muxed_aac_itag {
+            return Some(AudioCodec::Aac);
+        }
+        return None;
+    };
+
+    let lower = raw_mime.to_ascii_lowercase();
     if !allow_muxed && !lower.starts_with("audio/") {
         return None;
     }
+
     if lower.contains("opus") {
         Some(AudioCodec::Opus)
     } else if lower.contains("mp4a") || lower.contains("aac") {
+        Some(AudioCodec::Aac)
+    } else if lower.starts_with("audio/mpeg") || lower.starts_with("audio/mp3") {
+        Some(AudioCodec::Mp3)
+    } else if lower.starts_with("audio/mp4") || lower.starts_with("audio/m4a") {
+        Some(AudioCodec::Aac)
+    } else if lower.starts_with("audio/webm") {
+        Some(AudioCodec::Opus)
+    } else if is_known_adaptive_aac_itag || is_known_muxed_aac_itag {
         Some(AudioCodec::Aac)
     } else {
         None
@@ -1622,5 +1649,69 @@ mod tests {
         };
         assert!(!age_diag.is_antibot_rejection());
         assert!(!PlayerResponseDiagnostics::default().is_antibot_rejection());
+    }
+
+    #[test]
+    fn detects_audio_mp4_and_muxed_itags_without_explicit_codecs_param() {
+        // itag 140 with bare "audio/mp4" (no codecs=)
+        let json_140 = r#"{
+            "playabilityStatus": {"status": "OK"},
+            "streamingData": {
+                "adaptiveFormats": [
+                    {
+                        "itag": 140,
+                        "url": "https://cdn.example/aac140?expire=1800000000",
+                        "mimeType": "audio/mp4",
+                        "bitrate": 128000
+                    }
+                ]
+            }
+        }"#;
+        let src_140 =
+            parse_player_response(json_140, &sample_track_id(), InnerTubeClient::Android).unwrap();
+        assert_eq!(src_140.codec, AudioCodec::Aac);
+
+        // itag 18 muxed with bare "video/mp4" (no codecs=) beats adaptive opus
+        let json_18 = r#"{
+            "playabilityStatus": {"status": "OK"},
+            "streamingData": {
+                "adaptiveFormats": [
+                    {
+                        "itag": 251,
+                        "url": "https://cdn.example/opus?expire=1800000000",
+                        "mimeType": "audio/webm",
+                        "bitrate": 160000
+                    }
+                ],
+                "formats": [
+                    {
+                        "itag": 18,
+                        "url": "https://cdn.example/muxed18?expire=1800000000",
+                        "mimeType": "video/mp4",
+                        "bitrate": 96000
+                    }
+                ]
+            }
+        }"#;
+        let src_18 =
+            parse_player_response(json_18, &sample_track_id(), InnerTubeClient::VisionOs).unwrap();
+        assert_eq!(src_18.codec, AudioCodec::Aac);
+        assert_eq!(src_18.uri, "https://cdn.example/muxed18?expire=1800000000");
+
+        // audio/mpeg -> Mp3, video/mp4 without muxed AAC itag is rejected
+        assert_eq!(
+            detect_audio_codec(Some("audio/mpeg"), None, false),
+            Some(AudioCodec::Mp3)
+        );
+        assert_eq!(detect_audio_codec(Some("video/mp4"), Some(137), true), None);
+        assert_eq!(
+            detect_audio_codec(None, Some(140), false),
+            Some(AudioCodec::Aac)
+        );
+        assert_eq!(detect_audio_codec(None, Some(18), false), None);
+        assert_eq!(
+            detect_audio_codec(None, Some(18), true),
+            Some(AudioCodec::Aac)
+        );
     }
 }

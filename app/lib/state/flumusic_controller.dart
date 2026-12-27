@@ -100,6 +100,7 @@ class FlumusicController extends ChangeNotifier {
   PlaybackMediaMode _activeMediaMode = PlaybackMediaMode.song;
   bool _isSwitchingMediaMode = false;
   bool _inMediaModeSwitch = false;
+  TrackId? _pendingMediaModeTrackId;
   String? _videoPreviewThumbnailUrl;
   String? _mediaModeNotice;
   final Map<String, TrackCounterpart> _counterpartsByKey =
@@ -441,10 +442,17 @@ class FlumusicController extends ChangeNotifier {
       unawaited(_bridge.updatePlaybackProjection(state));
       if (current.id != prevTrackId) {
         _anchoredTrackId = null;
-        if (!_inMediaModeSwitch && !_inQueueTransition) {
+        final bool preserveMediaMode = _inMediaModeSwitch ||
+            _inQueueTransition ||
+            (_pendingMediaModeTrackId != null &&
+                _pendingMediaModeTrackId == current.id);
+        if (!preserveMediaMode) {
           _activeMediaMode = PlaybackMediaMode.song;
           _videoPreviewThumbnailUrl = null;
           _mediaModeNotice = null;
+          _pendingMediaModeTrackId = null;
+        } else if (_pendingMediaModeTrackId == current.id) {
+          _pendingMediaModeTrackId = null;
         }
         _trackMetadataGeneration++;
         _deferredMetadataTimer?.cancel();
@@ -488,7 +496,7 @@ class FlumusicController extends ChangeNotifier {
       _trackMetadataGeneration++;
       _deferredMetadataTimer?.cancel();
       _anchoredTrackId = null;
-      if (!_inMediaModeSwitch) {
+      if (!_inMediaModeSwitch && _pendingMediaModeTrackId == null) {
         _activeMediaMode = PlaybackMediaMode.song;
         _videoPreviewThumbnailUrl = null;
         _mediaModeNotice = null;
@@ -598,6 +606,18 @@ class FlumusicController extends ChangeNotifier {
     }
   }
 
+  static String? _resolveVideoThumbnailUrl(Track video) {
+    final String? raw = video.artworkUrl?.trim();
+    if (raw != null && raw.isNotEmpty) {
+      return raw;
+    }
+    final String id = video.id.externalId.trim();
+    if (id.isNotEmpty) {
+      return 'https://i.ytimg.com/vi/$id/hqdefault.jpg';
+    }
+    return null;
+  }
+
   Future<void> playTrack(Track track) => _playTrackWithMode(
         track,
         mode: PlaybackMediaMode.song,
@@ -607,7 +627,7 @@ class FlumusicController extends ChangeNotifier {
   Future<void> playVideoTrack(Track video) => _playTrackWithMode(
         video,
         mode: PlaybackMediaMode.video,
-        videoThumbnailUrl: video.artworkUrl,
+        videoThumbnailUrl: _resolveVideoThumbnailUrl(video),
       );
 
   Future<void> _playTrackWithMode(
@@ -616,12 +636,17 @@ class FlumusicController extends ChangeNotifier {
     required String? videoThumbnailUrl,
   }) async {
     _inQueueTransition = true;
+    _inMediaModeSwitch = true;
+    _pendingMediaModeTrackId = track.id;
     _activeMediaMode = mode;
     _videoPreviewThumbnailUrl =
         mode == PlaybackMediaMode.video ? videoThumbnailUrl : null;
     _mediaModeNotice = null;
     try {
       final PlaybackState state = await _gateway.playTrack(track: track);
+      _activeMediaMode = mode;
+      _videoPreviewThumbnailUrl =
+          mode == PlaybackMediaMode.video ? videoThumbnailUrl : null;
       _handlePlaybackStateUpdate(state, checkAutoplay: false);
       await _gateway.recordPlay(
         track: track,
@@ -632,7 +657,13 @@ class FlumusicController extends ChangeNotifier {
         _refreshHistory(),
       ]);
       _safeNotify();
+    } catch (_) {
+      if (_pendingMediaModeTrackId == track.id) {
+        _pendingMediaModeTrackId = null;
+      }
+      rethrow;
     } finally {
+      _inMediaModeSwitch = false;
       _inQueueTransition = false;
     }
     unawaited(_maybePreloadAutoplay());
@@ -642,6 +673,7 @@ class FlumusicController extends ChangeNotifier {
     if (tracks.isEmpty) return;
     final int clampedIndex = startIndex.clamp(0, tracks.length - 1);
     _inQueueTransition = true;
+    _pendingMediaModeTrackId = tracks[clampedIndex].id;
     _activeMediaMode = PlaybackMediaMode.song;
     _videoPreviewThumbnailUrl = null;
     _mediaModeNotice = null;
@@ -743,12 +775,14 @@ class FlumusicController extends ChangeNotifier {
     final BigInt savedPositionMs = _playbackState.positionMs;
     _inMediaModeSwitch = true;
     _inQueueTransition = true;
+    _pendingMediaModeTrackId = counterpart.track.id;
     try {
       final PlaybackState nextState =
           await _gateway.playTrack(track: counterpart.track);
       _activeMediaMode = targetMode;
       _videoPreviewThumbnailUrl = targetMode == PlaybackMediaMode.video
-          ? (counterpart.videoThumbnailUrl ?? counterpart.track.artworkUrl)
+          ? (counterpart.videoThumbnailUrl ??
+              _resolveVideoThumbnailUrl(counterpart.track))
           : null;
       _mediaModeNotice = null;
       _handlePlaybackStateUpdate(nextState, checkAutoplay: false);
@@ -758,6 +792,9 @@ class FlumusicController extends ChangeNotifier {
       await _refreshQueue();
       return true;
     } catch (error) {
+      if (_pendingMediaModeTrackId == counterpart.track.id) {
+        _pendingMediaModeTrackId = null;
+      }
       debugPrint(
         '[Flumusic] switchMediaMode playback failed: ${sanitizeErrorForLog(error)}',
       );
@@ -973,6 +1010,24 @@ class FlumusicController extends ChangeNotifier {
     _searchDebounceTimer = Timer(_searchDebounce, () {
       unawaited(_executeSearch(trimmed));
     });
+  }
+
+  /// Immediately executes a musical search for a selected genre or mood card
+  /// without debounce delay.
+  void searchGenre(String query) {
+    _searchDebounceTimer?.cancel();
+    _searchQuery = query;
+
+    final String trimmed = query.trim();
+    if (trimmed.isEmpty) {
+      clearSearch();
+      return;
+    }
+
+    _searchErrorMessage = null;
+    _searchState = FlumusicViewState.loading;
+    _safeNotify();
+    unawaited(_executeSearch(trimmed));
   }
 
   void setSearchFilter(SearchFilter filter) {

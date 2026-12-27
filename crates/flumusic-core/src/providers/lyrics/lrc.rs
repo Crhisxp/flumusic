@@ -1,14 +1,15 @@
 use crate::domain::{LyricsKind, LyricsLine, LyricsPayload, LyricsSource, LyricsWord};
 
-struct WordSegment {
+struct NormalizedSegment {
     start_ms: u64,
+    end_ms: Option<u64>,
     text: String,
 }
 
 struct ParsedLrcEntry {
     start_ms: u64,
     text: String,
-    raw_words: Option<Vec<WordSegment>>,
+    raw_words: Option<Vec<NormalizedSegment>>,
 }
 
 /// Returns the quality rank of a [`LyricsKind`] (`Enhanced` > `Synced` > `Plain` > `None`).
@@ -24,27 +25,31 @@ pub fn lyrics_kind_rank(kind: LyricsKind) -> u8 {
 /// Parses NetEase YRC word-by-word lyrics (`[line_start,line_dur](word_start,word_dur,0)word...`)
 /// into sorted `LyricsLine` entries with `words: Some(Vec<LyricsWord>)`.
 pub fn parse_yrc_lyrics(input: &str) -> Vec<LyricsLine> {
+    parse_timed_bracket_lyrics(input, '(', ')', false)
+}
+
+/// Parses KuGou KRC word-by-word lyrics
+/// (`[line_start,line_dur]<word_offset,word_dur,0>word...` where `word_start = line_start + word_offset`)
+/// into sorted `LyricsLine` entries with `words: Some(Vec<LyricsWord>)`.
+pub fn parse_krc_lyrics(input: &str) -> Vec<LyricsLine> {
+    parse_timed_bracket_lyrics(input, '<', '>', true)
+}
+
+fn parse_timed_bracket_lyrics(
+    input: &str,
+    word_open: char,
+    word_close: char,
+    relative_word_offsets: bool,
+) -> Vec<LyricsLine> {
     let mut lines = Vec::new();
 
     for raw_line in input.lines() {
-        let trimmed = raw_line.trim();
-        let Some(after_open) = trimmed.strip_prefix('[') else {
-            continue;
-        };
-        let Some((header, body)) = after_open.split_once(']') else {
-            continue;
-        };
-        let Some((line_start_str, line_dur_str)) = header.split_once(',') else {
-            continue;
-        };
-        let Some(line_start_ms) = parse_digits_u64(line_start_str.trim()) else {
-            continue;
-        };
-        let Some(line_dur_ms) = parse_digits_u64(line_dur_str.trim()) else {
+        let Some((line_start_ms, line_dur_ms, body)) = parse_timed_bracket_header(raw_line) else {
             continue;
         };
 
-        let (text, words) = parse_yrc_line_words(body);
+        let offset_base = relative_word_offsets.then_some(line_start_ms);
+        let (text, words) = parse_delimited_word_line(body, word_open, word_close, offset_base);
         if text.is_empty() {
             continue;
         }
@@ -59,6 +64,16 @@ pub fn parse_yrc_lyrics(input: &str) -> Vec<LyricsLine> {
 
     lines.sort_by_key(|line| line.start_ms);
     lines
+}
+
+fn parse_timed_bracket_header(raw_line: &str) -> Option<(u64, u64, &str)> {
+    let trimmed = raw_line.trim();
+    let after_open = trimmed.strip_prefix('[')?;
+    let (header, body) = after_open.split_once(']')?;
+    let (line_start_str, line_dur_str) = header.split_once(',')?;
+    let line_start_ms = parse_digits_u64(line_start_str.trim())?;
+    let line_dur_ms = parse_digits_u64(line_dur_str.trim())?;
+    Some((line_start_ms, line_dur_ms, body))
 }
 
 /// Parses open TTML lyrics (`<p begin="..." end="..."><span begin="..." end="...">word</span></p>`
@@ -186,7 +201,7 @@ pub fn parse_lrc(input: &str) -> Vec<LyricsLine> {
         let end_ms = iter.peek().map(|next_entry| next_entry.start_ms);
         let words = entry
             .raw_words
-            .map(|segments| finalize_words(&segments, end_ms));
+            .map(|segments| build_words_from_segments(&segments, end_ms));
         lines.push(LyricsLine {
             start_ms: entry.start_ms,
             end_ms,
@@ -259,12 +274,98 @@ pub fn parse_lyrics_payload(
     }
 }
 
+fn normalize_raw_word_text(raw: &str) -> (String, bool, bool) {
+    let has_leading_ws = raw.chars().next().is_some_and(char::is_whitespace);
+    let has_trailing_ws = raw.chars().last().is_some_and(char::is_whitespace);
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    (collapsed, has_leading_ws, has_trailing_ws)
+}
+
+fn transfer_trailing_space_to_last_non_empty(segments: &mut [NormalizedSegment]) {
+    if let Some(prev) = segments.iter_mut().rev().find(|s| !s.text.is_empty()) {
+        if !prev.text.ends_with(' ') {
+            prev.text.push(' ');
+        }
+    }
+}
+
+fn push_normalized_segment(
+    segments: &mut Vec<NormalizedSegment>,
+    start_ms: u64,
+    end_ms: Option<u64>,
+    raw_text: &str,
+    keep_empty_for_timing: bool,
+) {
+    let (collapsed, has_leading_ws, has_trailing_ws) = normalize_raw_word_text(raw_text);
+    if collapsed.is_empty() {
+        if has_leading_ws || has_trailing_ws {
+            transfer_trailing_space_to_last_non_empty(segments);
+        }
+        if keep_empty_for_timing {
+            segments.push(NormalizedSegment {
+                start_ms,
+                end_ms,
+                text: String::new(),
+            });
+        }
+        return;
+    }
+
+    if has_leading_ws {
+        transfer_trailing_space_to_last_non_empty(segments);
+    }
+
+    let mut text = collapsed;
+    if has_trailing_ws {
+        text.push(' ');
+    }
+
+    segments.push(NormalizedSegment {
+        start_ms,
+        end_ms,
+        text,
+    });
+}
+
+fn trim_trailing_space_on_last_non_empty(segments: &mut [NormalizedSegment]) {
+    if let Some(last) = segments.iter_mut().rev().find(|s| !s.text.is_empty()) {
+        while last.text.ends_with(' ') {
+            last.text.pop();
+        }
+    }
+}
+
+fn build_words_from_segments(
+    segments: &[NormalizedSegment],
+    line_end_ms: Option<u64>,
+) -> Vec<LyricsWord> {
+    let mut words = Vec::with_capacity(segments.len());
+    for (idx, seg) in segments.iter().enumerate() {
+        if seg.text.is_empty() {
+            continue;
+        }
+        let next_ts = segments.get(idx + 1).map(|next_seg| next_seg.start_ms);
+        let end_ms = seg
+            .end_ms
+            .or(next_ts)
+            .or(line_end_ms)
+            .unwrap_or(seg.start_ms)
+            .max(seg.start_ms);
+        words.push(LyricsWord {
+            start_ms: seg.start_ms,
+            end_ms,
+            text: seg.text.clone(),
+        });
+    }
+    words
+}
+
 fn parse_enhanced_lrc_segments(
     rest: &str,
     line_start_ms: u64,
-) -> (String, Option<Vec<WordSegment>>) {
+) -> (String, Option<Vec<NormalizedSegment>>) {
     let mut clean_text = String::with_capacity(rest.len());
-    let mut segments: Vec<WordSegment> = Vec::new();
+    let mut segments: Vec<NormalizedSegment> = Vec::new();
     let mut current_start_ms: Option<u64> = None;
     let mut current_buf = String::new();
     let mut has_enhanced_tags = false;
@@ -291,17 +392,22 @@ fn parse_enhanced_lrc_segments(
             if let Some(tag) = after_open.get(..rel_close) {
                 if let Some(ts_ms) = parse_timestamp_ms(tag.trim()) {
                     has_enhanced_tags = true;
-                    let word_text = current_buf.trim();
                     if let Some(prev_start) = current_start_ms {
-                        segments.push(WordSegment {
-                            start_ms: prev_start,
-                            text: word_text.to_string(),
-                        });
-                    } else if !word_text.is_empty() {
-                        segments.push(WordSegment {
-                            start_ms: line_start_ms,
-                            text: word_text.to_string(),
-                        });
+                        push_normalized_segment(
+                            &mut segments,
+                            prev_start,
+                            None,
+                            &current_buf,
+                            true,
+                        );
+                    } else if !current_buf.trim().is_empty() {
+                        push_normalized_segment(
+                            &mut segments,
+                            line_start_ms,
+                            None,
+                            &current_buf,
+                            false,
+                        );
                     }
                     current_buf.clear();
                     current_start_ms = Some(ts_ms);
@@ -321,38 +427,16 @@ fn parse_enhanced_lrc_segments(
     }
 
     if let Some(last_start) = current_start_ms {
-        segments.push(WordSegment {
-            start_ms: last_start,
-            text: current_buf.trim().to_string(),
-        });
+        push_normalized_segment(&mut segments, last_start, None, &current_buf, true);
     }
 
-    let cleaned = clean_text.trim().to_string();
+    trim_trailing_space_on_last_non_empty(&mut segments);
+    let cleaned: String = segments.iter().map(|seg| seg.text.as_str()).collect();
     if cleaned.is_empty() {
         return (String::new(), None);
     }
 
     (cleaned, Some(segments))
-}
-
-fn finalize_words(segments: &[WordSegment], line_end_ms: Option<u64>) -> Vec<LyricsWord> {
-    let mut words = Vec::with_capacity(segments.len());
-    for (idx, seg) in segments.iter().enumerate() {
-        if seg.text.is_empty() {
-            continue;
-        }
-        let next_ts = segments.get(idx + 1).map(|next_seg| next_seg.start_ms);
-        let end_ms = next_ts
-            .or(line_end_ms)
-            .unwrap_or(seg.start_ms)
-            .max(seg.start_ms);
-        words.push(LyricsWord {
-            start_ms: seg.start_ms,
-            end_ms,
-            text: seg.text.clone(),
-        });
-    }
-    words
 }
 
 fn parse_timestamp_ms(tag: &str) -> Option<u64> {
@@ -384,9 +468,14 @@ fn parse_digits_u64(s: &str) -> Option<u64> {
     s.parse::<u64>().ok()
 }
 
-fn parse_yrc_line_words(body: &str) -> (String, Option<Vec<LyricsWord>>) {
+fn parse_delimited_word_line(
+    body: &str,
+    open: char,
+    close: char,
+    line_start_offset: Option<u64>,
+) -> (String, Option<Vec<LyricsWord>>) {
     let mut line_text = String::with_capacity(body.len());
-    let mut words: Vec<LyricsWord> = Vec::new();
+    let mut segments: Vec<NormalizedSegment> = Vec::new();
     let mut current_word: Option<(u64, u64)> = None;
     let mut current_buf = String::new();
     let mut has_word_tags = false;
@@ -396,7 +485,7 @@ fn parse_yrc_line_words(body: &str) -> (String, Option<Vec<LyricsWord>>) {
         if tail.is_empty() {
             break;
         }
-        let Some(rel_open) = tail.find('(') else {
+        let Some(rel_open) = tail.find(open) else {
             line_text.push_str(tail);
             current_buf.push_str(tail);
             break;
@@ -407,54 +496,64 @@ fn parse_yrc_line_words(body: &str) -> (String, Option<Vec<LyricsWord>>) {
             current_buf.push_str(before);
         }
 
-        let after_open_idx = cursor + rel_open + 1;
+        let after_open_idx = cursor + rel_open + open.len_utf8();
         let after_open = body.get(after_open_idx..).unwrap_or("");
-        if let Some(rel_close) = after_open.find(')') {
+        if let Some(rel_close) = after_open.find(close) {
             if let Some(tag_inner) = after_open.get(..rel_close) {
-                if let Some((word_start, word_dur)) = parse_yrc_word_tag(tag_inner) {
+                if let Some((word_val, word_dur)) = parse_yrc_word_tag(tag_inner) {
                     has_word_tags = true;
-                    if let Some((prev_start, prev_dur)) = current_word.take() {
-                        push_yrc_word(&mut words, prev_start, prev_dur, &current_buf);
+                    if let Some((prev_start, prev_end)) = current_word.take() {
+                        push_normalized_segment(
+                            &mut segments,
+                            prev_start,
+                            Some(prev_end),
+                            &current_buf,
+                            false,
+                        );
                     }
+                    let word_start = match line_start_offset {
+                        Some(base) => base.saturating_add(word_val),
+                        None => word_val,
+                    };
+                    let word_end = word_start.saturating_add(word_dur);
                     current_buf.clear();
-                    current_word = Some((word_start, word_dur));
-                    cursor = after_open_idx + rel_close + 1;
+                    current_word = Some((word_start, word_end));
+                    cursor = after_open_idx + rel_close + close.len_utf8();
                     continue;
                 }
             }
         }
 
-        line_text.push('(');
-        current_buf.push('(');
+        line_text.push(open);
+        current_buf.push(open);
         cursor = after_open_idx;
     }
 
-    if let Some((last_start, last_dur)) = current_word {
-        push_yrc_word(&mut words, last_start, last_dur, &current_buf);
+    if let Some((last_start, last_end)) = current_word {
+        push_normalized_segment(
+            &mut segments,
+            last_start,
+            Some(last_end),
+            &current_buf,
+            false,
+        );
     }
 
-    let cleaned = line_text.trim().to_string();
+    if has_word_tags {
+        trim_trailing_space_on_last_non_empty(&mut segments);
+        let words = build_words_from_segments(&segments, None);
+        if words.is_empty() {
+            return (String::new(), None);
+        }
+        let cleaned: String = words.iter().map(|w| w.text.as_str()).collect();
+        return (cleaned, Some(words));
+    }
+
+    let cleaned = line_text.split_whitespace().collect::<Vec<_>>().join(" ");
     if cleaned.is_empty() {
         return (String::new(), None);
     }
-
-    let words_opt = if has_word_tags && !words.is_empty() {
-        Some(words)
-    } else {
-        None
-    };
-    (cleaned, words_opt)
-}
-
-fn push_yrc_word(words: &mut Vec<LyricsWord>, start_ms: u64, dur_ms: u64, raw_text: &str) {
-    let trimmed = raw_text.trim();
-    if !trimmed.is_empty() {
-        words.push(LyricsWord {
-            start_ms,
-            end_ms: start_ms.saturating_add(dur_ms),
-            text: trimmed.to_string(),
-        });
-    }
+    (cleaned, None)
 }
 
 fn parse_yrc_word_tag(tag: &str) -> Option<(u64, u64)> {
@@ -573,9 +672,30 @@ fn extract_xml_attr<'a>(attrs: &'a str, target_name: &str) -> Option<&'a str> {
     None
 }
 
+fn merge_ttml_gap_text(segments: &mut [NormalizedSegment], gap_raw: &str) {
+    let Some(last) = segments.iter_mut().rev().find(|s| !s.text.is_empty()) else {
+        return;
+    };
+    let decoded = extract_ttml_raw_text(gap_raw);
+    let (collapsed, has_leading_ws, has_trailing_ws) = normalize_raw_word_text(&decoded);
+    if collapsed.is_empty() {
+        if (has_leading_ws || has_trailing_ws) && !last.text.ends_with(' ') {
+            last.text.push(' ');
+        }
+        return;
+    }
+    if has_leading_ws && !last.text.ends_with(' ') {
+        last.text.push(' ');
+    }
+    last.text.push_str(&collapsed);
+    if has_trailing_ws && !last.text.ends_with(' ') {
+        last.text.push(' ');
+    }
+}
+
 fn parse_ttml_span_words(inner: &str, line_end_ms: Option<u64>) -> Option<Vec<LyricsWord>> {
     let lower = inner.to_ascii_lowercase();
-    let mut raw_words: Vec<(u64, Option<u64>, String)> = Vec::new();
+    let mut segments: Vec<NormalizedSegment> = Vec::new();
     let mut cursor = 0usize;
 
     while let Some(tail_lower) = lower.get(cursor..) {
@@ -583,10 +703,16 @@ fn parse_ttml_span_words(inner: &str, line_end_ms: Option<u64>) -> Option<Vec<Ly
             break;
         };
         let tag_start = cursor + rel_span;
+        if let Some(gap_before) = inner.get(cursor..tag_start) {
+            merge_ttml_gap_text(&mut segments, gap_before);
+        }
+
         let Some(after_name) = lower.get(tag_start + 5..) else {
+            cursor = tag_start;
             break;
         };
         let Some((rel_gt, self_closing)) = find_tag_close(after_name) else {
+            cursor = tag_start;
             break;
         };
         let attrs_raw = inner
@@ -606,8 +732,10 @@ fn parse_ttml_span_words(inner: &str, line_end_ms: Option<u64>) -> Option<Vec<Ly
         let content_end = content_start + close_rel;
         cursor = content_end + 7;
 
+        let span_inner = inner.get(content_start..content_end).unwrap_or("");
         let Some(start_ms) = extract_xml_attr(attrs_raw, "begin").and_then(parse_ttml_timestamp_ms)
         else {
+            merge_ttml_gap_text(&mut segments, span_inner);
             continue;
         };
         let end_ms = extract_xml_attr(attrs_raw, "end")
@@ -618,36 +746,24 @@ fn parse_ttml_span_words(inner: &str, line_end_ms: Option<u64>) -> Option<Vec<Ly
                     .map(|dur| start_ms.saturating_add(dur))
             });
 
-        let span_text =
-            extract_ttml_plain_text(inner.get(content_start..content_end).unwrap_or(""));
-        if !span_text.is_empty() {
-            raw_words.push((start_ms, end_ms, span_text));
-        }
+        let span_raw = extract_ttml_raw_text(span_inner);
+        push_normalized_segment(&mut segments, start_ms, end_ms, &span_raw, false);
     }
 
-    if raw_words.is_empty() {
-        return None;
+    if let Some(trailing) = inner.get(cursor..) {
+        merge_ttml_gap_text(&mut segments, trailing);
     }
+    trim_trailing_space_on_last_non_empty(&mut segments);
 
-    let mut words = Vec::with_capacity(raw_words.len());
-    for (idx, (start_ms, end_opt, text)) in raw_words.iter().enumerate() {
-        let next_start = raw_words.get(idx + 1).map(|(next_s, _, _)| *next_s);
-        let end_ms = (*end_opt)
-            .or(next_start)
-            .or(line_end_ms)
-            .unwrap_or(*start_ms)
-            .max(*start_ms);
-        words.push(LyricsWord {
-            start_ms: *start_ms,
-            end_ms,
-            text: text.clone(),
-        });
+    let words = build_words_from_segments(&segments, line_end_ms);
+    if words.is_empty() {
+        None
+    } else {
+        Some(words)
     }
-
-    Some(words)
 }
 
-fn extract_ttml_plain_text(raw: &str) -> String {
+fn extract_ttml_raw_text(raw: &str) -> String {
     let mut stripped = String::with_capacity(raw.len());
     let mut cursor = 0usize;
 
@@ -676,8 +792,14 @@ fn extract_ttml_plain_text(raw: &str) -> String {
         }
     }
 
-    let decoded = decode_xml_entities(&stripped);
-    decoded.split_whitespace().collect::<Vec<_>>().join(" ")
+    decode_xml_entities(&stripped)
+}
+
+fn extract_ttml_plain_text(raw: &str) -> String {
+    extract_ttml_raw_text(raw)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn decode_xml_entities(input: &str) -> String {
@@ -908,12 +1030,12 @@ plain text without tag
                 LyricsWord {
                     start_ms: 10_000,
                     end_ms: 10_500,
-                    text: "Hello".to_string(),
+                    text: "Hello ".to_string(),
                 },
                 LyricsWord {
                     start_ms: 10_500,
                     end_ms: 11_200,
-                    text: "world".to_string(),
+                    text: "world ".to_string(),
                 },
                 LyricsWord {
                     start_ms: 11_200,
@@ -932,7 +1054,7 @@ plain text without tag
                 LyricsWord {
                     start_ms: 13_000,
                     end_ms: 13_450,
-                    text: "Closing".to_string(),
+                    text: "Closing ".to_string(),
                 },
                 LyricsWord {
                     start_ms: 13_450,
@@ -952,7 +1074,7 @@ plain text without tag
                 LyricsWord {
                     start_ms: 18_000,
                     end_ms: 18_300,
-                    text: "Lead".to_string(),
+                    text: "Lead ".to_string(),
                 },
                 LyricsWord {
                     start_ms: 18_300,
@@ -1047,7 +1169,7 @@ plain text without tag
                 LyricsWord {
                     start_ms: 10_000,
                     end_ms: 10_500,
-                    text: "Hello".to_string(),
+                    text: "Hello ".to_string(),
                 },
                 LyricsWord {
                     start_ms: 10_500,
@@ -1103,7 +1225,7 @@ plain text without tag
                 LyricsWord {
                     start_ms: 10_500,
                     end_ms: 11_000,
-                    text: "Hello".to_string(),
+                    text: "Hello ".to_string(),
                 },
                 LyricsWord {
                     start_ms: 11_100,
@@ -1172,5 +1294,232 @@ no bracket
 
         assert_eq!(ttml_lines[2].start_ms, 25_123);
         assert_eq!(ttml_lines[2].end_ms, None);
+    }
+
+    #[test]
+    fn preserves_and_normalizes_word_spacing_across_yrc_enhanced_lrc_ttml_and_krc() {
+        let joined = |line: &LyricsLine| -> String {
+            line.words
+                .as_ref()
+                .unwrap()
+                .iter()
+                .map(|w| w.text.as_str())
+                .collect()
+        };
+
+        // 1. YRC: leading spaces, multiple spaces/tabs, space-only tokens, punctuation, CJK
+        let yrc_input = "\
+[1000,3000](1000,300,0)  Hello\t  (1300,100,0)   (1400,400,0)  world!  
+[4000,2000](4000,300,0)Hello(4300,200,0),(4500,400,0) world
+[6000,2000](6000,400,0)你(6400,400,0)好(6800,400,0)世(7200,400,0)界
+";
+        let yrc = parse_yrc_lyrics(yrc_input);
+        assert_eq!(yrc.len(), 3);
+        assert_eq!(yrc[0].text, "Hello world!");
+        assert_eq!(
+            yrc[0]
+                .words
+                .as_ref()
+                .unwrap()
+                .iter()
+                .map(|w| w.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Hello ", "world!"]
+        );
+        assert_eq!(joined(&yrc[0]), yrc[0].text);
+
+        assert_eq!(yrc[1].text, "Hello, world");
+        assert_eq!(
+            yrc[1]
+                .words
+                .as_ref()
+                .unwrap()
+                .iter()
+                .map(|w| w.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Hello", ", ", "world"]
+        );
+        assert_eq!(joined(&yrc[1]), yrc[1].text);
+
+        assert_eq!(yrc[2].text, "你好世界");
+        assert_eq!(
+            yrc[2]
+                .words
+                .as_ref()
+                .unwrap()
+                .iter()
+                .map(|w| w.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["你", "好", "世", "界"]
+        );
+        assert_eq!(joined(&yrc[2]), yrc[2].text);
+
+        // 2. Enhanced LRC: trailing vs leading spaces, multiple spaces, space-only token, CJK
+        let elrc_input = "\
+[00:01.00]<00:01.00>Hello <00:01.50>world
+[00:02.00]<00:02.00>Hello<00:02.50> world
+[00:03.00]   <00:03.10>Hello\t  there<00:03.40>   <00:03.60>  friend  
+[00:04.00]<00:04.00>さ<00:04.20>く<00:04.40>ら
+";
+        let elrc = parse_lrc(elrc_input);
+        assert_eq!(elrc.len(), 4);
+        for line in &elrc {
+            assert_eq!(joined(line), line.text);
+        }
+        assert_eq!(elrc[0].text, "Hello world");
+        assert_eq!(
+            elrc[0]
+                .words
+                .as_ref()
+                .unwrap()
+                .iter()
+                .map(|w| w.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Hello ", "world"]
+        );
+        assert_eq!(elrc[1].text, "Hello world");
+        assert_eq!(
+            elrc[1]
+                .words
+                .as_ref()
+                .unwrap()
+                .iter()
+                .map(|w| w.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Hello ", "world"]
+        );
+        assert_eq!(elrc[2].text, "Hello there friend");
+        assert_eq!(
+            elrc[2]
+                .words
+                .as_ref()
+                .unwrap()
+                .iter()
+                .map(|w| w.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Hello there ", "friend"]
+        );
+        assert_eq!(elrc[3].text, "さくら");
+        assert_eq!(
+            elrc[3]
+                .words
+                .as_ref()
+                .unwrap()
+                .iter()
+                .map(|w| w.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["さ", "く", "ら"]
+        );
+
+        // 3. TTML: space between spans, no space between spans, space inside span, punctuation gap
+        let ttml_input = r#"<tt><body><div>
+            <p begin="1s" end="2s"><span begin="1s" end="1.5s">Hello</span> <span begin="1.5s" end="2s">world</span></p>
+            <p begin="3s" end="4s"><span begin="3s" end="3.5s">Sun</span><span begin="3.5s" end="4s">flower</span></p>
+            <p begin="5s" end="6s"><span begin="5s" end="5.4s">  Keep </span><span begin="5.4s" end="6s">  going  </span></p>
+            <p begin="7s" end="8s"><span begin="7s" end="7.4s">Wait</span>, <span begin="7.5s" end="8s">now!</span></p>
+        </div></body></tt>"#;
+        let ttml = parse_ttml_lyrics(ttml_input);
+        assert_eq!(ttml.len(), 4);
+        for line in &ttml {
+            assert_eq!(joined(line), line.text);
+        }
+        assert_eq!(ttml[0].text, "Hello world");
+        assert_eq!(
+            ttml[0]
+                .words
+                .as_ref()
+                .unwrap()
+                .iter()
+                .map(|w| w.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Hello ", "world"]
+        );
+        assert_eq!(ttml[1].text, "Sunflower");
+        assert_eq!(
+            ttml[1]
+                .words
+                .as_ref()
+                .unwrap()
+                .iter()
+                .map(|w| w.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Sun", "flower"]
+        );
+        assert_eq!(ttml[2].text, "Keep going");
+        assert_eq!(
+            ttml[2]
+                .words
+                .as_ref()
+                .unwrap()
+                .iter()
+                .map(|w| w.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Keep ", "going"]
+        );
+        assert_eq!(ttml[3].text, "Wait, now!");
+        assert_eq!(
+            ttml[3]
+                .words
+                .as_ref()
+                .unwrap()
+                .iter()
+                .map(|w| w.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Wait, ", "now!"]
+        );
+
+        // 4. KRC: line_start + word_offset, metadata ignored, spacing normalized, CJK
+        let krc_input = "\
+[id:12345]
+[ar:KuGou Artist]
+[ti:KuGou Song]
+[offset:0]
+[15000,3000]<0,400,0>Hello<400,100,0>   <500,600,0>world
+[10000,2000]<0,300,0>  First <300,400,0>  line  
+[20000,1500]<0,300,0>月<300,300,0>亮
+";
+        let krc = parse_krc_lyrics(krc_input);
+        assert_eq!(krc.len(), 3);
+        for line in &krc {
+            assert_eq!(joined(line), line.text);
+        }
+        assert_eq!(krc[0].start_ms, 10_000);
+        assert_eq!(krc[0].end_ms, Some(12_000));
+        assert_eq!(krc[0].text, "First line");
+        assert_eq!(
+            krc[0].words,
+            Some(vec![
+                LyricsWord {
+                    start_ms: 10_000,
+                    end_ms: 10_300,
+                    text: "First ".to_string(),
+                },
+                LyricsWord {
+                    start_ms: 10_300,
+                    end_ms: 10_700,
+                    text: "line".to_string(),
+                },
+            ])
+        );
+        assert_eq!(krc[1].start_ms, 15_000);
+        assert_eq!(krc[1].end_ms, Some(18_000));
+        assert_eq!(krc[1].text, "Hello world");
+        assert_eq!(
+            krc[1].words,
+            Some(vec![
+                LyricsWord {
+                    start_ms: 15_000,
+                    end_ms: 15_400,
+                    text: "Hello ".to_string(),
+                },
+                LyricsWord {
+                    start_ms: 15_500,
+                    end_ms: 16_100,
+                    text: "world".to_string(),
+                },
+            ])
+        );
+        assert_eq!(krc[2].start_ms, 20_000);
+        assert_eq!(krc[2].text, "月亮");
     }
 }

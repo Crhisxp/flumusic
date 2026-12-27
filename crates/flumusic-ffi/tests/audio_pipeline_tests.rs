@@ -16,7 +16,7 @@ use flumusic_core::domain::{
     AudioCodec, AudioQuality, PlaybackError, PlaybackState, PlaybackStatus, ProviderId,
     SearchResult, StreamSource, Track, TrackId,
 };
-use flumusic_core::providers::AudioSourceProvider;
+use flumusic_core::providers::{set_stream_winning_client, AudioSourceProvider};
 use flumusic_ffi::runtime::{DecoderFactory, FfiRuntime, RuntimeHandle, StateSink};
 
 fn make_track(id: &str, duration_ms: u64) -> Track {
@@ -767,4 +767,132 @@ fn queue_commands_and_output_latency_updates() {
     let updated = handle.update_output_latency_ms(42).unwrap();
     assert_eq!(updated.output_latency_ms, 42);
     assert!(sink.snapshot().iter().any(|s| s.output_latency_ms == 42));
+}
+
+#[test]
+fn worker_re_resolves_excluding_winning_client_once_when_first_decoder_open_fails() {
+    struct FallbackExcludingAudioSource {
+        excluded_calls: Arc<Mutex<Vec<Vec<String>>>>,
+    }
+
+    impl AudioSourceProvider for FallbackExcludingAudioSource {
+        fn provider_id(&self) -> ProviderId {
+            ProviderId::YouTube
+        }
+
+        fn search(&self, _query: &str) -> Result<SearchResult, PlaybackError> {
+            Ok(SearchResult {
+                tracks: Vec::new(),
+                artists: Vec::new(),
+                albums: Vec::new(),
+            })
+        }
+
+        fn resolve_stream(&self, track_id: &TrackId) -> Result<StreamSource, PlaybackError> {
+            let mut src = StreamSource {
+                track_id: track_id.clone(),
+                uri: "mock://bad-opus".to_string(),
+                codec: AudioCodec::Opus,
+                quality: AudioQuality::High,
+                bitrate_kbps: 160,
+                sample_rate_hz: 48_000,
+                channels: 2,
+                headers: Vec::new(),
+                expires_at_epoch_ms: None,
+                is_local: false,
+            };
+            set_stream_winning_client(&mut src, "VISIONOS");
+            Ok(src)
+        }
+
+        fn resolve_stream_excluding(
+            &self,
+            track_id: &TrackId,
+            excluded_clients: &[&str],
+        ) -> Result<StreamSource, PlaybackError> {
+            self.excluded_calls
+                .lock()
+                .unwrap()
+                .push(excluded_clients.iter().map(|s| (*s).to_string()).collect());
+            let mut src = StreamSource {
+                track_id: track_id.clone(),
+                uri: "mock://good-aac".to_string(),
+                codec: AudioCodec::Aac,
+                quality: AudioQuality::High,
+                bitrate_kbps: 128,
+                sample_rate_hz: 44_100,
+                channels: 2,
+                headers: Vec::new(),
+                expires_at_epoch_ms: None,
+                is_local: false,
+            };
+            set_stream_winning_client(&mut src, "ANDROID_VR");
+            Ok(src)
+        }
+    }
+
+    struct CodecFilteredDecoderFactory {
+        pcm: Vec<f32>,
+        open_uris: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl DecoderFactory for CodecFilteredDecoderFactory {
+        fn open(
+            &self,
+            source: &StreamSource,
+            _renewer: Option<Arc<dyn AudioSourceProvider>>,
+        ) -> Result<Box<dyn AudioDecoder>, PlaybackError> {
+            self.open_uris.lock().unwrap().push(source.uri.clone());
+            if source.codec == AudioCodec::Opus {
+                return Err(PlaybackError::DecodeFailed {
+                    codec: Some(AudioCodec::Opus),
+                    detail: "unsupported opus".to_string(),
+                    recoverable: false,
+                });
+            }
+            Ok(Box::new(ScriptedDecoder {
+                pcm: self.pcm.clone(),
+                cursor: 0,
+                chunk_samples: 1_920,
+                seek_positions: Arc::new(Mutex::new(Vec::new())),
+                alive: Arc::new(AtomicBool::new(true)),
+            }))
+        }
+    }
+
+    let excluded_calls = Arc::new(Mutex::new(Vec::new()));
+    let open_uris = Arc::new(Mutex::new(Vec::new()));
+    let provider = Arc::new(FallbackExcludingAudioSource {
+        excluded_calls: Arc::clone(&excluded_calls),
+    });
+    let factory = Arc::new(CodecFilteredDecoderFactory {
+        pcm: generate_stereo_sine_f32(440.0, 0, 4_800, 0.5),
+        open_uris: Arc::clone(&open_uris),
+    });
+
+    let (handle, _sink) = new_runtime_with_mocks(provider, Some(factory));
+    let track = make_track("video-fallback", 100);
+    handle.play_track(track).unwrap();
+
+    assert!(wait_until(Duration::from_secs(2), || {
+        handle
+            .with(|rt| {
+                rt.current_state().status == PlaybackStatus::Playing
+                    && rt.current_state().buffered_ms >= 90
+            })
+            .unwrap()
+    }));
+
+    let state = handle.with(|rt| rt.current_state()).unwrap();
+    assert_eq!(state.active_codec, Some(AudioCodec::Aac));
+    assert_eq!(
+        *excluded_calls.lock().unwrap(),
+        vec![vec!["VISIONOS".to_string()]]
+    );
+    assert_eq!(
+        *open_uris.lock().unwrap(),
+        vec!["mock://bad-opus".to_string(), "mock://good-aac".to_string()]
+    );
+
+    handle.stop_producer().unwrap();
 }
