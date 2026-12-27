@@ -324,6 +324,24 @@ List<ParsedLyricWord>? resolveEnhancedWords(LyricsLine line) {
   return normalizeKaraokeWordSpacing(result, fullLineText: fullLineText);
 }
 
+/// Returns the index of the currently active synchronized lyric line for
+/// [effectivePosMs], or `-1` when [lines] is empty or playback is still before
+/// the first line's timestamp (intro).
+int computeActiveLyricIndex(List<LyricsLine> lines, int effectivePosMs) {
+  if (lines.isEmpty || effectivePosMs < lines.first.startMs.toInt()) {
+    return -1;
+  }
+  int activeIndex = -1;
+  for (int i = 0; i < lines.length; i++) {
+    if (lines[i].startMs.toInt() <= effectivePosMs) {
+      activeIndex = i;
+    } else {
+      break;
+    }
+  }
+  return activeIndex;
+}
+
 /// Detects instrumental breaks strictly longer than
 /// [kInstrumentalGapThresholdMs] (5 s) before the intro or between consecutive
 /// lyric lines.
@@ -453,13 +471,15 @@ class _InstrumentalGapEntry extends _LyricListItem {
 class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
     with SingleTickerProviderStateMixin {
   final ScrollController _scrollController = ScrollController();
-  final GlobalKey _activeLineKey = GlobalKey();
+  GlobalKey _activeLineKey = GlobalKey();
   final Stopwatch _anchorStopwatch = Stopwatch();
   late final Ticker _ticker;
   late final ValueNotifier<int> _effectivePositionMsNotifier;
 
   int _anchorPositionMs = 0;
-  int _lastActiveIndex = 0;
+  int _lastActiveIndex = -1;
+  Duration? _tickerBaseline;
+  Duration _lastTickerElapsed = Duration.zero;
   bool _autoScrollPaused = false;
   bool _isProgrammaticScroll = false;
   int _scrollGeneration = 0;
@@ -480,8 +500,15 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
     _anchorPositionMs = _readIncomingPositionMs();
     _effectivePositionMsNotifier = ValueNotifier<int>(_computeEffectiveMs());
     _rebuildEntries();
-    _lastActiveIndex = _computeActiveIndex(_effectivePositionMsNotifier.value);
+    _lastActiveIndex = _isSynchronizedMode
+        ? _computeActiveIndex(_effectivePositionMsNotifier.value)
+        : -1;
     widget.positionMsListenable?.addListener(_onExternalPositionChanged);
+    if (_isSynchronizedMode &&
+        widget.state == FlumusicViewState.active &&
+        widget.lines.isNotEmpty) {
+      _scrollToActiveLine();
+    }
   }
 
   @override
@@ -493,27 +520,66 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
     _syncTickerState();
   }
 
+  void _resetTrackAndScrollState() {
+    _resumeAutoScrollTimer?.cancel();
+    _resumeAutoScrollTimer = null;
+    _autoScrollPaused = false;
+    _isProgrammaticScroll = false;
+    _scrollGeneration++;
+    _dragStartedAtTop = false;
+    _pullDownDistance = 0.0;
+    _swipeCloseTriggered = false;
+    _activeLineKey = GlobalKey();
+    _tickerBaseline = null;
+    _lastTickerElapsed = Duration.zero;
+    _anchorStopwatch
+      ..stop()
+      ..reset();
+  }
+
+  static bool _linesDiffer(List<LyricsLine> a, List<LyricsLine> b) {
+    if (identical(a, b)) {
+      return false;
+    }
+    if (a.length != b.length) {
+      return true;
+    }
+    for (int i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   @override
   void didUpdateWidget(covariant SyncedLyricsScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
 
-    if (oldWidget.positionMsListenable != widget.positionMsListenable) {
+    final bool listenableChanged =
+        oldWidget.positionMsListenable != widget.positionMsListenable;
+    if (listenableChanged) {
       oldWidget.positionMsListenable?.removeListener(
         _onExternalPositionChanged,
       );
       widget.positionMsListenable?.addListener(_onExternalPositionChanged);
     }
 
-    final bool linesChanged = !identical(oldWidget.lines, widget.lines) &&
-        oldWidget.lines != widget.lines;
+    final bool trackChanged = oldWidget.track?.id != widget.track?.id;
+    final bool linesChanged = _linesDiffer(oldWidget.lines, widget.lines);
     final bool kindChanged = oldWidget.lyricsKind != widget.lyricsKind;
-    if (linesChanged || kindChanged) {
-      _rebuildEntries();
-    }
+    final bool stateChanged = oldWidget.state != widget.state;
+    final bool becameActive = widget.state == FlumusicViewState.active &&
+        oldWidget.state != FlumusicViewState.active;
 
     final bool disableAnimations =
         MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     _reduceEffects = widget.isPowerSaveMode || disableAnimations;
+
+    if (trackChanged || linesChanged || kindChanged) {
+      _resetTrackAndScrollState();
+      _rebuildEntries();
+    }
 
     final bool positionPropChanged = oldWidget.positionMs != widget.positionMs;
     final bool latencyChanged =
@@ -523,21 +589,50 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
     final bool statusChanged =
         oldWidget.playbackStatus != widget.playbackStatus;
 
-    if (positionPropChanged ||
+    final bool needsSync = trackChanged ||
+        linesChanged ||
+        kindChanged ||
+        stateChanged ||
+        listenableChanged ||
+        positionPropChanged ||
         statusChanged ||
         latencyChanged ||
-        offsetChanged) {
+        offsetChanged;
+
+    if (needsSync) {
+      final int prevActiveIndex = _lastActiveIndex;
       final int incomingRaw = _readIncomingPositionMs();
-      _reanchor(incomingRaw, restartStopwatch: true);
-    }
-
-    if (linesChanged || kindChanged) {
+      _anchorPositionMs = incomingRaw < 0 ? 0 : incomingRaw;
+      _tickerBaseline = _ticker.isActive ? _lastTickerElapsed : null;
+      _anchorStopwatch.reset();
+      if (_shouldInterpolate) {
+        _anchorStopwatch.start();
+      } else {
+        _anchorStopwatch.stop();
+      }
+      final int effective = _computeEffectiveMs(_anchorPositionMs);
+      if (_effectivePositionMsNotifier.value != effective) {
+        _effectivePositionMsNotifier.value = effective;
+      }
       final int nextIndex =
-          _computeActiveIndex(_effectivePositionMsNotifier.value);
+          _isSynchronizedMode ? _computeActiveIndex(effective) : -1;
       _lastActiveIndex = nextIndex;
-    }
+      _syncTickerState();
 
-    _syncTickerState();
+      if (_isSynchronizedMode &&
+          widget.state == FlumusicViewState.active &&
+          widget.lines.isNotEmpty &&
+          !_autoScrollPaused &&
+          (trackChanged ||
+              linesChanged ||
+              kindChanged ||
+              becameActive ||
+              nextIndex != prevActiveIndex)) {
+        _scrollToActiveLine();
+      }
+    } else {
+      _syncTickerState();
+    }
   }
 
   @override
@@ -621,9 +716,15 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
   }
 
   int _computeEffectiveMs([int? rawOverride]) {
-    final int elapsed =
+    final int stopwatchElapsed =
         _anchorStopwatch.isRunning ? _anchorStopwatch.elapsedMilliseconds : 0;
-    final int rawPos = rawOverride ?? (_anchorPositionMs + elapsed);
+    final int tickerElapsed = (_ticker.isActive && _tickerBaseline != null)
+        ? (_lastTickerElapsed - _tickerBaseline!).inMilliseconds
+        : 0;
+    final int elapsed = stopwatchElapsed >= tickerElapsed
+        ? stopwatchElapsed
+        : tickerElapsed;
+    final int rawPos = rawOverride ?? (_anchorPositionMs + (elapsed > 0 ? elapsed : 0));
     final int adjusted = rawPos - widget.outputLatencyMs + widget.lyricsOffsetMs;
     return adjusted > 0 ? adjusted : 0;
   }
@@ -631,6 +732,7 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
   void _reanchor(int rawPositionMs, {required bool restartStopwatch}) {
     _anchorPositionMs = rawPositionMs < 0 ? 0 : rawPositionMs;
     if (restartStopwatch) {
+      _tickerBaseline = _ticker.isActive ? _lastTickerElapsed : null;
       _anchorStopwatch.reset();
       if (_shouldInterpolate) {
         _anchorStopwatch.start();
@@ -640,6 +742,7 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
     }
     final int effective = _computeEffectiveMs(_anchorPositionMs);
     _applyEffectivePosition(effective);
+    _syncTickerState();
   }
 
   bool get _isSynchronizedMode =>
@@ -661,6 +764,8 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
         _anchorStopwatch.start();
       }
       if (!_ticker.isActive) {
+        _tickerBaseline = null;
+        _lastTickerElapsed = Duration.zero;
         _ticker.start();
       }
     } else {
@@ -670,10 +775,24 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
 
   void _stopTicker() {
     if (_ticker.isActive) {
+      final int tickerElapsed = _tickerBaseline != null
+          ? (_lastTickerElapsed - _tickerBaseline!).inMilliseconds
+          : 0;
+      final int stopwatchElapsed =
+          _anchorStopwatch.isRunning ? _anchorStopwatch.elapsedMilliseconds : 0;
+      final int elapsed = stopwatchElapsed >= tickerElapsed
+          ? stopwatchElapsed
+          : tickerElapsed;
+      if (elapsed > 0) {
+        _anchorPositionMs += elapsed;
+      }
       _ticker.stop();
-    }
-    if (_anchorStopwatch.isRunning) {
+    } else if (_anchorStopwatch.isRunning) {
       _anchorPositionMs += _anchorStopwatch.elapsedMilliseconds;
+    }
+    _tickerBaseline = null;
+    _lastTickerElapsed = Duration.zero;
+    if (_anchorStopwatch.isRunning) {
       _anchorStopwatch
         ..stop()
         ..reset();
@@ -688,11 +807,13 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
     _reanchor(nextRaw, restartStopwatch: true);
   }
 
-  void _onTick(Duration _) {
+  void _onTick(Duration elapsed) {
     if (!_shouldInterpolate) {
       _stopTicker();
       return;
     }
+    _tickerBaseline ??= elapsed;
+    _lastTickerElapsed = elapsed;
     final int effective = _computeEffectiveMs();
     _applyEffectivePosition(effective);
   }
@@ -717,18 +838,7 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
   }
 
   int _computeActiveIndex(int effectivePosMs) {
-    if (widget.lines.isEmpty) {
-      return 0;
-    }
-    int activeIndex = 0;
-    for (int i = 0; i < widget.lines.length; i++) {
-      if (widget.lines[i].startMs.toInt() <= effectivePosMs) {
-        activeIndex = i;
-      } else {
-        break;
-      }
-    }
-    return activeIndex;
+    return computeActiveLyricIndex(widget.lines, effectivePosMs);
   }
 
   void _pauseAutoScrollTemporarily() {
@@ -796,6 +906,27 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
     }
 
     if (!_scrollController.hasClients || _entries.isEmpty) {
+      return;
+    }
+    if (_lastActiveIndex < 0) {
+      _isProgrammaticScroll = true;
+      try {
+        if (_reduceEffects) {
+          _scrollController.jumpTo(0.0);
+        } else {
+          await _scrollController.animateTo(
+            0.0,
+            duration: kLyricsAutoScrollDuration,
+            curve: Curves.easeOutCubic,
+          );
+        }
+      } catch (_) {
+        // Ignore canceled scroll animations interrupted by manual drag or dispose.
+      } finally {
+        if (_scrollGeneration == generation) {
+          _isProgrammaticScroll = false;
+        }
+      }
       return;
     }
     final int entryIndex = _entries.indexWhere(
@@ -1194,7 +1325,9 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
                       itemBuilder: (BuildContext context, int index) {
                         final _LyricListItem entry = _entries[index];
                         if (entry is _InstrumentalGapEntry) {
-                          return _InstrumentalDotsIndicator(
+                          final bool isIntroTarget =
+                              activeIndex < 0 && entry.gap.beforeLineIndex == 0;
+                          final Widget dots = _InstrumentalDotsIndicator(
                             key: ValueKey<String>(
                               'instrumental_dots_${entry.gap.beforeLineIndex}',
                             ),
@@ -1202,15 +1335,21 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
                             positionMsListenable: _effectivePositionMsNotifier,
                             reduceEffects: _reduceEffects,
                           );
+                          return isIntroTarget
+                              ? KeyedSubtree(key: _activeLineKey, child: dots)
+                              : dots;
                         }
                         final _LyricLineEntry lineEntry =
                             entry as _LyricLineEntry;
-                        final int distance =
-                            (lineEntry.lineIndex - activeIndex).abs();
-                        final bool isActive = distance == 0;
+                        final bool isActive = activeIndex >= 0 &&
+                            lineEntry.lineIndex == activeIndex;
+                        final int distance = activeIndex >= 0
+                            ? (lineEntry.lineIndex - activeIndex).abs()
+                            : lineEntry.lineIndex + 1;
                         return _LyricLineTile(
                           key: isActive ? _activeLineKey : null,
                           entry: lineEntry,
+                          isActive: isActive,
                           distanceFromActive: distance,
                           positionMsListenable: _effectivePositionMsNotifier,
                           reduceEffects: _reduceEffects,
@@ -1326,23 +1465,24 @@ class _InstrumentalDotsIndicator extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Semantics(
-      label: 'Instrumental break',
-      child: Padding(
-        padding: const EdgeInsets.symmetric(
-          horizontal: FlumusicSpacing.xs,
-          vertical: FlumusicSpacing.md,
-        ),
-        child: ValueListenableBuilder<int>(
-          valueListenable: positionMsListenable,
-          builder: (BuildContext context, int posMs, _) {
-            final bool isInside = posMs >= gap.startMs && posMs < gap.endMs;
-            final bool isPast = posMs >= gap.endMs;
-            final double progress = gap.durationMs > 0
-                ? ((posMs - gap.startMs) / gap.durationMs).clamp(0.0, 1.0)
-                : 0.0;
+    return Padding(
+      padding: const EdgeInsets.symmetric(
+        horizontal: FlumusicSpacing.xs,
+        vertical: FlumusicSpacing.md,
+      ),
+      child: ValueListenableBuilder<int>(
+        valueListenable: positionMsListenable,
+        builder: (BuildContext context, int posMs, _) {
+          final bool isInside = posMs >= gap.startMs && posMs < gap.endMs;
+          final bool isPast = posMs >= gap.endMs;
+          final double progress = gap.durationMs > 0
+              ? ((posMs - gap.startMs) / gap.durationMs).clamp(0.0, 1.0)
+              : 0.0;
 
-            return Row(
+          return Semantics(
+            label: 'Instrumental break',
+            selected: isInside,
+            child: Row(
               mainAxisSize: MainAxisSize.min,
               children: List<Widget>.generate(3, (int dotIndex) {
                 final double dotStart = dotIndex / 3.0;
@@ -1363,9 +1503,9 @@ class _InstrumentalDotsIndicator extends StatelessWidget {
                 }
 
                 final double opacity =
-                    isInside ? (0.32 + 0.68 * dotFill) : (isPast ? 0.35 : 0.28);
+                    isInside ? (0.48 + 0.52 * dotFill) : (isPast ? 0.26 : 0.24);
                 final double scale = (!reduceEffects && isInside)
-                    ? (0.9 + 0.22 * dotFill)
+                    ? (0.94 + 0.20 * dotFill)
                     : 1.0;
 
                 return Padding(
@@ -1385,9 +1525,9 @@ class _InstrumentalDotsIndicator extends StatelessWidget {
                   ),
                 );
               }),
-            );
-          },
-        ),
+            ),
+          );
+        },
       ),
     );
   }
@@ -1533,6 +1673,7 @@ class _LyricLineTile extends StatelessWidget {
   const _LyricLineTile({
     super.key,
     required this.entry,
+    required this.isActive,
     required this.distanceFromActive,
     required this.positionMsListenable,
     required this.reduceEffects,
@@ -1542,6 +1683,7 @@ class _LyricLineTile extends StatelessWidget {
   });
 
   final _LyricLineEntry entry;
+  final bool isActive;
   final int distanceFromActive;
   final ValueListenable<int> positionMsListenable;
   final bool reduceEffects;
@@ -1551,12 +1693,9 @@ class _LyricLineTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final bool isActive = distanceFromActive == 0;
-    final double targetOpacity = switch (distanceFromActive) {
-      0 => 1.0,
-      1 => 0.52,
-      _ => 0.30,
-    };
+    final double targetOpacity = isActive
+        ? 1.0
+        : (distanceFromActive == 1 ? 0.52 : 0.30);
     final double targetScale = isActive ? 1.0 : 0.94;
     final TextStyle baseStyle = isActive
         ? FlumusicTypography.displayLgMobile
