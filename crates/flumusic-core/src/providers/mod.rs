@@ -11,10 +11,10 @@ pub use artwork::{
     DEFAULT_ARTWORK_TIMEOUT_MS, ITUNES_SEARCH_BASE_URL,
 };
 pub use http::{
-    is_internal_stream_header, set_stream_ip_mode, set_stream_winning_client, stream_ip_mode,
-    stream_winning_client, HttpBytesResponse, HttpClient, HttpMethod, HttpRequest, HttpResponse,
-    IpMode, DEFAULT_CONNECT_TIMEOUT_MS, DEFAULT_READ_TIMEOUT_MS, INTERNAL_CLIENT_HEADER,
-    INTERNAL_IP_MODE_HEADER,
+    is_internal_stream_header, mime_type_for_codec, set_stream_ip_mode, set_stream_winning_client,
+    stream_ip_mode, stream_winning_client, HttpBytesResponse, HttpClient, HttpMethod, HttpRequest,
+    HttpResponse, IpMode, DEFAULT_CONNECT_TIMEOUT_MS, DEFAULT_READ_TIMEOUT_MS,
+    INTERNAL_CLIENT_HEADER, INTERNAL_IP_MODE_HEADER,
 };
 #[cfg(feature = "http-client")]
 pub use http_client::{

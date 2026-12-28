@@ -1,8 +1,8 @@
 use flumusic_core::domain::{
     AlbumDetail, ArtistDetail, AudioQueue, LyricsLine, LyricsPayload, LyricsSource,
     MusicSearchFilter, MusicSearchResult, PlaybackError, PlaybackMediaMode, PlaybackState,
-    Playlist, PlaylistImportReport, ProviderId, RepeatMode, SearchResult, StreamSource, Track,
-    TrackCounterpart, TrackId,
+    Playlist, PlaylistImportReport, ProviderId, RepeatMode, ResolvedStreamSource, SearchResult,
+    StreamSource, Track, TrackCounterpart, TrackId,
 };
 use flumusic_core::logging;
 use flumusic_core::providers::{
@@ -364,11 +364,58 @@ pub fn play_track(track: Track) -> Result<PlaybackState, PlaybackError> {
     observe_api("play_track", RuntimeHandle::global().play_track(track))
 }
 
+/// Resolves a playable media stream and clean HTTP headers for platform-native players
+/// (e.g. Android Media3/ExoPlayer) without starting the local Symphonia/AAudio playback worker.
+///
+/// Releases the global runtime mutex before performing any network I/O.
+pub fn resolve_stream_source(
+    track_id: TrackId,
+    mode: PlaybackMediaMode,
+    exclude_clients: Vec<String>,
+) -> Result<ResolvedStreamSource, PlaybackError> {
+    crate::logger::ensure_initialized();
+    let (provider, duration_ms) = observe_api(
+        "resolve_stream_source",
+        with_runtime_result(|rt| rt.resolve_stream_handles(&track_id)),
+    )?;
+    logging::info(&format!(
+        "resolve_stream_source mode={mode:?} excluded_count={}",
+        exclude_clients.len()
+    ));
+    let excluded_refs: Vec<&str> = exclude_clients
+        .iter()
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|client| !client.is_empty())
+        .collect();
+    let source = if excluded_refs.is_empty() {
+        provider.resolve_stream(&track_id)
+    } else {
+        provider.resolve_stream_excluding(&track_id, &excluded_refs)
+    };
+    observe_api(
+        "resolve_stream_source",
+        source.map(|resolved| ResolvedStreamSource::from_stream_source(resolved, duration_ms)),
+    )
+}
+
 /// Replaces the queue with `tracks` starting at `start_index` and starts playback.
 pub fn play_tracks(tracks: Vec<Track>, start_index: u32) -> Result<PlaybackState, PlaybackError> {
     observe_api(
         "play_tracks",
         RuntimeHandle::global().play_tracks(tracks, start_index),
+    )
+}
+
+/// Stops any local producer worker and replaces the queue with `tracks` starting at `start_index`
+/// (resetting the radio session seed) without starting the local Symphonia/AAudio worker.
+pub fn select_queue_tracks(
+    tracks: Vec<Track>,
+    start_index: u32,
+) -> Result<AudioQueue, PlaybackError> {
+    observe_api(
+        "select_queue_tracks",
+        RuntimeHandle::global().select_queue_tracks(tracks, start_index),
     )
 }
 

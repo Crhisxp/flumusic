@@ -85,7 +85,10 @@ class _FakeBridge implements PlatformMediaBridge {
   Future<bool> setAppIcon(String iconKey) async => true;
 
   @override
-  Future<void> updatePlaybackProjection(PlaybackState state) async {}
+  Future<void> updatePlaybackProjection(
+    PlaybackState state, {
+    bool manageAudioFocus = true,
+  }) async {}
 
   @override
   Future<bool> requestAudioFocus() async => true;
@@ -350,6 +353,21 @@ class _FakeGateway implements FlumusicGateway {
     required BigInt listenedMs,
   }) async =>
       false;
+
+  @override
+  Future<ResolvedStreamSource> resolveStreamSource({
+    required TrackId trackId,
+    required PlaybackMediaMode mode,
+    List<String> excludeClients = const <String>[],
+  }) async =>
+      throw UnimplementedError();
+
+  @override
+  Future<AudioQueue> selectQueueTracks({
+    required List<Track> tracks,
+    required int startIndex,
+  }) async =>
+      queue;
 
   @override
   Future<PlaybackState> playTrack({required Track track}) async {

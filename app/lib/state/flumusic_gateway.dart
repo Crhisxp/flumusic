@@ -108,7 +108,18 @@ abstract class FlumusicGateway {
 
   Future<PlaybackState> playTrack({required Track track});
 
+  Future<ResolvedStreamSource> resolveStreamSource({
+    required TrackId trackId,
+    required PlaybackMediaMode mode,
+    List<String> excludeClients = const <String>[],
+  });
+
   Future<PlaybackState> playTracks({
+    required List<Track> tracks,
+    required int startIndex,
+  });
+
+  Future<AudioQueue> selectQueueTracks({
     required List<Track> tracks,
     required int startIndex,
   });
@@ -324,11 +335,30 @@ class RustFlumusicGateway implements FlumusicGateway {
       rust_api.playTrack(track: track);
 
   @override
+  Future<ResolvedStreamSource> resolveStreamSource({
+    required TrackId trackId,
+    required PlaybackMediaMode mode,
+    List<String> excludeClients = const <String>[],
+  }) =>
+      rust_api.resolveStreamSource(
+        trackId: trackId,
+        mode: mode,
+        excludeClients: excludeClients,
+      );
+
+  @override
   Future<PlaybackState> playTracks({
     required List<Track> tracks,
     required int startIndex,
   }) =>
       rust_api.playTracks(tracks: tracks, startIndex: startIndex);
+
+  @override
+  Future<AudioQueue> selectQueueTracks({
+    required List<Track> tracks,
+    required int startIndex,
+  }) =>
+      rust_api.selectQueueTracks(tracks: tracks, startIndex: startIndex);
 
   @override
   Future<AudioQueue> addToQueue({required Track track}) =>

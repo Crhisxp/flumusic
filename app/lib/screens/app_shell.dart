@@ -174,7 +174,8 @@ class _AppShellState extends State<AppShell> {
                 ambientColor: widget.ambientColor,
                 ambientPalette: controller.currentPalette,
                 isPowerSaveMode: controller.isPowerSaveMode,
-                errorMessage: formatPlaybackError(liveState.lastError),
+                errorMessage: controller.nativeErrorMessage ??
+                    formatPlaybackError(liveState.lastError),
                 onRetry: () => unawaited(controller.play()),
                 onPlayPause: () => unawaited(controller.togglePlayPause()),
                 onNextTrack: () => unawaited(controller.nextTrack()),

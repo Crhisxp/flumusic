@@ -366,6 +366,24 @@ impl FfiRuntime {
         ))
     }
 
+    /// Returns the cloned [`AudioSourceProvider`] and known `duration_ms` for `track_id` from
+    /// the current queue (`0` if not present), without starting the producer worker or opening the
+    /// audio backend.
+    pub fn resolve_stream_handles(
+        &mut self,
+        track_id: &TrackId,
+    ) -> Result<(Arc<dyn AudioSourceProvider>, u64), PlaybackError> {
+        let provider = self.ensure_audio_source()?;
+        let duration_ms = self
+            .engine
+            .queue()
+            .items
+            .iter()
+            .find(|track| &track.id == track_id)
+            .map_or(0, |track| track.duration_ms);
+        Ok((provider, duration_ms))
+    }
+
     /// Returns a shared [`AlbumDetailResolver`] retaining its in-memory TTL cache across navigations.
     pub fn ensure_album_resolver(&mut self) -> Arc<AlbumDetailResolver> {
         if let Some(ref resolver) = self.album_resolver {
@@ -666,6 +684,18 @@ impl FfiRuntime {
             self.radio_session.reset_with_seed(seed_track);
         }
         Ok(state)
+    }
+
+    /// Validates `tracks` and `start_index`, loads the queue (`PlaybackStatus::Loading`), and
+    /// resets the radio session seed without starting the producer worker or audio backend.
+    pub fn select_queue_tracks(
+        &mut self,
+        tracks: Vec<Track>,
+        start_index: u32,
+        now_ms: u64,
+    ) -> Result<AudioQueue, PlaybackError> {
+        let _ = self.play_tracks(tracks, start_index, now_ms)?;
+        Ok(self.current_queue())
     }
 
     /// Appends `track` to the end of the queue.
@@ -1121,6 +1151,20 @@ impl RuntimeHandle {
         })?;
         self.start_producer(0)?;
         Ok(state)
+    }
+
+    /// Stops any active producer worker and updates the queue and radio seed without starting
+    /// the producer worker or opening the audio backend.
+    pub fn select_queue_tracks(
+        &self,
+        tracks: Vec<Track>,
+        start_index: u32,
+    ) -> Result<AudioQueue, PlaybackError> {
+        self.stop_producer()?;
+        self.with_result(|rt| {
+            let now_ms = rt.now_ms();
+            rt.select_queue_tracks(tracks, start_index, now_ms)
+        })
     }
 
     /// Starts or resumes playback of the current queue track via the producer worker.

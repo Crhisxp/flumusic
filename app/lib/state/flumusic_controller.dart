@@ -14,21 +14,25 @@ import '../widgets/state_views.dart';
 import 'album_palette_service.dart';
 import 'flumusic_gateway.dart';
 import 'lyrics_font_service.dart';
+import 'native_audio_player_bridge.dart';
 import 'platform_media_bridge.dart';
 import 'playback_error_formatter.dart';
 
-/// Application state controller coordinating [FlumusicGateway] and
-/// [PlatformMediaBridge] without holding domain or playback business logic.
+/// Application state controller coordinating [FlumusicGateway],
+/// [PlatformMediaBridge], and optional platform-native [NativeAudioPlayerBridge]
+/// without holding domain or playback business logic.
 class FlumusicController extends ChangeNotifier {
   FlumusicController({
     required FlumusicGateway gateway,
     PlatformMediaBridge? bridge,
+    NativeAudioPlayerBridge? audioPlayer,
     AlbumPaletteService? paletteService,
     LyricsFontService? lyricsFontService,
     Duration searchDebounce = const Duration(milliseconds: 350),
     Duration metadataDebounce = const Duration(milliseconds: 350),
   })  : _gateway = gateway,
         _bridge = bridge ?? MethodChannelPlatformMediaBridge(),
+        _audioPlayer = audioPlayer ?? MethodChannelNativeAudioPlayerBridge(),
         _paletteService = paletteService ?? AlbumPaletteService(),
         _ownsLyricsFontService = lyricsFontService == null,
         _lyricsFontService = lyricsFontService ?? LyricsFontService(),
@@ -39,6 +43,7 @@ class FlumusicController extends ChangeNotifier {
 
   final FlumusicGateway _gateway;
   final PlatformMediaBridge _bridge;
+  final NativeAudioPlayerBridge _audioPlayer;
   final AlbumPaletteService _paletteService;
   final bool _ownsLyricsFontService;
   final LyricsFontService _lyricsFontService;
@@ -47,10 +52,19 @@ class FlumusicController extends ChangeNotifier {
 
   StreamSubscription<PlaybackState>? _playbackSub;
   StreamSubscription<PlatformMediaEvent>? _bridgeEventsSub;
+  StreamSubscription<NativeAudioPlayerEvent>? _nativeAudioSub;
   Timer? _searchDebounceTimer;
   Timer? _deferredMetadataTimer;
   int _trackMetadataGeneration = 0;
   bool _disposed = false;
+
+  bool _useNativeAudioPlayer = false;
+  int _nativePlaybackGeneration = 0;
+  String? _nativeWinningClient;
+  bool _nativeRetried403 = false;
+  AudioCodec? _nativeActiveCodec;
+  AudioQuality? _nativeActiveQuality;
+  String? _nativeErrorMessage;
 
   PlaybackState _playbackState = PlaybackState(
     status: PlaybackStatus.idle,
@@ -196,6 +210,8 @@ class FlumusicController extends ChangeNotifier {
   AudioQueue get queue => _queue;
   bool get isPowerSaveMode => _isPowerSaveMode;
   bool get isInitialized => _isInitialized;
+  bool get useNativeAudioPlayer => _useNativeAudioPlayer;
+  String? get nativeErrorMessage => _nativeErrorMessage;
 
   FlumusicViewState get homeState => _homeState;
   FlumusicViewState get libraryState => _libraryState;
@@ -354,15 +370,32 @@ class FlumusicController extends ChangeNotifier {
       );
     }
 
+    _useNativeAudioPlayer = await _audioPlayer.isSupported();
+
     await _playbackSub?.cancel();
-    _playbackSub = _gateway.subscribePlaybackState().listen(
-      _handlePlaybackStateUpdate,
-      onError: (Object error) {
-        debugPrint(
-          '[Flumusic] playbackState stream error: ${sanitizeErrorForLog(error)}',
-        );
-      },
-    );
+    _playbackSub = null;
+    await _nativeAudioSub?.cancel();
+    _nativeAudioSub = null;
+
+    if (_useNativeAudioPlayer) {
+      _nativeAudioSub = _audioPlayer.events.listen(
+        _handleNativeAudioEvent,
+        onError: (Object error) {
+          debugPrint(
+            '[Flumusic] nativeAudioEvents stream error: ${sanitizeErrorForLog(error)}',
+          );
+        },
+      );
+    } else {
+      _playbackSub = _gateway.subscribePlaybackState().listen(
+        _handlePlaybackStateUpdate,
+        onError: (Object error) {
+          debugPrint(
+            '[Flumusic] playbackState stream error: ${sanitizeErrorForLog(error)}',
+          );
+        },
+      );
+    }
 
     await _bridgeEventsSub?.cancel();
     _bridgeEventsSub = _bridge.events.listen(
@@ -376,7 +409,7 @@ class FlumusicController extends ChangeNotifier {
 
     await Future.wait<void>(<Future<void>>[
       refreshLibrary(),
-      _refreshPlaybackSnapshot(),
+      if (_useNativeAudioPlayer) _refreshQueue() else _refreshPlaybackSnapshot(),
     ]);
 
     unawaited(_clearExpiredLyricsInBackground());
@@ -442,7 +475,12 @@ class FlumusicController extends ChangeNotifier {
     final Track? current = state.currentTrack;
     final String? prevArtworkUrl = prevState.currentTrack?.artworkUrl;
     if (current != null) {
-      unawaited(_bridge.updatePlaybackProjection(state));
+      unawaited(
+        _bridge.updatePlaybackProjection(
+          state,
+          manageAudioFocus: !_useNativeAudioPlayer,
+        ),
+      );
       if (current.id != prevTrackId) {
         _playbackDiscontinuity++;
         _anchoredTrackId = null;
@@ -535,10 +573,13 @@ class FlumusicController extends ChangeNotifier {
       case PlatformPlayEvent():
         unawaited(play());
       case PlatformPauseEvent():
+        unawaited(pause());
       case PlatformBecomingNoisyEvent():
       case PlatformFocusLostEvent():
       case PlatformFocusLostTransientEvent():
-        unawaited(pause());
+        if (!_useNativeAudioPlayer) {
+          unawaited(pause());
+        }
       case PlatformNextEvent():
         unawaited(nextTrack());
       case PlatformPreviousEvent():
@@ -546,10 +587,309 @@ class FlumusicController extends ChangeNotifier {
       case PlatformSeekToEvent(:final positionMs):
         unawaited(seekTo(positionMs));
       case PlatformOutputLatencyChangedEvent(:final latencyMs):
-        unawaited(_gateway.updateOutputLatencyMs(latencyMs: latencyMs));
+        if (!_useNativeAudioPlayer) {
+          unawaited(_gateway.updateOutputLatencyMs(latencyMs: latencyMs));
+        }
       case PlatformFocusDuckEvent():
       case PlatformFocusGainEvent():
         break;
+    }
+  }
+
+  static Map<String, String> _headersToMap(List<(String, String)> headers) {
+    final Map<String, String> map = <String, String>{};
+    for (final (String key, String value) in headers) {
+      final String k = key.trim();
+      final String v = value.trim();
+      if (k.isNotEmpty && v.isNotEmpty) {
+        map[k] = v;
+      }
+    }
+    return map;
+  }
+
+  PlaybackState _buildNativePlaybackState({
+    required PlaybackStatus status,
+    required Track? currentTrack,
+    required BigInt positionMs,
+    required BigInt bufferedMs,
+    required BigInt durationMs,
+    BigInt? queueIndex,
+    RepeatMode? repeatMode,
+    bool? shuffleEnabled,
+    AudioCodec? activeCodec,
+    AudioQuality? activeQuality,
+  }) {
+    return PlaybackState(
+      status: status,
+      currentTrack: currentTrack,
+      positionMs: positionMs < BigInt.zero ? BigInt.zero : positionMs,
+      bufferedMs: bufferedMs < BigInt.zero ? BigInt.zero : bufferedMs,
+      durationMs: durationMs < BigInt.zero ? BigInt.zero : durationMs,
+      queueIndex: queueIndex ?? _queue.currentIndex,
+      repeatMode: repeatMode ?? _playbackState.repeatMode,
+      shuffleEnabled: shuffleEnabled ?? _playbackState.shuffleEnabled,
+      audioFocusDucked: false,
+      outputLatencyMs: _playbackState.outputLatencyMs,
+      activeCodec: activeCodec,
+      activeQuality: activeQuality,
+      lastError: null,
+    );
+  }
+
+  Future<bool> _nativeResolveAndLoad({
+    required Track track,
+    required PlaybackMediaMode mode,
+    required int startPositionMs,
+    List<String> excludeClients = const <String>[],
+    bool isRetry = false,
+    bool checkAutoplay = true,
+  }) async {
+    final int gen = ++_nativePlaybackGeneration;
+    final int safeStartMs = startPositionMs < 0 ? 0 : startPositionMs;
+
+    if (!isRetry) {
+      _nativeRetried403 = false;
+      _nativeWinningClient = null;
+      _nativeActiveCodec = null;
+      _nativeActiveQuality = null;
+      _nativeErrorMessage = null;
+      _playbackDiscontinuity++;
+    }
+
+    final BigInt initialDurationMs =
+        isRetry && _playbackState.durationMs > BigInt.zero
+            ? _playbackState.durationMs
+            : track.durationMs;
+
+    _handlePlaybackStateUpdate(
+      _buildNativePlaybackState(
+        status: isRetry ? PlaybackStatus.buffering : PlaybackStatus.loading,
+        currentTrack: track,
+        positionMs: BigInt.from(safeStartMs),
+        bufferedMs: BigInt.zero,
+        durationMs: initialDurationMs,
+        activeCodec: isRetry ? _nativeActiveCodec : null,
+        activeQuality: isRetry ? _nativeActiveQuality : null,
+      ),
+      checkAutoplay: checkAutoplay,
+    );
+
+    try {
+      final ResolvedStreamSource resolved = await _gateway.resolveStreamSource(
+        trackId: track.id,
+        mode: mode,
+        excludeClients: excludeClients,
+      );
+      if (_disposed || gen != _nativePlaybackGeneration) {
+        return false;
+      }
+
+      _nativeWinningClient = resolved.winningClient;
+      _nativeActiveCodec = resolved.codec;
+      _nativeActiveQuality = resolved.quality;
+      _nativeErrorMessage = null;
+
+      await _audioPlayer.loadAndPlay(
+        url: resolved.url,
+        headers: _headersToMap(resolved.headers),
+        startPositionMs: safeStartMs,
+        metadata: track,
+        mimeType: resolved.mimeType,
+      );
+      return true;
+    } catch (error) {
+      if (_disposed || gen != _nativePlaybackGeneration) {
+        return false;
+      }
+      debugPrint(
+        '[Flumusic] native resolve/load failed: ${sanitizeErrorForLog(error)}',
+      );
+      _nativeErrorMessage = isRetry
+          ? formatPlaybackErrorKind(PlaybackErrorKind.streamExpired)
+          : formatPlaybackError(
+              error,
+              fallback: formatPlaybackErrorKind(
+                PlaybackErrorKind.sourceResolutionFailed,
+              ),
+            );
+      _handlePlaybackStateUpdate(
+        _buildNativePlaybackState(
+          status: PlaybackStatus.error,
+          currentTrack: track,
+          positionMs: BigInt.from(safeStartMs),
+          bufferedMs: BigInt.zero,
+          durationMs: initialDurationMs,
+          activeCodec: _nativeActiveCodec,
+          activeQuality: _nativeActiveQuality,
+        ),
+        checkAutoplay: false,
+      );
+      return false;
+    }
+  }
+
+  void _handleNativeAudioEvent(NativeAudioPlayerEvent event) {
+    if (_disposed) return;
+
+    final Track? currentTrack = _playbackState.currentTrack;
+    final PlaybackStatus prevStatus = _playbackState.status;
+
+    if (event.status == PlaybackStatus.error &&
+        event.httpStatusCode == 403 &&
+        !_nativeRetried403 &&
+        currentTrack != null) {
+      _nativeRetried403 = true;
+      final List<String> exclude = _nativeWinningClient != null
+          ? <String>[_nativeWinningClient!]
+          : const <String>[];
+      final int resumePosMs = event.positionMs > 0
+          ? event.positionMs
+          : _playbackState.positionMs.toInt();
+      unawaited(
+        _nativeResolveAndLoad(
+          track: currentTrack,
+          mode: _activeMediaMode,
+          startPositionMs: resumePosMs,
+          excludeClients: exclude,
+          isRetry: true,
+          checkAutoplay: false,
+        ),
+      );
+      return;
+    }
+
+    if (event.status == PlaybackStatus.error) {
+      _nativeErrorMessage = event.httpStatusCode == 403
+          ? formatPlaybackErrorKind(PlaybackErrorKind.streamExpired)
+          : (event.errorMessage ?? defaultPlaybackErrorMessage);
+    } else if (event.status == PlaybackStatus.playing) {
+      _nativeErrorMessage = null;
+    }
+
+    final BigInt effectiveDurationMs = event.durationMs > 0
+        ? BigInt.from(event.durationMs)
+        : (_playbackState.durationMs > BigInt.zero
+            ? _playbackState.durationMs
+            : (currentTrack?.durationMs ?? BigInt.zero));
+
+    final PlaybackState nextState = _buildNativePlaybackState(
+      status: event.status,
+      currentTrack: currentTrack,
+      positionMs: BigInt.from(event.positionMs),
+      bufferedMs: BigInt.from(event.bufferedMs),
+      durationMs: effectiveDurationMs,
+      activeCodec: _nativeActiveCodec,
+      activeQuality: _nativeActiveQuality,
+    );
+
+    _handlePlaybackStateUpdate(nextState, checkAutoplay: false);
+
+    if (event.status == PlaybackStatus.ended &&
+        prevStatus != PlaybackStatus.ended &&
+        currentTrack != null) {
+      if (_playbackState.repeatMode == RepeatMode.one) {
+        unawaited(_restartCurrentTrackNative());
+      } else {
+        unawaited(_autoAdvanceAfterEnded());
+      }
+    }
+  }
+
+  Future<void> _restartCurrentTrackNative() async {
+    await seekTo(BigInt.zero);
+    await _audioPlayer.play();
+  }
+
+  Future<void> _autoAdvanceAfterEnded() async {
+    final int? targetIndex = _computeAdjacentQueueIndex(1);
+    if (targetIndex != null) {
+      await nextTrack();
+    } else {
+      unawaited(_maybePreloadAutoplay());
+    }
+  }
+
+  int? _computeAdjacentQueueIndex(int delta) {
+    final int length = _queue.items.length;
+    if (length == 0) return null;
+
+    final int currentIdx = (_queue.currentIndex?.toInt() ?? 0).clamp(0, length - 1);
+    final bool useShuffle = _playbackState.shuffleEnabled &&
+        _queue.shuffleOrder.length == length;
+
+    if (useShuffle) {
+      int orderPos = 0;
+      for (int i = 0; i < length; i++) {
+        if (_queue.shuffleOrder[i].toInt() == currentIdx) {
+          orderPos = i;
+          break;
+        }
+      }
+      final int nextOrderPos = orderPos + delta;
+      if (nextOrderPos >= 0 && nextOrderPos < length) {
+        return _queue.shuffleOrder[nextOrderPos].toInt();
+      }
+      if (_playbackState.repeatMode == RepeatMode.all) {
+        final int wrappedPos = delta > 0 ? 0 : length - 1;
+        return _queue.shuffleOrder[wrappedPos].toInt();
+      }
+      return null;
+    }
+
+    final int candidate = currentIdx + delta;
+    if (candidate >= 0 && candidate < length) {
+      return candidate;
+    }
+    if (_playbackState.repeatMode == RepeatMode.all) {
+      return delta > 0 ? 0 : length - 1;
+    }
+    return null;
+  }
+
+  Future<void> _nativeSelectQueueIndex(
+    int targetIndex, {
+    required PlaybackMediaMode mode,
+    required String? videoThumbnailUrl,
+  }) async {
+    if (targetIndex < 0 || targetIndex >= _queue.items.length) return;
+    final AudioQueue updatedQueue = AudioQueue(
+      items: _queue.items,
+      currentIndex: BigInt.from(targetIndex),
+      repeatMode: _queue.repeatMode,
+      shuffleEnabled: _queue.shuffleEnabled,
+      shuffleOrder: _queue.shuffleOrder,
+    );
+    _queue = updatedQueue;
+    _queueState =
+        _queue.items.isEmpty ? FlumusicViewState.empty : FlumusicViewState.active;
+    try {
+      await _gateway.loadQueue(queue: updatedQueue);
+    } catch (error) {
+      debugPrint(
+        '[Flumusic] loadQueue sync failed: ${sanitizeErrorForLog(error)}',
+      );
+    }
+
+    final Track track = _queue.items[targetIndex];
+    _activeMediaMode = mode;
+    _videoPreviewThumbnailUrl =
+        mode == PlaybackMediaMode.video ? videoThumbnailUrl : null;
+    _mediaModeNotice = null;
+
+    final bool ok = await _nativeResolveAndLoad(
+      track: track,
+      mode: mode,
+      startPositionMs: 0,
+      checkAutoplay: false,
+    );
+    if (ok) {
+      await _gateway.recordPlay(
+        track: track,
+        playedAtEpochMs: BigInt.from(DateTime.now().millisecondsSinceEpoch),
+      );
+      await _refreshHistory();
+      _safeNotify();
     }
   }
 
@@ -654,21 +994,49 @@ class FlumusicController extends ChangeNotifier {
         mode == PlaybackMediaMode.video ? videoThumbnailUrl : null;
     _mediaModeNotice = null;
     try {
-      final PlaybackState state = await _gateway.playTrack(track: track);
-      _playbackDiscontinuity++;
-      _activeMediaMode = mode;
-      _videoPreviewThumbnailUrl =
-          mode == PlaybackMediaMode.video ? videoThumbnailUrl : null;
-      _handlePlaybackStateUpdate(state, checkAutoplay: false);
-      await _gateway.recordPlay(
-        track: track,
-        playedAtEpochMs: BigInt.from(DateTime.now().millisecondsSinceEpoch),
-      );
-      await Future.wait<void>(<Future<void>>[
-        _refreshQueue(),
-        _refreshHistory(),
-      ]);
-      _safeNotify();
+      if (_useNativeAudioPlayer) {
+        final AudioQueue queue = await _gateway.selectQueueTracks(
+          tracks: <Track>[track],
+          startIndex: 0,
+        );
+        _queue = queue;
+        _queueState = _queue.items.isEmpty
+            ? FlumusicViewState.empty
+            : FlumusicViewState.active;
+        _activeMediaMode = mode;
+        _videoPreviewThumbnailUrl =
+            mode == PlaybackMediaMode.video ? videoThumbnailUrl : null;
+        final bool ok = await _nativeResolveAndLoad(
+          track: track,
+          mode: mode,
+          startPositionMs: 0,
+          checkAutoplay: false,
+        );
+        if (ok) {
+          await _gateway.recordPlay(
+            track: track,
+            playedAtEpochMs: BigInt.from(DateTime.now().millisecondsSinceEpoch),
+          );
+          await _refreshHistory();
+          _safeNotify();
+        }
+      } else {
+        final PlaybackState state = await _gateway.playTrack(track: track);
+        _playbackDiscontinuity++;
+        _activeMediaMode = mode;
+        _videoPreviewThumbnailUrl =
+            mode == PlaybackMediaMode.video ? videoThumbnailUrl : null;
+        _handlePlaybackStateUpdate(state, checkAutoplay: false);
+        await _gateway.recordPlay(
+          track: track,
+          playedAtEpochMs: BigInt.from(DateTime.now().millisecondsSinceEpoch),
+        );
+        await Future.wait<void>(<Future<void>>[
+          _refreshQueue(),
+          _refreshHistory(),
+        ]);
+        _safeNotify();
+      }
     } catch (_) {
       if (_pendingMediaModeTrackId == track.id) {
         _pendingMediaModeTrackId = null;
@@ -690,21 +1058,46 @@ class FlumusicController extends ChangeNotifier {
     _videoPreviewThumbnailUrl = null;
     _mediaModeNotice = null;
     try {
-      final PlaybackState state = await _gateway.playTracks(
-        tracks: tracks,
-        startIndex: clampedIndex,
-      );
-      _playbackDiscontinuity++;
-      _handlePlaybackStateUpdate(state, checkAutoplay: false);
-      await _gateway.recordPlay(
-        track: tracks[clampedIndex],
-        playedAtEpochMs: BigInt.from(DateTime.now().millisecondsSinceEpoch),
-      );
-      await Future.wait<void>(<Future<void>>[
-        _refreshQueue(),
-        _refreshHistory(),
-      ]);
-      _safeNotify();
+      if (_useNativeAudioPlayer) {
+        final AudioQueue queue = await _gateway.selectQueueTracks(
+          tracks: tracks,
+          startIndex: clampedIndex,
+        );
+        _queue = queue;
+        _queueState = _queue.items.isEmpty
+            ? FlumusicViewState.empty
+            : FlumusicViewState.active;
+        final bool ok = await _nativeResolveAndLoad(
+          track: tracks[clampedIndex],
+          mode: PlaybackMediaMode.song,
+          startPositionMs: 0,
+          checkAutoplay: false,
+        );
+        if (ok) {
+          await _gateway.recordPlay(
+            track: tracks[clampedIndex],
+            playedAtEpochMs: BigInt.from(DateTime.now().millisecondsSinceEpoch),
+          );
+          await _refreshHistory();
+          _safeNotify();
+        }
+      } else {
+        final PlaybackState state = await _gateway.playTracks(
+          tracks: tracks,
+          startIndex: clampedIndex,
+        );
+        _playbackDiscontinuity++;
+        _handlePlaybackStateUpdate(state, checkAutoplay: false);
+        await _gateway.recordPlay(
+          track: tracks[clampedIndex],
+          playedAtEpochMs: BigInt.from(DateTime.now().millisecondsSinceEpoch),
+        );
+        await Future.wait<void>(<Future<void>>[
+          _refreshQueue(),
+          _refreshHistory(),
+        ]);
+        _safeNotify();
+      }
     } finally {
       _inQueueTransition = false;
     }
@@ -716,10 +1109,14 @@ class FlumusicController extends ChangeNotifier {
     final List<Track> shuffled = List<Track>.from(tracks)..shuffle(Random());
     await playTracks(shuffled, startIndex: 0);
     if (!_playbackState.shuffleEnabled) {
-      final PlaybackState state = await _gateway.setShuffle(enabled: true);
-      _handlePlaybackStateUpdate(state, checkAutoplay: false);
-      await _refreshQueue();
-      _safeNotify();
+      if (_useNativeAudioPlayer) {
+        await toggleShuffle();
+      } else {
+        final PlaybackState state = await _gateway.setShuffle(enabled: true);
+        _handlePlaybackStateUpdate(state, checkAutoplay: false);
+        await _refreshQueue();
+        _safeNotify();
+      }
     }
   }
 
@@ -790,6 +1187,89 @@ class FlumusicController extends ChangeNotifier {
     _inQueueTransition = true;
     _pendingMediaModeTrackId = counterpart.track.id;
     try {
+      if (_useNativeAudioPlayer) {
+        final int gen = ++_nativePlaybackGeneration;
+        final ResolvedStreamSource resolved =
+            await _gateway.resolveStreamSource(
+          trackId: counterpart.track.id,
+          mode: targetMode,
+        );
+        if (_disposed || gen != _nativePlaybackGeneration) {
+          return false;
+        }
+
+        final List<Track> updatedItems = List<Track>.from(_queue.items);
+        final int? rawIdx = _queue.currentIndex?.toInt();
+        final BigInt? newCurrentIndex;
+        if (rawIdx != null && rawIdx >= 0 && rawIdx < updatedItems.length) {
+          updatedItems[rawIdx] = counterpart.track;
+          newCurrentIndex = BigInt.from(rawIdx);
+        } else {
+          updatedItems
+            ..clear()
+            ..add(counterpart.track);
+          newCurrentIndex = BigInt.zero;
+        }
+        final AudioQueue updatedQueue = AudioQueue(
+          items: updatedItems,
+          currentIndex: newCurrentIndex,
+          repeatMode: _queue.repeatMode,
+          shuffleEnabled: _queue.shuffleEnabled,
+          shuffleOrder: _queue.shuffleOrder,
+        );
+        _queue = updatedQueue;
+        _queueState = _queue.items.isEmpty
+            ? FlumusicViewState.empty
+            : FlumusicViewState.active;
+        try {
+          await _gateway.loadQueue(queue: updatedQueue);
+        } catch (error) {
+          debugPrint(
+            '[Flumusic] switchMediaMode loadQueue sync failed: ${sanitizeErrorForLog(error)}',
+          );
+        }
+
+        _nativeWinningClient = resolved.winningClient;
+        _nativeRetried403 = false;
+        _nativeActiveCodec = resolved.codec;
+        _nativeActiveQuality = resolved.quality;
+        _nativeErrorMessage = null;
+
+        _playbackDiscontinuity++;
+        _activeMediaMode = targetMode;
+        _videoPreviewThumbnailUrl = targetMode == PlaybackMediaMode.video
+            ? (counterpart.videoThumbnailUrl ??
+                _resolveVideoThumbnailUrl(counterpart.track))
+            : null;
+        _mediaModeNotice = null;
+
+        final BigInt nextDuration = resolved.durationMs > BigInt.zero
+            ? resolved.durationMs
+            : counterpart.track.durationMs;
+        _handlePlaybackStateUpdate(
+          _buildNativePlaybackState(
+            status: PlaybackStatus.loading,
+            currentTrack: counterpart.track,
+            positionMs: savedPositionMs,
+            bufferedMs: BigInt.zero,
+            durationMs: nextDuration,
+            queueIndex: newCurrentIndex,
+            activeCodec: _nativeActiveCodec,
+            activeQuality: _nativeActiveQuality,
+          ),
+          checkAutoplay: false,
+        );
+
+        await _audioPlayer.loadAndPlay(
+          url: resolved.url,
+          headers: _headersToMap(resolved.headers),
+          startPositionMs: savedPositionMs.toInt(),
+          metadata: counterpart.track,
+          mimeType: resolved.mimeType,
+        );
+        return true;
+      }
+
       final PlaybackState nextState =
           await _gateway.playTrack(track: counterpart.track);
       _playbackDiscontinuity++;
@@ -835,11 +1315,35 @@ class FlumusicController extends ChangeNotifier {
   }
 
   Future<void> play() async {
+    if (_useNativeAudioPlayer) {
+      final PlaybackStatus status = _playbackState.status;
+      final Track? current = _playbackState.currentTrack;
+      if ((status == PlaybackStatus.error ||
+              status == PlaybackStatus.ended ||
+              status == PlaybackStatus.idle) &&
+          current != null) {
+        final int startPosMs =
+            status == PlaybackStatus.ended ? 0 : _playbackState.positionMs.toInt();
+        await _nativeResolveAndLoad(
+          track: current,
+          mode: _activeMediaMode,
+          startPositionMs: startPosMs,
+          checkAutoplay: false,
+        );
+        return;
+      }
+      await _audioPlayer.play();
+      return;
+    }
     final PlaybackState state = await _gateway.play();
     _handlePlaybackStateUpdate(state);
   }
 
   Future<void> pause() async {
+    if (_useNativeAudioPlayer) {
+      await _audioPlayer.pause();
+      return;
+    }
     final PlaybackState state = await _gateway.pause();
     _handlePlaybackStateUpdate(state);
   }
@@ -857,11 +1361,21 @@ class FlumusicController extends ChangeNotifier {
     }
     _inQueueTransition = true;
     try {
-      final PlaybackState state = await _gateway.next();
-      _playbackDiscontinuity++;
-      _handlePlaybackStateUpdate(state, checkAutoplay: false);
-      await _refreshQueue();
-      _safeNotify();
+      if (_useNativeAudioPlayer) {
+        final int? targetIndex = _computeAdjacentQueueIndex(1);
+        if (targetIndex == null) return;
+        await _nativeSelectQueueIndex(
+          targetIndex,
+          mode: PlaybackMediaMode.song,
+          videoThumbnailUrl: null,
+        );
+      } else {
+        final PlaybackState state = await _gateway.next();
+        _playbackDiscontinuity++;
+        _handlePlaybackStateUpdate(state, checkAutoplay: false);
+        await _refreshQueue();
+        _safeNotify();
+      }
     } finally {
       _inQueueTransition = false;
     }
@@ -869,6 +1383,25 @@ class FlumusicController extends ChangeNotifier {
   }
 
   Future<void> previousTrack() async {
+    if (_useNativeAudioPlayer) {
+      if (_queue.items.isEmpty) return;
+      if (_playbackState.positionMs > BigInt.from(3000)) {
+        await seekTo(BigInt.zero);
+        return;
+      }
+      final int targetIndex = _computeAdjacentQueueIndex(-1) ?? 0;
+      _inQueueTransition = true;
+      try {
+        await _nativeSelectQueueIndex(
+          targetIndex,
+          mode: PlaybackMediaMode.song,
+          videoThumbnailUrl: null,
+        );
+      } finally {
+        _inQueueTransition = false;
+      }
+      return;
+    }
     final PlaybackState state = await _gateway.previous();
     _playbackDiscontinuity++;
     _handlePlaybackStateUpdate(state);
@@ -877,12 +1410,81 @@ class FlumusicController extends ChangeNotifier {
   }
 
   Future<void> seekTo(BigInt positionMs) async {
+    if (_useNativeAudioPlayer) {
+      final BigInt clamped = positionMs < BigInt.zero
+          ? BigInt.zero
+          : (_playbackState.durationMs > BigInt.zero &&
+                  positionMs > _playbackState.durationMs
+              ? _playbackState.durationMs
+              : positionMs);
+      _playbackDiscontinuity++;
+      _handlePlaybackStateUpdate(
+        _buildNativePlaybackState(
+          status: _playbackState.status,
+          currentTrack: _playbackState.currentTrack,
+          positionMs: clamped,
+          bufferedMs: _playbackState.bufferedMs,
+          durationMs: _playbackState.durationMs,
+          activeCodec: _nativeActiveCodec,
+          activeQuality: _nativeActiveQuality,
+        ),
+        checkAutoplay: false,
+      );
+      await _audioPlayer.seekTo(clamped.toInt());
+      return;
+    }
     final PlaybackState state = await _gateway.seek(positionMs: positionMs);
     _playbackDiscontinuity++;
     _handlePlaybackStateUpdate(state);
   }
 
   Future<void> toggleShuffle() async {
+    if (_useNativeAudioPlayer) {
+      final bool enabled = !_playbackState.shuffleEnabled;
+      final int length = _queue.items.length;
+      final Uint64List order;
+      if (enabled && length > 0) {
+        final int currentIdx =
+            (_queue.currentIndex?.toInt() ?? 0).clamp(0, length - 1);
+        final List<int> remaining = <int>[
+          for (int i = 0; i < length; i++)
+            if (i != currentIdx) i,
+        ]..shuffle(Random());
+        order = Uint64List.fromList(<int>[currentIdx, ...remaining]);
+      } else {
+        order = Uint64List(0);
+      }
+      final AudioQueue updatedQueue = AudioQueue(
+        items: _queue.items,
+        currentIndex: _queue.currentIndex,
+        repeatMode: _queue.repeatMode,
+        shuffleEnabled: enabled,
+        shuffleOrder: order,
+      );
+      _queue = updatedQueue;
+      _handlePlaybackStateUpdate(
+        _buildNativePlaybackState(
+          status: _playbackState.status,
+          currentTrack: _playbackState.currentTrack,
+          positionMs: _playbackState.positionMs,
+          bufferedMs: _playbackState.bufferedMs,
+          durationMs: _playbackState.durationMs,
+          shuffleEnabled: enabled,
+          activeCodec: _nativeActiveCodec,
+          activeQuality: _nativeActiveQuality,
+        ),
+        checkAutoplay: false,
+      );
+      try {
+        await _gateway.loadQueue(queue: updatedQueue);
+      } catch (error) {
+        debugPrint(
+          '[Flumusic] toggleShuffle loadQueue sync failed: ${sanitizeErrorForLog(error)}',
+        );
+      }
+      _safeNotify();
+      return;
+    }
     final PlaybackState state =
         await _gateway.setShuffle(enabled: !_playbackState.shuffleEnabled);
     _handlePlaybackStateUpdate(state);
@@ -896,6 +1498,38 @@ class FlumusicController extends ChangeNotifier {
       RepeatMode.all => RepeatMode.one,
       RepeatMode.one => RepeatMode.off,
     };
+    if (_useNativeAudioPlayer) {
+      final AudioQueue updatedQueue = AudioQueue(
+        items: _queue.items,
+        currentIndex: _queue.currentIndex,
+        repeatMode: nextMode,
+        shuffleEnabled: _queue.shuffleEnabled,
+        shuffleOrder: _queue.shuffleOrder,
+      );
+      _queue = updatedQueue;
+      _handlePlaybackStateUpdate(
+        _buildNativePlaybackState(
+          status: _playbackState.status,
+          currentTrack: _playbackState.currentTrack,
+          positionMs: _playbackState.positionMs,
+          bufferedMs: _playbackState.bufferedMs,
+          durationMs: _playbackState.durationMs,
+          repeatMode: nextMode,
+          activeCodec: _nativeActiveCodec,
+          activeQuality: _nativeActiveQuality,
+        ),
+        checkAutoplay: false,
+      );
+      try {
+        await _gateway.loadQueue(queue: updatedQueue);
+      } catch (error) {
+        debugPrint(
+          '[Flumusic] cycleRepeatMode loadQueue sync failed: ${sanitizeErrorForLog(error)}',
+        );
+      }
+      _safeNotify();
+      return;
+    }
     final PlaybackState state = await _gateway.setRepeatMode(mode: nextMode);
     _handlePlaybackStateUpdate(state);
     await _refreshQueue();
@@ -1577,6 +2211,7 @@ class FlumusicController extends ChangeNotifier {
     _deferredMetadataTimer?.cancel();
     _positionMsNotifier.dispose();
     unawaited(_playbackSub?.cancel());
+    unawaited(_nativeAudioSub?.cancel());
     unawaited(_bridgeEventsSub?.cancel());
     super.dispose();
   }

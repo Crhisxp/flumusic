@@ -7,20 +7,21 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use flumusic_core::domain::{
-    LyricsKind, LyricsLine, LyricsPayload, LyricsSource, LyricsWord, MusicSearchFilter,
-    MusicSearchItemKind, PlaybackError, PlaybackMediaMode, ProviderId, SearchResult, StreamSource,
-    Track, TrackId,
+    AudioCodec, AudioQuality, LyricsKind, LyricsLine, LyricsPayload, LyricsSource, LyricsWord,
+    MusicSearchFilter, MusicSearchItemKind, PlaybackError, PlaybackMediaMode, PlaybackStatus,
+    ProviderId, SearchResult, StreamSource, Track, TrackId,
 };
 use flumusic_core::providers::{
-    AudioSourceProvider, CompositeLyricsProvider, HttpClient, HttpRequest, HttpResponse,
-    LyricsProvider, RustlsHttpClient,
+    set_stream_ip_mode, set_stream_winning_client, AudioSourceProvider, CompositeLyricsProvider,
+    HttpClient, HttpRequest, HttpResponse, IpMode, LyricsProvider, RustlsHttpClient,
 };
 use flumusic_core::storage::{MetadataSyncProvider, SqliteMetadataStore, LYRICS_CACHE_TTL_MS};
 use flumusic_ffi::api::{
-    fetch_album_detail, fetch_artist_detail, fetch_autoplay_suggestions, fetch_lyrics,
-    get_lyrics_offset_ms, import_playlist_from_url, is_autoplay_enabled, list_playlists,
-    record_autoplay_skip, record_track_listen_progress, resolve_track_artwork,
-    resolve_track_counterpart, search_music, set_autoplay_enabled, set_lyrics_offset_ms,
+    current_playback_state, fetch_album_detail, fetch_artist_detail, fetch_autoplay_suggestions,
+    fetch_lyrics, get_lyrics_offset_ms, import_playlist_from_url, is_autoplay_enabled,
+    list_playlists, record_autoplay_skip, record_track_listen_progress, resolve_stream_source,
+    resolve_track_artwork, resolve_track_counterpart, search_music, select_queue_tracks,
+    set_autoplay_enabled, set_lyrics_offset_ms,
 };
 use flumusic_ffi::runtime::{
     with_runtime_result, FfiRuntime, MAX_CONCURRENT_LYRICS, MAX_CONCURRENT_SEARCHES,
@@ -1211,4 +1212,226 @@ fn runtime_default_three_provider_cascade_falls_back_to_kugou_enhanced() {
     let words = payload.lines[0].words.as_ref().unwrap();
     assert_eq!(words[0].text, "Hello ");
     assert_eq!(words[1].text, "world");
+}
+
+struct MockStreamResolverProvider {
+    resolve_calls: AtomicUsize,
+    excluded_calls: Mutex<Vec<Vec<String>>>,
+}
+
+impl MockStreamResolverProvider {
+    fn new() -> Self {
+        Self {
+            resolve_calls: AtomicUsize::new(0),
+            excluded_calls: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl AudioSourceProvider for MockStreamResolverProvider {
+    fn provider_id(&self) -> ProviderId {
+        ProviderId::YouTube
+    }
+
+    fn search(&self, _query: &str) -> Result<SearchResult, PlaybackError> {
+        Ok(SearchResult {
+            tracks: Vec::new(),
+            artists: Vec::new(),
+            albums: Vec::new(),
+        })
+    }
+
+    fn resolve_stream(&self, track_id: &TrackId) -> Result<StreamSource, PlaybackError> {
+        self.resolve_calls.fetch_add(1, Ordering::SeqCst);
+        let mut source = StreamSource {
+            track_id: track_id.clone(),
+            uri: format!(
+                "https://cdn.example/{}/android_vr.m4a",
+                track_id.external_id
+            ),
+            codec: AudioCodec::Aac,
+            quality: AudioQuality::High,
+            bitrate_kbps: 192,
+            sample_rate_hz: 44_100,
+            channels: 2,
+            headers: vec![
+                ("User-Agent".to_string(), "AndroidVR-UA".to_string()),
+                ("X-Flumusic-Custom".to_string(), "internal".to_string()),
+            ],
+            expires_at_epoch_ms: Some(1_900_000_000_000),
+            is_local: false,
+        };
+        set_stream_ip_mode(&mut source, IpMode::Auto);
+        set_stream_winning_client(&mut source, "ANDROID_VR");
+        Ok(source)
+    }
+
+    fn resolve_stream_excluding(
+        &self,
+        track_id: &TrackId,
+        excluded_clients: &[&str],
+    ) -> Result<StreamSource, PlaybackError> {
+        self.excluded_calls.lock().unwrap().push(
+            excluded_clients
+                .iter()
+                .map(|client| (*client).to_string())
+                .collect(),
+        );
+        let mut source = StreamSource {
+            track_id: track_id.clone(),
+            uri: format!("https://cdn.example/{}/visionos.webm", track_id.external_id),
+            codec: AudioCodec::Opus,
+            quality: AudioQuality::High,
+            bitrate_kbps: 160,
+            sample_rate_hz: 48_000,
+            channels: 2,
+            headers: vec![
+                ("User-Agent".to_string(), "VisionOS-UA".to_string()),
+                (
+                    "Origin".to_string(),
+                    "https://music.youtube.com".to_string(),
+                ),
+                (
+                    "Referer".to_string(),
+                    "https://music.youtube.com/".to_string(),
+                ),
+            ],
+            expires_at_epoch_ms: Some(1_900_000_000_500),
+            is_local: false,
+        };
+        set_stream_ip_mode(&mut source, IpMode::ForceIpv4);
+        set_stream_winning_client(&mut source, "VISIONOS");
+        Ok(source)
+    }
+}
+
+#[test]
+fn ffi_api_select_queue_tracks_and_resolve_stream_source_do_not_open_audio_backend() {
+    let _guard = GLOBAL_API_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    let db = TempDbPath::new("exo_resolve_and_queue");
+    let store: Arc<dyn MetadataSyncProvider> =
+        Arc::new(SqliteMetadataStore::open_file(db.as_str()).unwrap());
+    let resolver = Arc::new(MockStreamResolverProvider::new());
+    let audio: Arc<dyn AudioSourceProvider> = resolver.clone();
+    let lyrics: Arc<dyn LyricsProvider> = Arc::new(CountingLyricsProvider::new(Duration::ZERO));
+
+    with_runtime_result(|rt| {
+        rt.configure_providers(store, audio, lyrics);
+        Ok(())
+    })
+    .unwrap();
+
+    let opens_before = with_runtime_result(|rt| Ok(rt.backend_open_count())).unwrap();
+    assert_eq!(opens_before, 0);
+
+    let mut t1 = sample_track("exo-1", "First Exo Track");
+    t1.duration_ms = 145_000;
+    let mut t2 = sample_track("exo-2", "Second Exo Track");
+    t2.duration_ms = 242_000;
+
+    // Invalid queue selection fails cleanly without opening audio backend
+    let invalid_err = select_queue_tracks(vec![t1.clone()], 3).unwrap_err();
+    assert!(matches!(
+        invalid_err,
+        PlaybackError::InvalidQueueIndex {
+            requested: 3,
+            queue_len: 1,
+            ..
+        }
+    ));
+    assert_eq!(
+        with_runtime_result(|rt| Ok(rt.backend_open_count())).unwrap(),
+        0
+    );
+
+    // Select queue tracks updates queue, state (Loading), and radio seed without opening backend
+    let queue = select_queue_tracks(vec![t1.clone(), t2.clone()], 1).unwrap();
+    assert_eq!(queue.items.len(), 2);
+    assert_eq!(queue.current_index, Some(1));
+    assert_eq!(queue.current_track().map(|track| &track.id), Some(&t2.id));
+
+    let state = current_playback_state().unwrap();
+    assert_eq!(state.status, PlaybackStatus::Loading);
+    assert_eq!(state.current_track.as_ref().map(|t| &t.id), Some(&t2.id));
+    assert_eq!(state.duration_ms, 242_000);
+    assert_eq!(
+        with_runtime_result(|rt| Ok(rt.radio_session().seed_track().map(|t| t.id.clone())))
+            .unwrap(),
+        Some(t2.id.clone())
+    );
+    assert_eq!(
+        with_runtime_result(|rt| Ok(rt.backend_open_count())).unwrap(),
+        0
+    );
+
+    // 1. Primary stream resolution (empty exclude_clients -> resolve_stream)
+    let resolved =
+        resolve_stream_source(t2.id.clone(), PlaybackMediaMode::Song, Vec::new()).unwrap();
+    assert_eq!(resolver.resolve_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(resolved.track_id, t2.id);
+    assert_eq!(resolved.url, "https://cdn.example/exo-2/android_vr.m4a");
+    assert_eq!(resolved.mime_type, "audio/mp4");
+    assert_eq!(resolved.codec, AudioCodec::Aac);
+    assert_eq!(resolved.duration_ms, 242_000);
+    assert_eq!(resolved.winning_client.as_deref(), Some("ANDROID_VR"));
+    assert_eq!(
+        resolved.headers,
+        vec![("User-Agent".to_string(), "AndroidVR-UA".to_string())]
+    );
+    assert_eq!(
+        with_runtime_result(|rt| Ok(rt.backend_open_count())).unwrap(),
+        0
+    );
+
+    // 2. Retry after HTTP 403 excluding winning client -> resolve_stream_excluding
+    let retried = resolve_stream_source(
+        t2.id.clone(),
+        PlaybackMediaMode::Video,
+        vec!["ANDROID_VR".to_string()],
+    )
+    .unwrap();
+    assert_eq!(
+        *resolver.excluded_calls.lock().unwrap(),
+        vec![vec!["ANDROID_VR".to_string()]]
+    );
+    assert_eq!(retried.url, "https://cdn.example/exo-2/visionos.webm");
+    assert_eq!(retried.mime_type, "audio/webm");
+    assert_eq!(retried.codec, AudioCodec::Opus);
+    assert_eq!(retried.duration_ms, 242_000);
+    assert_eq!(retried.winning_client.as_deref(), Some("VISIONOS"));
+    assert_eq!(
+        retried.headers,
+        vec![
+            ("User-Agent".to_string(), "VisionOS-UA".to_string()),
+            (
+                "Origin".to_string(),
+                "https://music.youtube.com".to_string()
+            ),
+            (
+                "Referer".to_string(),
+                "https://music.youtube.com/".to_string()
+            ),
+        ]
+    );
+    assert_eq!(
+        with_runtime_result(|rt| Ok(rt.backend_open_count())).unwrap(),
+        0
+    );
+
+    // 3. Track not in current queue resolves with duration_ms == 0 and still 0 backend opens
+    let unqueued_id = TrackId {
+        provider: ProviderId::YouTube,
+        external_id: "exo-unqueued".to_string(),
+    };
+    let unqueued =
+        resolve_stream_source(unqueued_id.clone(), PlaybackMediaMode::Song, Vec::new()).unwrap();
+    assert_eq!(unqueued.track_id, unqueued_id);
+    assert_eq!(unqueued.duration_ms, 0);
+    assert_eq!(
+        with_runtime_result(|rt| Ok(rt.backend_open_count())).unwrap(),
+        0
+    );
 }

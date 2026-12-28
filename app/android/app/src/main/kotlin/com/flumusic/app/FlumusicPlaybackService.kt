@@ -153,8 +153,9 @@ class FlumusicPlaybackService : Service() {
         artworkUrl = intent.getStringExtra("artworkUrl") ?: ""
         isPlaying = intent.getBooleanExtra("isPlaying", false)
         status = intent.getStringExtra("status") ?: if (isPlaying) "Playing" else "Paused"
+        val manageAudioFocus = intent.getBooleanExtra("manageAudioFocus", true)
 
-        updateWakeLockAndFocus(status)
+        updateWakeLockAndFocus(status, manageAudioFocus)
         updateMediaSession()
         ServiceCompat.startForeground(
             this, NOTIFICATION_ID, buildNotification(),
@@ -162,17 +163,21 @@ class FlumusicPlaybackService : Service() {
         )
     }
 
-    private fun updateWakeLockAndFocus(s: String) {
+    private fun updateWakeLockAndFocus(s: String, manageAudioFocus: Boolean) {
         mainHandler.removeCallbacks(releaseWakeLock)
         when (s) {
             "Loading", "Buffering", "Playing" -> {
                 if (!wakeLock.isHeld) wakeLock.acquire()
-                requestAudioFocusInternal()
+                if (manageAudioFocus) {
+                    requestAudioFocusInternal()
+                }
             }
             "Paused" -> mainHandler.postDelayed(releaseWakeLock, WAKE_LOCK_RELEASE_DELAY_MS)
             "Idle", "Ended" -> {
                 mainHandler.postDelayed(releaseWakeLock, WAKE_LOCK_RELEASE_DELAY_MS)
-                abandonAudioFocusInternal()
+                if (manageAudioFocus) {
+                    abandonAudioFocusInternal()
+                }
             }
         }
     }

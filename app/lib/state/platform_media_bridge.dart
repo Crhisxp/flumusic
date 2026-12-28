@@ -191,7 +191,10 @@ abstract class PlatformMediaBridge {
 
   Future<bool> isPowerSaveMode();
 
-  Future<void> updatePlaybackProjection(PlaybackState state);
+  Future<void> updatePlaybackProjection(
+    PlaybackState state, {
+    bool manageAudioFocus = true,
+  });
 
   Future<void> stopPlaybackService();
 
@@ -246,7 +249,10 @@ class MethodChannelPlatformMediaBridge implements PlatformMediaBridge {
   }
 
   @override
-  Future<void> updatePlaybackProjection(PlaybackState state) async {
+  Future<void> updatePlaybackProjection(
+    PlaybackState state, {
+    bool manageAudioFocus = true,
+  }) async {
     try {
       await _controlChannel.invokeMethod<void>(
         'updatePlaybackProjection',
@@ -259,6 +265,7 @@ class MethodChannelPlatformMediaBridge implements PlatformMediaBridge {
           'artworkUrl': state.currentTrack?.artworkUrl ?? '',
           'isPlaying': state.status == PlaybackStatus.playing,
           'status': _statusLabel(state.status),
+          'manageAudioFocus': manageAudioFocus,
         },
       );
     } on MissingPluginException {

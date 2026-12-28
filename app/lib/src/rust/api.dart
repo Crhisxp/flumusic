@@ -180,11 +180,29 @@ Future<bool> recordTrackListenProgress(
 Future<PlaybackState> playTrack({required Track track}) =>
     RustLib.instance.api.crateApiPlayTrack(track: track);
 
+/// Resolves a playable media stream and clean HTTP headers for platform-native players
+/// (e.g. Android Media3/ExoPlayer) without starting the local Symphonia/AAudio playback worker.
+///
+/// Releases the global runtime mutex before performing any network I/O.
+Future<ResolvedStreamSource> resolveStreamSource(
+        {required TrackId trackId,
+        required PlaybackMediaMode mode,
+        required List<String> excludeClients}) =>
+    RustLib.instance.api.crateApiResolveStreamSource(
+        trackId: trackId, mode: mode, excludeClients: excludeClients);
+
 /// Replaces the queue with `tracks` starting at `start_index` and starts playback.
 Future<PlaybackState> playTracks(
         {required List<Track> tracks, required int startIndex}) =>
     RustLib.instance.api
         .crateApiPlayTracks(tracks: tracks, startIndex: startIndex);
+
+/// Stops any local producer worker and replaces the queue with `tracks` starting at `start_index`
+/// (resetting the radio session seed) without starting the local Symphonia/AAudio worker.
+Future<AudioQueue> selectQueueTracks(
+        {required List<Track> tracks, required int startIndex}) =>
+    RustLib.instance.api
+        .crateApiSelectQueueTracks(tracks: tracks, startIndex: startIndex);
 
 /// Appends `track` to the end of the queue.
 Future<AudioQueue> addToQueue({required Track track}) =>

@@ -95,6 +95,24 @@ pub struct StreamSource {
     pub is_local: bool,
 }
 
+/// Resolved playable media stream returned to platform-native players (e.g. Android Media3/ExoPlayer)
+/// without starting the local Rust Symphonia/AAudio playback worker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedStreamSource {
+    pub track_id: TrackId,
+    pub url: String,
+    pub mime_type: String,
+    pub headers: Vec<(String, String)>,
+    pub codec: AudioCodec,
+    pub quality: AudioQuality,
+    pub bitrate_kbps: u32,
+    pub sample_rate_hz: u32,
+    pub channels: u16,
+    pub duration_ms: u64,
+    pub expires_at_epoch_ms: Option<u64>,
+    pub winning_client: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LyricsWord {
     pub start_ms: u64,
@@ -409,6 +427,25 @@ mod tests {
         };
         assert_eq!(stream.track_id, track_id);
         assert!(!stream.is_local);
+
+        let resolved = ResolvedStreamSource {
+            track_id: track_id.clone(),
+            url: stream.uri.clone(),
+            mime_type: "audio/webm".to_string(),
+            headers: stream.headers.clone(),
+            codec: stream.codec,
+            quality: stream.quality,
+            bitrate_kbps: stream.bitrate_kbps,
+            sample_rate_hz: stream.sample_rate_hz,
+            channels: stream.channels,
+            duration_ms: 180_000,
+            expires_at_epoch_ms: stream.expires_at_epoch_ms,
+            winning_client: Some("ANDROID_VR".to_string()),
+        };
+        assert_eq!(resolved.track_id, track_id);
+        assert_eq!(resolved.mime_type, "audio/webm");
+        assert_eq!(resolved.duration_ms, 180_000);
+        assert_eq!(resolved.winning_client.as_deref(), Some("ANDROID_VR"));
 
         let word = LyricsWord {
             start_ms: 1000,

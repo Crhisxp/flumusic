@@ -1,4 +1,4 @@
-use crate::domain::{PlaybackError, StreamSource};
+use crate::domain::{AudioCodec, PlaybackError, ResolvedStreamSource, StreamSource};
 
 /// Internal `StreamSource.headers` key carrying the effective [`IpMode`] used to resolve it.
 pub const INTERNAL_IP_MODE_HEADER: &str = "X-Flumusic-Ip-Mode";
@@ -67,6 +67,46 @@ pub fn stream_winning_client(source: &StreamSource) -> Option<&str> {
         .find(|(k, _)| k.eq_ignore_ascii_case(INTERNAL_CLIENT_HEADER))
         .map(|(_, v)| v.trim())
         .filter(|v| !v.is_empty())
+}
+
+/// Maps an [`AudioCodec`] to its canonical MIME type for platform-native media players.
+pub fn mime_type_for_codec(codec: AudioCodec) -> &'static str {
+    match codec {
+        AudioCodec::Aac => "audio/mp4",
+        AudioCodec::Opus => "audio/webm",
+        AudioCodec::Mp3 => "audio/mpeg",
+        AudioCodec::Flac => "audio/flac",
+        AudioCodec::Pcm => "audio/wav",
+    }
+}
+
+impl ResolvedStreamSource {
+    /// Converts a provider [`StreamSource`] into a [`ResolvedStreamSource`] with a mapped MIME type,
+    /// extracted winning InnerTube client, and internal `X-Flumusic-*` headers stripped.
+    pub fn from_stream_source(source: StreamSource, duration_ms: u64) -> Self {
+        let winning_client = stream_winning_client(&source).map(str::to_string);
+        let mime_type = mime_type_for_codec(source.codec).to_string();
+        let headers = source
+            .headers
+            .into_iter()
+            .filter(|(name, _)| !is_internal_stream_header(name))
+            .collect();
+
+        Self {
+            track_id: source.track_id,
+            url: source.uri,
+            mime_type,
+            headers,
+            codec: source.codec,
+            quality: source.quality,
+            bitrate_kbps: source.bitrate_kbps,
+            sample_rate_hz: source.sample_rate_hz,
+            channels: source.channels,
+            duration_ms,
+            expires_at_epoch_ms: source.expires_at_epoch_ms,
+            winning_client,
+        }
+    }
 }
 
 /// Default connection timeout in milliseconds (`ADR-003` §5.2).
@@ -366,6 +406,107 @@ mod tests {
                 .filter(|(k, _)| k.eq_ignore_ascii_case(INTERNAL_CLIENT_HEADER))
                 .count(),
             1
+        );
+    }
+
+    #[test]
+    fn mime_type_for_codec_maps_all_codecs() {
+        assert_eq!(mime_type_for_codec(AudioCodec::Aac), "audio/mp4");
+        assert_eq!(mime_type_for_codec(AudioCodec::Opus), "audio/webm");
+        assert_eq!(mime_type_for_codec(AudioCodec::Mp3), "audio/mpeg");
+        assert_eq!(mime_type_for_codec(AudioCodec::Flac), "audio/flac");
+        assert_eq!(mime_type_for_codec(AudioCodec::Pcm), "audio/wav");
+    }
+
+    #[test]
+    fn resolved_stream_source_strips_internal_headers_and_extracts_winning_client() {
+        use crate::domain::{AudioCodec, AudioQuality, ProviderId, TrackId};
+
+        let track_id = TrackId {
+            provider: ProviderId::YouTube,
+            external_id: "vid-exo".to_string(),
+        };
+        let mut source = StreamSource {
+            track_id: track_id.clone(),
+            uri: "https://cdn.test/videoplayback?id=1".to_string(),
+            codec: AudioCodec::Aac,
+            quality: AudioQuality::High,
+            bitrate_kbps: 256,
+            sample_rate_hz: 44_100,
+            channels: 2,
+            headers: vec![
+                ("User-Agent".to_string(), "Dalvik/2.1.0".to_string()),
+                (
+                    "Origin".to_string(),
+                    "https://music.youtube.com".to_string(),
+                ),
+                (
+                    "Referer".to_string(),
+                    "https://music.youtube.com/".to_string(),
+                ),
+                (" x-flumusic-custom ".to_string(), "secret".to_string()),
+            ],
+            expires_at_epoch_ms: Some(1_800_000_000_000),
+            is_local: false,
+        };
+        set_stream_ip_mode(&mut source, IpMode::ForceIpv4);
+        set_stream_winning_client(&mut source, "WEB_REMIX");
+
+        let resolved = ResolvedStreamSource::from_stream_source(source, 215_000);
+        assert_eq!(resolved.track_id, track_id);
+        assert_eq!(resolved.url, "https://cdn.test/videoplayback?id=1");
+        assert_eq!(resolved.mime_type, "audio/mp4");
+        assert_eq!(resolved.codec, AudioCodec::Aac);
+        assert_eq!(resolved.quality, AudioQuality::High);
+        assert_eq!(resolved.bitrate_kbps, 256);
+        assert_eq!(resolved.sample_rate_hz, 44_100);
+        assert_eq!(resolved.channels, 2);
+        assert_eq!(resolved.duration_ms, 215_000);
+        assert_eq!(resolved.expires_at_epoch_ms, Some(1_800_000_000_000));
+        assert_eq!(resolved.winning_client.as_deref(), Some("WEB_REMIX"));
+        assert_eq!(
+            resolved.headers,
+            vec![
+                ("User-Agent".to_string(), "Dalvik/2.1.0".to_string()),
+                (
+                    "Origin".to_string(),
+                    "https://music.youtube.com".to_string()
+                ),
+                (
+                    "Referer".to_string(),
+                    "https://music.youtube.com/".to_string()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn resolved_stream_source_handles_missing_winning_client() {
+        use crate::domain::{AudioCodec, AudioQuality, ProviderId, TrackId};
+
+        let source = StreamSource {
+            track_id: TrackId {
+                provider: ProviderId::YouTube,
+                external_id: "vid-opus".to_string(),
+            },
+            uri: "https://cdn.test/opus".to_string(),
+            codec: AudioCodec::Opus,
+            quality: AudioQuality::Standard,
+            bitrate_kbps: 128,
+            sample_rate_hz: 48_000,
+            channels: 2,
+            headers: vec![("User-Agent".to_string(), "AndroidVR".to_string())],
+            expires_at_epoch_ms: None,
+            is_local: false,
+        };
+
+        let resolved = ResolvedStreamSource::from_stream_source(source, 0);
+        assert_eq!(resolved.mime_type, "audio/webm");
+        assert_eq!(resolved.duration_ms, 0);
+        assert_eq!(resolved.winning_client, None);
+        assert_eq!(
+            resolved.headers,
+            vec![("User-Agent".to_string(), "AndroidVR".to_string())]
         );
     }
 }

@@ -1,0 +1,256 @@
+import 'dart:async';
+import 'dart:io' show Platform;
+
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/services.dart';
+
+import '../src/rust/third_party/flumusic_core/domain/types.dart';
+
+/// Immutable playback snapshot emitted by the Android Media3/ExoPlayer bridge.
+class NativeAudioPlayerEvent {
+  const NativeAudioPlayerEvent({
+    required this.status,
+    required this.positionMs,
+    required this.bufferedMs,
+    required this.durationMs,
+    this.errorMessage,
+    this.httpStatusCode,
+  });
+
+  final PlaybackStatus status;
+  final int positionMs;
+  final int bufferedMs;
+  final int durationMs;
+  final String? errorMessage;
+  final int? httpStatusCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is NativeAudioPlayerEvent &&
+          runtimeType == other.runtimeType &&
+          status == other.status &&
+          positionMs == other.positionMs &&
+          bufferedMs == other.bufferedMs &&
+          durationMs == other.durationMs &&
+          errorMessage == other.errorMessage &&
+          httpStatusCode == other.httpStatusCode;
+
+  @override
+  int get hashCode => Object.hash(
+        status,
+        positionMs,
+        bufferedMs,
+        durationMs,
+        errorMessage,
+        httpStatusCode,
+      );
+
+  @override
+  String toString() =>
+      'NativeAudioPlayerEvent(status: $status, positionMs: $positionMs, '
+      'bufferedMs: $bufferedMs, durationMs: $durationMs, '
+      'httpStatusCode: $httpStatusCode, errorMessage: $errorMessage)';
+}
+
+/// Parses a raw event map from `com.flumusic.app/audio_engine_events` into a
+/// typed [NativeAudioPlayerEvent], returning `null` for unrecognized payloads.
+NativeAudioPlayerEvent? parseNativeAudioPlayerEvent(dynamic raw) {
+  if (raw is! Map<Object?, Object?>) {
+    return null;
+  }
+
+  final Object? rawStatus = raw['status'];
+  if (rawStatus is! String) {
+    return null;
+  }
+
+  final PlaybackStatus? status = _parsePlaybackStatus(rawStatus);
+  if (status == null) {
+    return null;
+  }
+
+  final int positionMs = _parseNonNegativeInt(raw['positionMs']);
+  final int bufferedMs = _parseNonNegativeInt(raw['bufferedMs']);
+  final int durationMs = _parseNonNegativeInt(raw['durationMs']);
+
+  final Object? rawError = raw['errorMessage'];
+  final String? errorMessage = (rawError is String && rawError.trim().isNotEmpty)
+      ? rawError.trim()
+      : null;
+
+  final int? httpStatusCode = _parseNullableInt(raw['httpStatusCode']);
+
+  return NativeAudioPlayerEvent(
+    status: status,
+    positionMs: positionMs,
+    bufferedMs: bufferedMs,
+    durationMs: durationMs,
+    errorMessage: errorMessage,
+    httpStatusCode: httpStatusCode,
+  );
+}
+
+PlaybackStatus? _parsePlaybackStatus(String raw) {
+  switch (raw.trim().toLowerCase()) {
+    case 'idle':
+      return PlaybackStatus.idle;
+    case 'loading':
+      return PlaybackStatus.loading;
+    case 'buffering':
+      return PlaybackStatus.buffering;
+    case 'playing':
+      return PlaybackStatus.playing;
+    case 'paused':
+      return PlaybackStatus.paused;
+    case 'ended':
+      return PlaybackStatus.ended;
+    case 'error':
+      return PlaybackStatus.error;
+    default:
+      return null;
+  }
+}
+
+int _parseNonNegativeInt(Object? value) {
+  final int parsed = _parseNullableInt(value) ?? 0;
+  return parsed < 0 ? 0 : parsed;
+}
+
+int? _parseNullableInt(Object? value) {
+  if (value is int) return value;
+  if (value is BigInt) return value.toInt();
+  if (value is num) return value.toInt();
+  if (value is String) return int.tryParse(value.trim());
+  return null;
+}
+
+/// Bridge abstraction for platform-native audio playback (Android Media3/ExoPlayer).
+abstract class NativeAudioPlayerBridge {
+  Future<bool> isSupported();
+
+  Future<void> loadAndPlay({
+    required String url,
+    required Map<String, String> headers,
+    required int startPositionMs,
+    required Track metadata,
+    String? mimeType,
+  });
+
+  Future<void> play();
+
+  Future<void> pause();
+
+  Future<void> stop();
+
+  Future<void> seekTo(int positionMs);
+
+  Future<void> setVolume(double volume);
+
+  Stream<NativeAudioPlayerEvent> get events;
+}
+
+/// [NativeAudioPlayerBridge] backed by Flutter platform channels talking to
+/// Android's `FlumusicAudioBridge` (`Media3 / ExoPlayer`).
+class MethodChannelNativeAudioPlayerBridge implements NativeAudioPlayerBridge {
+  MethodChannelNativeAudioPlayerBridge({
+    MethodChannel? methodChannel,
+    EventChannel? eventsChannel,
+    bool? checkPlatformChannelOverride,
+  })  : _methodChannel =
+            methodChannel ?? const MethodChannel('com.flumusic.app/audio_engine'),
+        _eventsChannel = eventsChannel ??
+            const EventChannel('com.flumusic.app/audio_engine_events'),
+        _checkPlatformChannelOverride = checkPlatformChannelOverride;
+
+  final MethodChannel _methodChannel;
+  final EventChannel _eventsChannel;
+  final bool? _checkPlatformChannelOverride;
+
+  @override
+  Future<bool> isSupported() async {
+    final bool shouldProbeChannel =
+        _checkPlatformChannelOverride ?? (!kIsWeb && Platform.isAndroid);
+    if (!shouldProbeChannel) {
+      return false;
+    }
+    try {
+      final bool? supported =
+          await _methodChannel.invokeMethod<bool>('isSupported');
+      return supported ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  @override
+  Future<void> loadAndPlay({
+    required String url,
+    required Map<String, String> headers,
+    required int startPositionMs,
+    required Track metadata,
+    String? mimeType,
+  }) async {
+    await _methodChannel.invokeMethod<void>(
+      'loadAndPlay',
+      <String, Object?>{
+        'url': url,
+        'headers': headers,
+        'startPositionMs': startPositionMs < 0 ? 0 : startPositionMs,
+        'mimeType': mimeType,
+        'metadata': <String, Object?>{
+          'title': metadata.title,
+          'artist': metadata.artist,
+          'album': metadata.album,
+          'artworkUrl': metadata.artworkUrl,
+          'durationMs': metadata.durationMs.toInt(),
+        },
+      },
+    );
+  }
+
+  @override
+  Future<void> play() async {
+    await _methodChannel.invokeMethod<void>('play');
+  }
+
+  @override
+  Future<void> pause() async {
+    await _methodChannel.invokeMethod<void>('pause');
+  }
+
+  @override
+  Future<void> stop() async {
+    await _methodChannel.invokeMethod<void>('stop');
+  }
+
+  @override
+  Future<void> seekTo(int positionMs) async {
+    await _methodChannel.invokeMethod<void>(
+      'seekTo',
+      <String, Object?>{'positionMs': positionMs < 0 ? 0 : positionMs},
+    );
+  }
+
+  @override
+  Future<void> setVolume(double volume) async {
+    await _methodChannel.invokeMethod<void>(
+      'setVolume',
+      <String, Object?>{'volume': volume.clamp(0.0, 1.0)},
+    );
+  }
+
+  @override
+  Stream<NativeAudioPlayerEvent> get events => _eventsChannel
+      .receiveBroadcastStream()
+      .handleError(
+        (Object _) {},
+        test: (dynamic error) =>
+            error is MissingPluginException || error is PlatformException,
+      )
+      .map(parseNativeAudioPlayerEvent)
+      .where((NativeAudioPlayerEvent? event) => event != null)
+      .cast<NativeAudioPlayerEvent>();
+}

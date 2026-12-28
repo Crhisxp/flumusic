@@ -251,6 +251,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   RepeatMode dco_decode_repeat_mode(dynamic raw);
 
   @protected
+  ResolvedStreamSource dco_decode_resolved_stream_source(dynamic raw);
+
+  @protected
   SearchResult dco_decode_search_result(dynamic raw);
 
   @protected
@@ -535,6 +538,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   RepeatMode sse_decode_repeat_mode(SseDeserializer deserializer);
+
+  @protected
+  ResolvedStreamSource sse_decode_resolved_stream_source(
+      SseDeserializer deserializer);
 
   @protected
   SearchResult sse_decode_search_result(SseDeserializer deserializer);
@@ -832,6 +839,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_repeat_mode(RepeatMode self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_resolved_stream_source(
+      ResolvedStreamSource self, SseSerializer serializer);
 
   @protected
   void sse_encode_search_result(SearchResult self, SseSerializer serializer);

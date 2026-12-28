@@ -31,9 +31,15 @@ class MainActivity : FlutterActivity() {
     private val eventsChannel = "com.flumusic.app/media_events"
     private var requestedNotifPermission = false
     private var pendingFontPickerResult: MethodChannel.Result? = null
+    private var audioBridge: FlumusicAudioBridge? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+
+        audioBridge?.release()
+        audioBridge = FlumusicAudioBridge(applicationContext).also {
+            it.attach(flutterEngine)
+        }
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, controlChannel)
             .setMethodCallHandler { call, result ->
@@ -57,6 +63,7 @@ class MainActivity : FlutterActivity() {
                             putExtra("artworkUrl", call.argument<String>("artworkUrl") ?: "")
                             putExtra("isPlaying", isPlaying)
                             putExtra("status", call.argument<String>("status") ?: "Idle")
+                            putExtra("manageAudioFocus", call.argument<Boolean>("manageAudioFocus") ?: true)
                         }
                         ContextCompat.startForegroundService(this, intent)
                         result.success(null)
@@ -285,7 +292,15 @@ class MainActivity : FlutterActivity() {
         return "$sanitizedBase$ext"
     }
 
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        audioBridge?.release()
+        audioBridge = null
+        super.cleanUpFlutterEngine(flutterEngine)
+    }
+
     override fun onDestroy() {
+        audioBridge?.release()
+        audioBridge = null
         pendingFontPickerResult = null
         FlumusicPlaybackService.eventSink = null
         super.onDestroy()

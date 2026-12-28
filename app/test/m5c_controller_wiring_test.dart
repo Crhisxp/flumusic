@@ -85,7 +85,10 @@ class FakePlatformMediaBridge implements PlatformMediaBridge {
   Future<bool> isPowerSaveMode() async => powerSaveMode;
 
   @override
-  Future<void> updatePlaybackProjection(PlaybackState state) async {
+  Future<void> updatePlaybackProjection(
+    PlaybackState state, {
+    bool manageAudioFocus = true,
+  }) async {
     projections.add(state);
   }
 
@@ -468,6 +471,21 @@ class FakeFlumusicGateway implements FlumusicGateway {
     listenProgressCalls.add((track, listenedMs));
     return true;
   }
+
+  @override
+  Future<ResolvedStreamSource> resolveStreamSource({
+    required TrackId trackId,
+    required PlaybackMediaMode mode,
+    List<String> excludeClients = const <String>[],
+  }) async =>
+      throw UnimplementedError();
+
+  @override
+  Future<AudioQueue> selectQueueTracks({
+    required List<Track> tracks,
+    required int startIndex,
+  }) async =>
+      queue;
 
   @override
   Future<PlaybackState> playTrack({required Track track}) async {

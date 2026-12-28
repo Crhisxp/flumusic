@@ -40,7 +40,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1244553216;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 753364140;
 
 // Section: executor
 
@@ -1358,6 +1358,47 @@ fn wire__crate__api__reorder_queue_impl(
         },
     )
 }
+fn wire__crate__api__resolve_stream_source_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "resolve_stream_source",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_track_id =
+                <flumusic_core::domain::types::TrackId>::sse_decode(&mut deserializer);
+            let api_mode =
+                <flumusic_core::domain::types::PlaybackMediaMode>::sse_decode(&mut deserializer);
+            let api_exclude_clients = <Vec<String>>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, PlaybackError>((move || {
+                    let output_ok = crate::api::resolve_stream_source(
+                        api_track_id,
+                        api_mode,
+                        api_exclude_clients,
+                    )?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__api__resolve_track_artwork_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -1522,6 +1563,41 @@ fn wire__crate__api__seek_impl(
             move |context| {
                 transform_result_sse::<_, PlaybackError>((move || {
                     let output_ok = crate::api::seek(api_position_ms)?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__api__select_queue_tracks_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "select_queue_tracks",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_tracks =
+                <Vec<flumusic_core::domain::types::Track>>::sse_decode(&mut deserializer);
+            let api_start_index = <u32>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, PlaybackError>((move || {
+                    let output_ok = crate::api::select_queue_tracks(api_tracks, api_start_index)?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
@@ -2019,6 +2095,22 @@ const _: fn() = || {
         let _: u32 = PlaylistImportReport.skipped_count;
         let _: u32 = PlaylistImportReport.not_found_count;
         let _: Vec<String> = PlaylistImportReport.not_found_titles;
+    }
+    {
+        let ResolvedStreamSource =
+            None::<flumusic_core::domain::types::ResolvedStreamSource>.unwrap();
+        let _: flumusic_core::domain::types::TrackId = ResolvedStreamSource.track_id;
+        let _: String = ResolvedStreamSource.url;
+        let _: String = ResolvedStreamSource.mime_type;
+        let _: Vec<(String, String)> = ResolvedStreamSource.headers;
+        let _: flumusic_core::domain::types::AudioCodec = ResolvedStreamSource.codec;
+        let _: flumusic_core::domain::types::AudioQuality = ResolvedStreamSource.quality;
+        let _: u32 = ResolvedStreamSource.bitrate_kbps;
+        let _: u32 = ResolvedStreamSource.sample_rate_hz;
+        let _: u16 = ResolvedStreamSource.channels;
+        let _: u64 = ResolvedStreamSource.duration_ms;
+        let _: Option<u64> = ResolvedStreamSource.expires_at_epoch_ms;
+        let _: Option<String> = ResolvedStreamSource.winning_client;
     }
     {
         let SearchResult = None::<flumusic_core::domain::types::SearchResult>.unwrap();
@@ -2879,6 +2971,39 @@ impl SseDecode for flumusic_core::domain::types::RepeatMode {
     }
 }
 
+impl SseDecode for flumusic_core::domain::types::ResolvedStreamSource {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_trackId = <flumusic_core::domain::types::TrackId>::sse_decode(deserializer);
+        let mut var_url = <String>::sse_decode(deserializer);
+        let mut var_mimeType = <String>::sse_decode(deserializer);
+        let mut var_headers = <Vec<(String, String)>>::sse_decode(deserializer);
+        let mut var_codec = <flumusic_core::domain::types::AudioCodec>::sse_decode(deserializer);
+        let mut var_quality =
+            <flumusic_core::domain::types::AudioQuality>::sse_decode(deserializer);
+        let mut var_bitrateKbps = <u32>::sse_decode(deserializer);
+        let mut var_sampleRateHz = <u32>::sse_decode(deserializer);
+        let mut var_channels = <u16>::sse_decode(deserializer);
+        let mut var_durationMs = <u64>::sse_decode(deserializer);
+        let mut var_expiresAtEpochMs = <Option<u64>>::sse_decode(deserializer);
+        let mut var_winningClient = <Option<String>>::sse_decode(deserializer);
+        return flumusic_core::domain::types::ResolvedStreamSource {
+            track_id: var_trackId,
+            url: var_url,
+            mime_type: var_mimeType,
+            headers: var_headers,
+            codec: var_codec,
+            quality: var_quality,
+            bitrate_kbps: var_bitrateKbps,
+            sample_rate_hz: var_sampleRateHz,
+            channels: var_channels,
+            duration_ms: var_durationMs,
+            expires_at_epoch_ms: var_expiresAtEpochMs,
+            winning_client: var_winningClient,
+        };
+    }
+}
+
 impl SseDecode for flumusic_core::domain::types::SearchResult {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -3091,22 +3216,24 @@ fn pde_ffi_dispatcher_primary_impl(
         37 => wire__crate__api__rename_playlist_impl(port, ptr, rust_vec_len, data_len),
         38 => wire__crate__api__reorder_playlist_tracks_impl(port, ptr, rust_vec_len, data_len),
         39 => wire__crate__api__reorder_queue_impl(port, ptr, rust_vec_len, data_len),
-        40 => wire__crate__api__resolve_track_artwork_impl(port, ptr, rust_vec_len, data_len),
-        41 => wire__crate__api__resolve_track_counterpart_impl(port, ptr, rust_vec_len, data_len),
-        42 => wire__crate__api__search_impl(port, ptr, rust_vec_len, data_len),
-        43 => wire__crate__api__search_music_impl(port, ptr, rust_vec_len, data_len),
-        44 => wire__crate__api__seek_impl(port, ptr, rust_vec_len, data_len),
-        45 => wire__crate__api__set_autoplay_enabled_impl(port, ptr, rust_vec_len, data_len),
-        46 => wire__crate__api__set_lyrics_offset_ms_impl(port, ptr, rust_vec_len, data_len),
-        47 => wire__crate__api__set_repeat_mode_impl(port, ptr, rust_vec_len, data_len),
-        48 => wire__crate__api__set_shuffle_impl(port, ptr, rust_vec_len, data_len),
-        49 => wire__crate__api__subscribe_playback_state_impl(port, ptr, rust_vec_len, data_len),
-        50 => wire__crate__api__update_output_latency_ms_impl(port, ptr, rust_vec_len, data_len),
-        51 => wire__crate__api__validate_lyrics_line_impl(port, ptr, rust_vec_len, data_len),
-        52 => wire__crate__api__validate_playlist_impl(port, ptr, rust_vec_len, data_len),
-        53 => wire__crate__api__validate_search_result_impl(port, ptr, rust_vec_len, data_len),
-        54 => wire__crate__api__validate_stream_source_impl(port, ptr, rust_vec_len, data_len),
-        55 => wire__crate__api__validate_track_impl(port, ptr, rust_vec_len, data_len),
+        40 => wire__crate__api__resolve_stream_source_impl(port, ptr, rust_vec_len, data_len),
+        41 => wire__crate__api__resolve_track_artwork_impl(port, ptr, rust_vec_len, data_len),
+        42 => wire__crate__api__resolve_track_counterpart_impl(port, ptr, rust_vec_len, data_len),
+        43 => wire__crate__api__search_impl(port, ptr, rust_vec_len, data_len),
+        44 => wire__crate__api__search_music_impl(port, ptr, rust_vec_len, data_len),
+        45 => wire__crate__api__seek_impl(port, ptr, rust_vec_len, data_len),
+        46 => wire__crate__api__select_queue_tracks_impl(port, ptr, rust_vec_len, data_len),
+        47 => wire__crate__api__set_autoplay_enabled_impl(port, ptr, rust_vec_len, data_len),
+        48 => wire__crate__api__set_lyrics_offset_ms_impl(port, ptr, rust_vec_len, data_len),
+        49 => wire__crate__api__set_repeat_mode_impl(port, ptr, rust_vec_len, data_len),
+        50 => wire__crate__api__set_shuffle_impl(port, ptr, rust_vec_len, data_len),
+        51 => wire__crate__api__subscribe_playback_state_impl(port, ptr, rust_vec_len, data_len),
+        52 => wire__crate__api__update_output_latency_ms_impl(port, ptr, rust_vec_len, data_len),
+        53 => wire__crate__api__validate_lyrics_line_impl(port, ptr, rust_vec_len, data_len),
+        54 => wire__crate__api__validate_playlist_impl(port, ptr, rust_vec_len, data_len),
+        55 => wire__crate__api__validate_search_result_impl(port, ptr, rust_vec_len, data_len),
+        56 => wire__crate__api__validate_stream_source_impl(port, ptr, rust_vec_len, data_len),
+        57 => wire__crate__api__validate_track_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -3695,6 +3822,41 @@ impl flutter_rust_bridge::IntoIntoDart<FrbWrapper<flumusic_core::domain::types::
     for flumusic_core::domain::types::RepeatMode
 {
     fn into_into_dart(self) -> FrbWrapper<flumusic_core::domain::types::RepeatMode> {
+        self.into()
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart
+    for FrbWrapper<flumusic_core::domain::types::ResolvedStreamSource>
+{
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.0.track_id.into_into_dart().into_dart(),
+            self.0.url.into_into_dart().into_dart(),
+            self.0.mime_type.into_into_dart().into_dart(),
+            self.0.headers.into_into_dart().into_dart(),
+            self.0.codec.into_into_dart().into_dart(),
+            self.0.quality.into_into_dart().into_dart(),
+            self.0.bitrate_kbps.into_into_dart().into_dart(),
+            self.0.sample_rate_hz.into_into_dart().into_dart(),
+            self.0.channels.into_into_dart().into_dart(),
+            self.0.duration_ms.into_into_dart().into_dart(),
+            self.0.expires_at_epoch_ms.into_into_dart().into_dart(),
+            self.0.winning_client.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for FrbWrapper<flumusic_core::domain::types::ResolvedStreamSource>
+{
+}
+impl
+    flutter_rust_bridge::IntoIntoDart<
+        FrbWrapper<flumusic_core::domain::types::ResolvedStreamSource>,
+    > for flumusic_core::domain::types::ResolvedStreamSource
+{
+    fn into_into_dart(self) -> FrbWrapper<flumusic_core::domain::types::ResolvedStreamSource> {
         self.into()
     }
 }
@@ -4502,6 +4664,24 @@ impl SseEncode for flumusic_core::domain::types::RepeatMode {
             },
             serializer,
         );
+    }
+}
+
+impl SseEncode for flumusic_core::domain::types::ResolvedStreamSource {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <flumusic_core::domain::types::TrackId>::sse_encode(self.track_id, serializer);
+        <String>::sse_encode(self.url, serializer);
+        <String>::sse_encode(self.mime_type, serializer);
+        <Vec<(String, String)>>::sse_encode(self.headers, serializer);
+        <flumusic_core::domain::types::AudioCodec>::sse_encode(self.codec, serializer);
+        <flumusic_core::domain::types::AudioQuality>::sse_encode(self.quality, serializer);
+        <u32>::sse_encode(self.bitrate_kbps, serializer);
+        <u32>::sse_encode(self.sample_rate_hz, serializer);
+        <u16>::sse_encode(self.channels, serializer);
+        <u64>::sse_encode(self.duration_ms, serializer);
+        <Option<u64>>::sse_encode(self.expires_at_epoch_ms, serializer);
+        <Option<String>>::sse_encode(self.winning_client, serializer);
     }
 }
 

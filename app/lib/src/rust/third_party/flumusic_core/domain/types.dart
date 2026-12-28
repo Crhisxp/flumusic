@@ -7,7 +7,7 @@ import '../../../frb_generated.dart';
 import 'error.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `hash`, `hash`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `hash`, `hash`
 
 class AlbumDetail {
   final String browseId;
@@ -580,6 +580,71 @@ enum RepeatMode {
   one,
   all,
   ;
+}
+
+/// Resolved playable media stream returned to platform-native players (e.g. Android Media3/ExoPlayer)
+/// without starting the local Rust Symphonia/AAudio playback worker.
+class ResolvedStreamSource {
+  final TrackId trackId;
+  final String url;
+  final String mimeType;
+  final List<(String, String)> headers;
+  final AudioCodec codec;
+  final AudioQuality quality;
+  final int bitrateKbps;
+  final int sampleRateHz;
+  final int channels;
+  final BigInt durationMs;
+  final BigInt? expiresAtEpochMs;
+  final String? winningClient;
+
+  const ResolvedStreamSource({
+    required this.trackId,
+    required this.url,
+    required this.mimeType,
+    required this.headers,
+    required this.codec,
+    required this.quality,
+    required this.bitrateKbps,
+    required this.sampleRateHz,
+    required this.channels,
+    required this.durationMs,
+    this.expiresAtEpochMs,
+    this.winningClient,
+  });
+
+  @override
+  int get hashCode =>
+      trackId.hashCode ^
+      url.hashCode ^
+      mimeType.hashCode ^
+      const DeepCollectionEquality().hash(headers) ^
+      codec.hashCode ^
+      quality.hashCode ^
+      bitrateKbps.hashCode ^
+      sampleRateHz.hashCode ^
+      channels.hashCode ^
+      durationMs.hashCode ^
+      expiresAtEpochMs.hashCode ^
+      winningClient.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ResolvedStreamSource &&
+          runtimeType == other.runtimeType &&
+          trackId == other.trackId &&
+          url == other.url &&
+          mimeType == other.mimeType &&
+          const DeepCollectionEquality().equals(headers, other.headers) &&
+          codec == other.codec &&
+          quality == other.quality &&
+          bitrateKbps == other.bitrateKbps &&
+          sampleRateHz == other.sampleRateHz &&
+          channels == other.channels &&
+          durationMs == other.durationMs &&
+          expiresAtEpochMs == other.expiresAtEpochMs &&
+          winningClient == other.winningClient;
 }
 
 class SearchResult {
