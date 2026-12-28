@@ -27,12 +27,12 @@ pub const DEFAULT_VISITOR_DATA_TTL_MS: u64 = 30 * 60 * 1_000;
 
 /// Ordered cascade of InnerTube client identities for stream resolution.
 pub const INNERTUBE_CASCADE: [InnerTubeClient; 10] = [
-    InnerTubeClient::VisionOs,
     InnerTubeClient::AndroidVr,
-    InnerTubeClient::Android,
-    InnerTubeClient::TvHtml5SimplyEmbeddedPlayer,
-    InnerTubeClient::WebEmbeddedPlayer,
+    InnerTubeClient::VisionOs,
     InnerTubeClient::Ios,
+    InnerTubeClient::Android,
+    InnerTubeClient::WebEmbeddedPlayer,
+    InnerTubeClient::TvHtml5SimplyEmbeddedPlayer,
     InnerTubeClient::Mweb,
     InnerTubeClient::WebRemix,
     InnerTubeClient::TvHtml5Simply,
@@ -80,7 +80,7 @@ impl InnerTubeClient {
             Self::Mweb => "2.20250311.03.00",
             Self::WebRemix => "1.20250310.01.00",
             Self::TvHtml5Simply => "1.0",
-            Self::VisionOs => "0.1",
+            Self::VisionOs => "1.02",
             Self::Web => "2.20250311.03.00",
         }
     }
@@ -496,6 +496,42 @@ struct SelectedFormat {
     bitrate_bps: u64,
     sample_rate_hz: u32,
     channels: u16,
+}
+
+/// Extracts a short, redacted diagnostic reason from a non-200 InnerTube JSON error body
+/// (`error.status` and/or `error.message`), capped to 120 characters and never leaking secrets.
+pub fn extract_http_error_summary(body: &str) -> Option<String> {
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let root: Value = serde_json::from_str(trimmed).ok()?;
+    let err = root.get("error")?;
+    let status = err
+        .get("status")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let message = err
+        .get("message")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|m| !m.is_empty());
+
+    let raw = match (status, message) {
+        (Some(s), Some(m)) => format!("{s}: {m}"),
+        (Some(s), None) => s.to_string(),
+        (None, Some(m)) => m.to_string(),
+        (None, None) => return None,
+    };
+
+    let redacted = logging::redact_sensitive_text(&raw);
+    let collapsed = redacted.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+    let truncated: String = collapsed.chars().take(120).collect();
+    Some(truncated)
 }
 
 /// Safe diagnostic metadata extracted from an InnerTube `/player` JSON response.
@@ -1365,12 +1401,12 @@ mod tests {
         assert_eq!(
             INNERTUBE_CASCADE,
             [
-                InnerTubeClient::VisionOs,
                 InnerTubeClient::AndroidVr,
-                InnerTubeClient::Android,
-                InnerTubeClient::TvHtml5SimplyEmbeddedPlayer,
-                InnerTubeClient::WebEmbeddedPlayer,
+                InnerTubeClient::VisionOs,
                 InnerTubeClient::Ios,
+                InnerTubeClient::Android,
+                InnerTubeClient::WebEmbeddedPlayer,
+                InnerTubeClient::TvHtml5SimplyEmbeddedPlayer,
                 InnerTubeClient::Mweb,
                 InnerTubeClient::WebRemix,
                 InnerTubeClient::TvHtml5Simply,
@@ -1405,8 +1441,31 @@ mod tests {
         assert_eq!(InnerTubeClient::WebRemix.client_id_header(), "67");
         assert_eq!(InnerTubeClient::TvHtml5Simply.client_id_header(), "75");
         assert_eq!(InnerTubeClient::VisionOs.client_id_header(), "101");
+        assert_eq!(InnerTubeClient::VisionOs.client_version(), "1.02");
         assert_eq!(InnerTubeClient::Web.client_id_header(), "1");
         assert_eq!(InnerTubeClient::Web.client_version(), "2.20250311.03.00");
+
+        assert_eq!(
+            extract_http_error_summary(
+                r#"{"error":{"code":400,"status":"FAILED_PRECONDITION","message":"Precondition check failed."}}"#
+            ),
+            Some("FAILED_PRECONDITION: Precondition check failed.".to_string())
+        );
+        assert_eq!(
+            extract_http_error_summary(
+                r#"{"error":{"message":"Bad token https://example.com/p?sig=SECRET123"}}"#
+            )
+            .as_deref()
+            .map(|s| !s.contains("SECRET123")),
+            Some(true)
+        );
+        assert_eq!(
+            extract_http_error_summary(r#"{"error":{"status":"INVALID_ARGUMENT"}}"#),
+            Some("INVALID_ARGUMENT".to_string())
+        );
+        assert_eq!(extract_http_error_summary(r#"{"error":{}}"#), None);
+        assert_eq!(extract_http_error_summary("not-json"), None);
+        assert_eq!(extract_http_error_summary("   "), None);
 
         for native in [
             InnerTubeClient::AndroidVr,
