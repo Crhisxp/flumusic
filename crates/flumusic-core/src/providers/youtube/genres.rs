@@ -1141,7 +1141,8 @@ mod tests {
             ok_json(&genre_category_json("Latin")),
             // After TTL expiry: hub re-fetch
             ok_json(&moods_and_genres_json()),
-            // Unmapped genre -> MusicSearchResolver hits /search (empty -> fallback to StubAudioSource)
+            // Unmapped genre -> MusicSearchResolver hits /search (All + Songs in parallel -> fallback to StubAudioSource)
+            ok_json(r#"{"contents":{}}"#),
             ok_json(r#"{"contents":{}}"#),
         ]));
         let stub_audio = Arc::new(StubAudioSource {
@@ -1188,7 +1189,7 @@ mod tests {
         assert_eq!(fallback_res.title, "Cumbia Villera");
         assert_eq!(fallback_res.songs.len(), 1);
         assert_eq!(fallback_res.songs[0].id.external_id, "fb-1");
-        assert_eq!(http.recorded_requests().len(), 4);
+        assert_eq!(http.recorded_requests().len(), 5);
     }
 
     #[test]
@@ -1226,9 +1227,10 @@ mod tests {
             PlaybackError::RateLimited { .. }
         ));
 
-        // 500 on category browse falls back cleanly to search
+        // 500 on category browse falls back cleanly to search (All + Songs in parallel)
         let http_500_fallback = Arc::new(MockHttpClient::with_responses(vec![
             status_response(500),
+            ok_json(r#"{"contents":{}}"#),
             ok_json(r#"{"contents":{}}"#),
         ]));
         let resolver_500 = MusicGenresResolver::new(http_500_fallback, stub_audio.clone());

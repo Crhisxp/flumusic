@@ -1007,12 +1007,7 @@ fn ffi_api_search_music_album_detail_cache_and_track_counterpart() {
     let audio: Arc<dyn AudioSourceProvider> = Arc::new(StubAudioSource::new(Duration::ZERO));
     let lyrics: Arc<dyn LyricsProvider> = Arc::new(CountingLyricsProvider::new(Duration::ZERO));
 
-    let mock_http = Arc::new(ScriptedMockHttpClient::new(vec![
-        // 1. search_music(All)
-        Ok(HttpResponse {
-            status: 200,
-            headers: Vec::new(),
-            body: r#"{
+    let search_all_body = r#"{
                 "contents": {
                     "musicCardShelfRenderer": {
                         "title": {"simpleText": "Daft Punk"},
@@ -1034,7 +1029,19 @@ fn ffi_api_search_music_album_detail_cache_and_track_counterpart() {
                         }]
                     }
                 }
-            }"#.to_string(),
+            }"#;
+
+    let mock_http = Arc::new(ScriptedMockHttpClient::new(vec![
+        // 1a & 1b. search_music(All) fires All + Songs in parallel
+        Ok(HttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: search_all_body.to_string(),
+        }),
+        Ok(HttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: search_all_body.to_string(),
         }),
         // 2. fetch_album_detail (1st call -> network; 2nd call -> cache hit)
         Ok(HttpResponse {

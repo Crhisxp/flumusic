@@ -51,6 +51,9 @@ const MUSIC_VIDEO_TYPE_OMV: &str = "MUSIC_VIDEO_TYPE_OMV";
 const MUSIC_VIDEO_TYPE_UGC: &str = "MUSIC_VIDEO_TYPE_UGC";
 const MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC: &str = "MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC";
 
+const DEFAULT_SEARCH_HL: &str = "en";
+const DEFAULT_SEARCH_GL: &str = "US";
+
 /// Returns the InnerTube `WEB_REMIX` `/youtubei/v1/search` `params` value for `filter`.
 pub fn music_search_params(filter: MusicSearchFilter) -> Option<&'static str> {
     match filter {
@@ -62,9 +65,82 @@ pub fn music_search_params(filter: MusicSearchFilter) -> Option<&'static str> {
     }
 }
 
-/// Builds an InnerTube `WEB_REMIX` `/youtubei/v1/search` JSON payload for `query` and `filter`.
+/// Parses a POSIX/BCP-47 locale tag (e.g. `es_MX.UTF-8`, `en-US`, `pt_BR`) into a
+/// consistent `(hl, gl)` pair (`2-letter lowercase language`, `2-letter uppercase region`).
+fn parse_locale_hl_gl(raw: &str) -> Option<(String, String)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let without_encoding = trimmed.split(['.', '@']).next().unwrap_or("").trim();
+    if without_encoding.is_empty()
+        || without_encoding.eq_ignore_ascii_case("c")
+        || without_encoding.eq_ignore_ascii_case("posix")
+    {
+        return None;
+    }
+    let mut parts = without_encoding.split(['_', '-']).filter(|p| !p.is_empty());
+    let lang = parts.next()?;
+    let region = parts.next()?;
+    if lang.len() != 2
+        || !lang.bytes().all(|b| b.is_ascii_alphabetic())
+        || region.len() != 2
+        || !region.bytes().all(|b| b.is_ascii_alphabetic())
+    {
+        return None;
+    }
+    Some((lang.to_ascii_lowercase(), region.to_ascii_uppercase()))
+}
+
+/// Resolves a consistent `(hl, gl)` pair from the process locale environment,
+/// falling back cleanly to `("en", "US")` when unset or non-regional (`C`/`POSIX`).
+fn resolve_search_locale() -> (String, String) {
+    for var in ["FLUMUSIC_LOCALE", "LC_ALL", "LC_MESSAGES", "LANG"] {
+        if let Ok(val) = std::env::var(var) {
+            if let Some(pair) = parse_locale_hl_gl(&val) {
+                return pair;
+            }
+        }
+    }
+    (DEFAULT_SEARCH_HL.to_string(), DEFAULT_SEARCH_GL.to_string())
+}
+
+fn format_accept_language(hl: &str, gl: &str) -> String {
+    if hl.eq_ignore_ascii_case("en") {
+        format!("{hl}-{gl},{hl};q=0.9")
+    } else {
+        format!("{hl}-{gl},{hl};q=0.9,en;q=0.8")
+    }
+}
+
+/// Builds an InnerTube `WEB_REMIX` `/youtubei/v1/search` JSON payload for `query` and `filter`
+/// using a consistent regional `(hl, gl)` locale context.
 pub fn build_music_search_payload(query: &str, filter: MusicSearchFilter) -> String {
+    let (hl, gl) = resolve_search_locale();
+    build_music_search_payload_with_locale(query, filter, &hl, &gl)
+}
+
+/// Builds an InnerTube `WEB_REMIX` `/youtubei/v1/search` JSON payload with explicit `hl` and `gl`.
+pub fn build_music_search_payload_with_locale(
+    query: &str,
+    filter: MusicSearchFilter,
+    hl: &str,
+    gl: &str,
+) -> String {
     let client = InnerTubeClient::WebRemix;
+    let normalized_hl =
+        if hl.trim().len() == 2 && hl.trim().bytes().all(|b| b.is_ascii_alphabetic()) {
+            hl.trim().to_ascii_lowercase()
+        } else {
+            DEFAULT_SEARCH_HL.to_string()
+        };
+    let normalized_gl =
+        if gl.trim().len() == 2 && gl.trim().bytes().all(|b| b.is_ascii_alphabetic()) {
+            gl.trim().to_ascii_uppercase()
+        } else {
+            DEFAULT_SEARCH_GL.to_string()
+        };
+
     let mut root = serde_json::Map::new();
     root.insert("query".to_string(), json!(query.trim()));
     if let Some(params) = music_search_params(filter) {
@@ -76,8 +152,8 @@ pub fn build_music_search_payload(query: &str, filter: MusicSearchFilter) -> Str
             "client": {
                 "clientName": client.client_name(),
                 "clientVersion": client.client_version(),
-                "hl": "en",
-                "gl": "US"
+                "hl": normalized_hl,
+                "gl": normalized_gl
             }
         }),
     );
@@ -89,6 +165,26 @@ pub fn parse_music_search_response(
     body: &str,
     filter: MusicSearchFilter,
 ) -> Result<MusicSearchResult, PlaybackError> {
+    let mut parsed = parse_music_search_internal(body, filter)?;
+    if matches!(filter, MusicSearchFilter::All | MusicSearchFilter::Songs) {
+        sort_song_candidates_by_studio_priority(&mut parsed.song_candidates);
+    }
+    Ok(finalize_parsed_music_search(parsed, filter, None))
+}
+
+struct ParsedMusicSearch {
+    top_result: Option<TopSearchResult>,
+    top_result_music_video_type: Option<String>,
+    song_candidates: Vec<SongSearchCandidate>,
+    artists: Vec<ArtistSearchItem>,
+    albums: Vec<AlbumSearchItem>,
+    videos: Vec<Track>,
+}
+
+fn parse_music_search_internal(
+    body: &str,
+    filter: MusicSearchFilter,
+) -> Result<ParsedMusicSearch, PlaybackError> {
     let root: Value =
         serde_json::from_str(body).map_err(|err| PlaybackError::SourceResolutionFailed {
             provider: ProviderId::YouTube,
@@ -99,27 +195,85 @@ pub fn parse_music_search_response(
     let mut state = SearchParseState::default();
     collect_music_search_sections(&root, filter, &mut state);
 
-    if matches!(filter, MusicSearchFilter::All | MusicSearchFilter::Songs) {
-        sort_song_candidates_by_studio_priority(&mut state.songs);
-    }
-
-    let songs: Vec<Track> = state
-        .songs
-        .into_iter()
-        .map(|candidate| candidate.track)
-        .collect();
-
-    if filter == MusicSearchFilter::All && state.top_result.is_none() {
-        state.top_result = promote_top_result(&songs, &state.artists);
-    }
-
-    Ok(MusicSearchResult {
+    Ok(ParsedMusicSearch {
         top_result: state.top_result,
-        songs,
+        top_result_music_video_type: state.top_result_music_video_type,
+        song_candidates: state.songs,
         artists: state.artists,
         albums: state.albums,
         videos: state.videos,
     })
+}
+
+fn finalize_parsed_music_search(
+    parsed: ParsedMusicSearch,
+    filter: MusicSearchFilter,
+    query: Option<&str>,
+) -> MusicSearchResult {
+    let top_result = if filter == MusicSearchFilter::All {
+        select_smart_top_result(
+            parsed.top_result,
+            parsed.top_result_music_video_type.as_deref(),
+            &parsed.song_candidates,
+            &parsed.artists,
+            query,
+        )
+    } else {
+        parsed.top_result
+    };
+
+    let songs: Vec<Track> = parsed
+        .song_candidates
+        .into_iter()
+        .map(|candidate| candidate.track)
+        .collect();
+
+    MusicSearchResult {
+        top_result,
+        songs,
+        artists: parsed.artists,
+        albums: parsed.albums,
+        videos: parsed.videos,
+    }
+}
+
+fn merge_all_and_songs_results(
+    all_parsed: ParsedMusicSearch,
+    songs_parsed: ParsedMusicSearch,
+    query: &str,
+) -> MusicSearchResult {
+    let mut merged_candidates = Vec::with_capacity(
+        songs_parsed
+            .song_candidates
+            .len()
+            .saturating_add(all_parsed.song_candidates.len()),
+    );
+    let mut seen_song_ids = HashSet::new();
+
+    // Filtered `Songs` is the primary source of studio tracks in `All` mode.
+    for candidate in songs_parsed
+        .song_candidates
+        .into_iter()
+        .chain(all_parsed.song_candidates)
+    {
+        let vid = candidate.track.id.external_id.trim().to_string();
+        if !vid.is_empty() && seen_song_ids.insert(vid) {
+            merged_candidates.push(candidate);
+        }
+    }
+
+    sort_song_candidates_by_studio_priority(&mut merged_candidates);
+
+    let merged = ParsedMusicSearch {
+        top_result: all_parsed.top_result,
+        top_result_music_video_type: all_parsed.top_result_music_video_type,
+        song_candidates: merged_candidates,
+        artists: all_parsed.artists,
+        albums: all_parsed.albums,
+        videos: all_parsed.videos,
+    };
+
+    finalize_parsed_music_search(merged, MusicSearchFilter::All, Some(query))
 }
 
 /// Resolves YouTube Music searches (`WEB_REMIX`) with filters, artist avatars,
@@ -128,6 +282,7 @@ pub struct MusicSearchResolver {
     http: Arc<dyn HttpClient>,
     audio_source: Arc<dyn AudioSourceProvider>,
     music_base_url: String,
+    locale_override: Option<(String, String)>,
 }
 
 impl MusicSearchResolver {
@@ -146,11 +301,57 @@ impl MusicSearchResolver {
             http,
             audio_source,
             music_base_url: music_base_url.into().trim_end_matches('/').to_string(),
+            locale_override: None,
+        }
+    }
+
+    /// Overrides the `(hl, gl)` locale sent to InnerTube `/search` (primarily for tests).
+    pub fn with_locale(mut self, hl: impl Into<String>, gl: impl Into<String>) -> Self {
+        self.locale_override = Some((hl.into(), gl.into()));
+        self
+    }
+
+    fn effective_locale(&self) -> (String, String) {
+        self.locale_override
+            .clone()
+            .unwrap_or_else(resolve_search_locale)
+    }
+
+    fn execute_web_remix_search(
+        &self,
+        query: &str,
+        filter: MusicSearchFilter,
+        hl: &str,
+        gl: &str,
+    ) -> Result<ParsedMusicSearch, PlaybackError> {
+        let payload = build_music_search_payload_with_locale(query, filter, hl, gl);
+        let request = build_innertube_request(
+            &self.music_base_url,
+            INNERTUBE_SEARCH_PATH,
+            InnerTubeClient::WebRemix,
+            payload,
+        )
+        .with_header("Accept-Language", format_accept_language(hl, gl))
+        .with_timeouts(
+            DEFAULT_MUSIC_SEARCH_TIMEOUT_MS,
+            DEFAULT_MUSIC_SEARCH_TIMEOUT_MS,
+        );
+
+        let response = self.http.send(&request)?;
+        match response.status {
+            429 => Err(rate_limited_error(ProviderId::YouTube, &response)),
+            200 => parse_music_search_internal(&response.body, filter),
+            status => Err(browse_http_error(status, &response)),
         }
     }
 
     /// Searches YouTube Music using `WEB_REMIX`, falling back to `audio_source.search`
     /// in `All` / `Songs` / `Videos` modes when `WEB_REMIX` fails or returns empty.
+    ///
+    /// When `filter == MusicSearchFilter::All`, queries both `All` and `Songs` in parallel,
+    /// merges deduplicated songs prioritized by studio audio (`MUSIC_VIDEO_TYPE_ATV`),
+    /// keeps `videos` separate, and promotes the first official `ATV` track as `top_result`
+    /// whenever the raw `All` top result is a video or non-ATV track (and not an exact artist).
     pub fn search_music(
         &self,
         query: &str,
@@ -161,39 +362,95 @@ impl MusicSearchResolver {
             return Ok(empty_music_search_result());
         }
 
-        let payload = build_music_search_payload(trimmed, filter);
-        let request = build_innertube_request(
-            &self.music_base_url,
-            INNERTUBE_SEARCH_PATH,
-            InnerTubeClient::WebRemix,
-            payload,
-        )
-        .with_timeouts(
-            DEFAULT_MUSIC_SEARCH_TIMEOUT_MS,
-            DEFAULT_MUSIC_SEARCH_TIMEOUT_MS,
-        );
+        let (hl, gl) = self.effective_locale();
+
+        if filter == MusicSearchFilter::All {
+            return self.search_music_all_parallel(trimmed, &hl, &gl);
+        }
 
         let mut web_remix_error: Option<PlaybackError> = None;
-        match self.http.send(&request) {
-            Ok(response) if response.status == 429 => {
-                return Err(rate_limited_error(ProviderId::YouTube, &response));
-            }
-            Ok(response) if response.status == 200 => {
-                match parse_music_search_response(&response.body, filter) {
-                    Ok(result) if has_music_search_content(&result) => return Ok(result),
-                    Ok(_) => {}
-                    Err(err) => web_remix_error = Some(err),
+        match self.execute_web_remix_search(trimmed, filter, &hl, &gl) {
+            Ok(mut parsed) => {
+                if filter == MusicSearchFilter::Songs {
+                    sort_song_candidates_by_studio_priority(&mut parsed.song_candidates);
+                }
+                let result = finalize_parsed_music_search(parsed, filter, Some(trimmed));
+                if has_music_search_content(&result) {
+                    return Ok(result);
                 }
             }
-            Ok(response) => {
-                web_remix_error = Some(browse_http_error(response.status, &response));
-            }
-            Err(err) => {
-                web_remix_error = Some(err);
-            }
+            Err(err @ PlaybackError::RateLimited { .. }) => return Err(err),
+            Err(err) => web_remix_error = Some(err),
         }
 
         self.fallback_search_music(trimmed, filter, web_remix_error)
+    }
+
+    fn search_music_all_parallel(
+        &self,
+        query: &str,
+        hl: &str,
+        gl: &str,
+    ) -> Result<MusicSearchResult, PlaybackError> {
+        let (all_outcome, songs_outcome) = std::thread::scope(|scope| {
+            let all_handle = scope
+                .spawn(|| self.execute_web_remix_search(query, MusicSearchFilter::All, hl, gl));
+            let songs_handle = scope
+                .spawn(|| self.execute_web_remix_search(query, MusicSearchFilter::Songs, hl, gl));
+
+            let all_res = all_handle.join().unwrap_or_else(|_| {
+                Err(PlaybackError::NetworkUnavailable {
+                    detail: "music /search All worker panicked".to_string(),
+                    recoverable: true,
+                })
+            });
+            let songs_res = songs_handle.join().unwrap_or_else(|_| {
+                Err(PlaybackError::NetworkUnavailable {
+                    detail: "music /search Songs worker panicked".to_string(),
+                    recoverable: true,
+                })
+            });
+            (all_res, songs_res)
+        });
+
+        match (all_outcome, songs_outcome) {
+            (Err(err @ PlaybackError::RateLimited { .. }), _) => Err(err),
+            (Ok(all_parsed), Ok(songs_parsed)) => {
+                let merged = merge_all_and_songs_results(all_parsed, songs_parsed, query);
+                if has_music_search_content(&merged) {
+                    Ok(merged)
+                } else {
+                    self.fallback_search_music(query, MusicSearchFilter::All, None)
+                }
+            }
+            (Ok(mut all_parsed), Err(_songs_err)) => {
+                // Parallel `Songs` failure must never break `All`: degrade cleanly to `All`.
+                sort_song_candidates_by_studio_priority(&mut all_parsed.song_candidates);
+                let result =
+                    finalize_parsed_music_search(all_parsed, MusicSearchFilter::All, Some(query));
+                if has_music_search_content(&result) {
+                    Ok(result)
+                } else {
+                    self.fallback_search_music(query, MusicSearchFilter::All, None)
+                }
+            }
+            (Err(_all_err), Ok(mut songs_parsed)) => {
+                sort_song_candidates_by_studio_priority(&mut songs_parsed.song_candidates);
+                let result =
+                    finalize_parsed_music_search(songs_parsed, MusicSearchFilter::All, Some(query));
+                if has_music_search_content(&result) {
+                    Ok(result)
+                } else {
+                    self.fallback_search_music(query, MusicSearchFilter::All, None)
+                }
+            }
+            (Err(all_err), Err(songs_err)) => {
+                if matches!(songs_err, PlaybackError::RateLimited { .. }) {
+                    return Err(songs_err);
+                }
+                self.fallback_search_music(query, MusicSearchFilter::All, Some(all_err))
+            }
+        }
     }
 
     /// Finds a verified `Song` or `Video` counterpart for `track`.
@@ -354,6 +611,7 @@ struct SongSearchCandidate {
 #[derive(Default)]
 struct SearchParseState {
     top_result: Option<TopSearchResult>,
+    top_result_music_video_type: Option<String>,
     songs: Vec<SongSearchCandidate>,
     seen_song_ids: HashSet<String>,
     artists: Vec<ArtistSearchItem>,
@@ -421,21 +679,75 @@ fn has_music_search_content(result: &MusicSearchResult) -> bool {
         || !result.videos.is_empty()
 }
 
+fn make_song_top_result(song: &Track) -> TopSearchResult {
+    let subtitle = match song.album.as_deref().filter(|a| !a.is_empty()) {
+        Some(album) => format!("Song • {} • {album}", song.artist),
+        None => format!("Song • {}", song.artist),
+    };
+    TopSearchResult {
+        kind: MusicSearchItemKind::Song,
+        title: song.title.clone(),
+        subtitle,
+        artwork_url: song.artwork_url.clone(),
+        track: Some(song.clone()),
+        artist: None,
+        album: None,
+    }
+}
+
+fn is_exact_artist_match(query: Option<&str>, artist_name: &str) -> bool {
+    let Some(raw_query) = query.map(str::trim).filter(|q| !q.is_empty()) else {
+        // Without a query string (e.g. standalone parse call), preserve an artist card.
+        return true;
+    };
+    let norm_query = normalize_artist_for_lyrics(raw_query).to_lowercase();
+    let norm_artist = normalize_artist_for_lyrics(artist_name).to_lowercase();
+    if norm_query.is_empty() || norm_artist.is_empty() {
+        return false;
+    }
+    norm_query == norm_artist || text_similarity_score(&norm_query, &norm_artist) >= 85
+}
+
+fn select_smart_top_result(
+    raw_top: Option<TopSearchResult>,
+    raw_top_music_video_type: Option<&str>,
+    song_candidates: &[SongSearchCandidate],
+    artists: &[ArtistSearchItem],
+    query: Option<&str>,
+) -> Option<TopSearchResult> {
+    let first_atv = song_candidates
+        .iter()
+        .find(|candidate| candidate.music_video_type.as_deref() == Some(MUSIC_VIDEO_TYPE_ATV))
+        .map(|candidate| &candidate.track);
+
+    match raw_top {
+        None => {
+            if let Some(atv) = first_atv {
+                return Some(make_song_top_result(atv));
+            }
+            let tracks: Vec<Track> = song_candidates.iter().map(|c| c.track.clone()).collect();
+            promote_top_result(&tracks, artists)
+        }
+        Some(top) => {
+            let keep_existing = match top.kind {
+                MusicSearchItemKind::Artist => is_exact_artist_match(query, &top.title),
+                MusicSearchItemKind::Song => raw_top_music_video_type == Some(MUSIC_VIDEO_TYPE_ATV),
+                MusicSearchItemKind::Video | MusicSearchItemKind::Album => false,
+            };
+            if keep_existing {
+                Some(top)
+            } else if let Some(atv) = first_atv {
+                Some(make_song_top_result(atv))
+            } else {
+                Some(top)
+            }
+        }
+    }
+}
+
 fn promote_top_result(songs: &[Track], artists: &[ArtistSearchItem]) -> Option<TopSearchResult> {
     if let Some(song) = songs.first() {
-        let subtitle = match song.album.as_deref().filter(|a| !a.is_empty()) {
-            Some(album) => format!("Song • {} • {album}", song.artist),
-            None => format!("Song • {}", song.artist),
-        };
-        return Some(TopSearchResult {
-            kind: MusicSearchItemKind::Song,
-            title: song.title.clone(),
-            subtitle,
-            artwork_url: song.artwork_url.clone(),
-            track: Some(song.clone()),
-            artist: None,
-            album: None,
-        });
+        return Some(make_song_top_result(song));
     }
 
     if let Some(artist) = artists.first() {
@@ -466,7 +778,10 @@ fn collect_music_search_sections(
         Value::Object(map) => {
             if let Some(card) = map.get("musicCardShelfRenderer").and_then(Value::as_object) {
                 if state.top_result.is_none() {
-                    state.top_result = parse_card_shelf_top_result(card);
+                    if let Some((top, mvt)) = parse_card_shelf_top_result(card) {
+                        state.top_result = Some(top);
+                        state.top_result_music_video_type = mvt;
+                    }
                 }
                 if let Some(contents) = card.get("contents").and_then(Value::as_array) {
                     for item in contents {
@@ -564,7 +879,7 @@ fn inspect_endpoint(endpoint: &Value, meta: &mut EndpointMetadata) {
 
 fn parse_card_shelf_top_result(
     renderer: &serde_json::Map<String, Value>,
-) -> Option<TopSearchResult> {
+) -> Option<(TopSearchResult, Option<String>)> {
     let title = renderer
         .get("title")
         .and_then(extract_text)
@@ -624,15 +939,18 @@ fn parse_card_shelf_top_result(
                 avatar_url: artwork_url.clone(),
                 subscribers,
             };
-            Some(TopSearchResult {
-                kind,
-                title,
-                subtitle,
-                artwork_url,
-                track: None,
-                artist: Some(artist),
-                album: None,
-            })
+            Some((
+                TopSearchResult {
+                    kind,
+                    title,
+                    subtitle,
+                    artwork_url,
+                    track: None,
+                    artist: Some(artist),
+                    album: None,
+                },
+                meta.music_video_type,
+            ))
         }
         MusicSearchItemKind::Album => {
             let browse_id = meta.browse_id?;
@@ -645,15 +963,18 @@ fn parse_card_shelf_top_result(
                 artwork_url: artwork_url.clone(),
                 is_single,
             };
-            Some(TopSearchResult {
-                kind,
-                title,
-                subtitle,
-                artwork_url,
-                track: None,
-                artist: None,
-                album: Some(album),
-            })
+            Some((
+                TopSearchResult {
+                    kind,
+                    title,
+                    subtitle,
+                    artwork_url,
+                    track: None,
+                    artist: None,
+                    album: Some(album),
+                },
+                meta.music_video_type,
+            ))
         }
         MusicSearchItemKind::Song | MusicSearchItemKind::Video => {
             let video_id = meta.video_id?;
@@ -674,15 +995,18 @@ fn parse_card_shelf_top_result(
                 artwork_url: artwork_url.clone(),
                 explicit: has_explicit_badge(renderer),
             };
-            Some(TopSearchResult {
-                kind,
-                title,
-                subtitle,
-                artwork_url,
-                track: Some(track),
-                artist: None,
-                album: None,
-            })
+            Some((
+                TopSearchResult {
+                    kind,
+                    title,
+                    subtitle,
+                    artwork_url,
+                    track: Some(track),
+                    artist: None,
+                    album: None,
+                },
+                meta.music_video_type,
+            ))
         }
     }
 }
@@ -1871,6 +2195,7 @@ mod tests {
         let http = Arc::new(MockHttpClient::with_responses(vec![
             ok_json(artist_json),
             status_response(429),
+            status_response(429),
             status_response(503),
             ok_json("{}"),
             status_response(500),
@@ -2303,5 +2628,326 @@ mod tests {
             .map(|t| t.id.external_id.as_str())
             .collect();
         assert_eq!(video_ids, vec!["ugc-rare-1", "ugc-rare-2", "omv-menu-1"]);
+    }
+
+    struct RoutingMockHttpClient {
+        all_response: Result<HttpResponse, PlaybackError>,
+        songs_response: Result<HttpResponse, PlaybackError>,
+        requests: Mutex<Vec<HttpRequest>>,
+    }
+
+    impl RoutingMockHttpClient {
+        fn new(
+            all_response: Result<HttpResponse, PlaybackError>,
+            songs_response: Result<HttpResponse, PlaybackError>,
+        ) -> Self {
+            Self {
+                all_response,
+                songs_response,
+                requests: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn recorded_requests(&self) -> Vec<HttpRequest> {
+            self.requests.lock().unwrap().clone()
+        }
+    }
+
+    impl HttpClient for RoutingMockHttpClient {
+        fn get(&self, _request: &HttpRequest) -> Result<HttpResponse, PlaybackError> {
+            Err(PlaybackError::NetworkUnavailable {
+                detail: "unexpected GET".to_string(),
+                recoverable: true,
+            })
+        }
+
+        fn post(&self, request: &HttpRequest) -> Result<HttpResponse, PlaybackError> {
+            self.requests.lock().unwrap().push(request.clone());
+            let is_songs = request
+                .body
+                .as_deref()
+                .is_some_and(|b| b.contains(MUSIC_SEARCH_SONGS_PARAMS));
+            if is_songs {
+                self.songs_response.clone()
+            } else {
+                self.all_response.clone()
+            }
+        }
+    }
+
+    #[test]
+    fn all_search_merges_parallel_songs_promotes_atv_top_result_and_keeps_videos_separate() {
+        let raw_all_body = json!({
+            "contents": {
+                "tabbedSearchResultsRenderer": {
+                    "tabs": [{
+                        "tabRenderer": {
+                            "content": {
+                                "sectionListRenderer": {
+                                    "contents": [
+                                        {
+                                            "musicCardShelfRenderer": {
+                                                "title": { "simpleText": "STAY (Random Fan Video)" },
+                                                "subtitle": { "simpleText": "Video • Random Uploader • 2:22" },
+                                                "onTap": {
+                                                    "watchEndpoint": {
+                                                        "videoId": "ugc-top-1",
+                                                        "watchEndpointMusicSupportedConfigs": {
+                                                            "watchEndpointMusicConfig": {
+                                                                "musicVideoType": MUSIC_VIDEO_TYPE_UGC
+                                                            }
+                                                        }
+                                                    }
+                                                },
+                                                "thumbnail": {
+                                                    "musicThumbnailRenderer": {
+                                                        "thumbnail": {
+                                                            "thumbnails": [
+                                                                { "url": "https://i.ytimg.com/vi/ugc-top-1/hqdefault.jpg" }
+                                                            ]
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        {
+                                            "musicShelfRenderer": {
+                                                "title": { "simpleText": "Songs" },
+                                                "contents": [
+                                                    song_item_json("omv-all-1", "STAY (Official Video)", "The Kid LAROI & Justin Bieber • 2:38", Some(MUSIC_VIDEO_TYPE_OMV)),
+                                                    song_item_json("atv-stay-1", "STAY", "The Kid LAROI & Justin Bieber • F*CK LOVE 3 • 2:22", Some(MUSIC_VIDEO_TYPE_ATV))
+                                                ]
+                                            }
+                                        },
+                                        {
+                                            "musicShelfRenderer": {
+                                                "title": { "simpleText": "Artists" },
+                                                "contents": [{
+                                                    "musicResponsiveListItemRenderer": {
+                                                        "navigationEndpoint": { "browseEndpoint": { "browseId": "UC_jb" } },
+                                                        "flexColumns": [
+                                                            { "musicResponsiveListItemFlexColumnRenderer": { "text": { "simpleText": "Justin Bieber" } } },
+                                                            { "musicResponsiveListItemFlexColumnRenderer": { "text": { "simpleText": "Artist • 74M subscribers" } } }
+                                                        ]
+                                                    }
+                                                }]
+                                            }
+                                        },
+                                        {
+                                            "musicShelfRenderer": {
+                                                "title": { "simpleText": "Videos" },
+                                                "contents": [
+                                                    song_item_json("vid-sep-1", "STAY (Official Video)", "The Kid LAROI • 900M views • 2:38", Some(MUSIC_VIDEO_TYPE_OMV))
+                                                ]
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        })
+        .to_string();
+
+        let parallel_songs_body = json!({
+            "contents": {
+                "musicShelfRenderer": {
+                    "title": { "simpleText": "Songs" },
+                    "contents": [
+                        song_item_json("ugc-songs-1", "STAY (Sped Up)", "Nightcore • 1:58", Some(MUSIC_VIDEO_TYPE_UGC)),
+                        song_item_json("atv-stay-1", "STAY", "The Kid LAROI & Justin Bieber • F*CK LOVE 3 • 2:22", Some(MUSIC_VIDEO_TYPE_ATV)),
+                        song_item_json("atv-stay-2", "Stay", "Rihanna • Unapologetic • 4:00", Some(MUSIC_VIDEO_TYPE_ATV))
+                    ]
+                }
+            }
+        })
+        .to_string();
+
+        let http = Arc::new(RoutingMockHttpClient::new(
+            ok_json(&raw_all_body),
+            ok_json(&parallel_songs_body),
+        ));
+        let audio = Arc::new(StubAudioSource::with_result(Ok(SearchResult {
+            tracks: Vec::new(),
+            artists: Vec::new(),
+            albums: Vec::new(),
+        })));
+        let resolver = MusicSearchResolver::new(http.clone(), audio).with_locale("es", "CO");
+
+        let res = resolver
+            .search_music("stay justin bieber", MusicSearchFilter::All)
+            .unwrap();
+
+        // Both All and Songs requests ran with consistent locale & Accept-Language header
+        let reqs = http.recorded_requests();
+        assert_eq!(reqs.len(), 2);
+        for req in &reqs {
+            let body: Value = serde_json::from_str(req.body.as_deref().unwrap()).unwrap();
+            assert_eq!(body["context"]["client"]["hl"], "es");
+            assert_eq!(body["context"]["client"]["gl"], "CO");
+            assert!(req
+                .headers
+                .iter()
+                .any(|(k, v)| k == "Accept-Language" && v == "es-CO,es;q=0.9,en;q=0.8"));
+        }
+
+        // Top result upgraded from UGC video to the first official ATV track
+        let top = res.top_result.unwrap();
+        assert_eq!(top.kind, MusicSearchItemKind::Song);
+        assert_eq!(top.track.unwrap().id.external_id, "atv-stay-1");
+
+        // Songs are deduplicated and stably ordered: ATV -> OMV -> UGC (videos not mixed in)
+        let song_ids: Vec<&str> = res
+            .songs
+            .iter()
+            .map(|t| t.id.external_id.as_str())
+            .collect();
+        assert_eq!(
+            song_ids,
+            vec!["atv-stay-1", "atv-stay-2", "omv-all-1", "ugc-songs-1"]
+        );
+
+        // Videos and artists from All remain intact and separate
+        assert_eq!(res.videos.len(), 1);
+        assert_eq!(res.videos[0].id.external_id, "vid-sep-1");
+        assert_eq!(res.artists.len(), 1);
+        assert_eq!(res.artists[0].name, "Justin Bieber");
+    }
+
+    #[test]
+    fn all_search_degrades_cleanly_when_parallel_songs_fails_and_preserves_exact_artist() {
+        let artist_card_all = json!({
+            "contents": {
+                "musicCardShelfRenderer": {
+                    "title": { "simpleText": "Justin Bieber" },
+                    "subtitle": { "simpleText": "Artist • 74M subscribers" },
+                    "onTap": { "browseEndpoint": { "browseId": "UC_jb" } }
+                },
+                "musicShelfRenderer": {
+                    "title": { "simpleText": "Songs" },
+                    "contents": [
+                        song_item_json("atv-jb-1", "STAY", "The Kid LAROI & Justin Bieber • F*CK LOVE 3 • 2:22", Some(MUSIC_VIDEO_TYPE_ATV))
+                    ]
+                }
+            }
+        })
+        .to_string();
+
+        let audio = Arc::new(StubAudioSource::with_result(Ok(SearchResult {
+            tracks: Vec::new(),
+            artists: Vec::new(),
+            albums: Vec::new(),
+        })));
+
+        // 1. Parallel Songs fails with HTTP 503 -> All still succeeds cleanly; exact artist stays top_result
+        let http_songs_err = Arc::new(RoutingMockHttpClient::new(
+            ok_json(&artist_card_all),
+            status_response(503),
+        ));
+        let resolver_songs_err =
+            MusicSearchResolver::new(http_songs_err, audio.clone()).with_locale("en", "US");
+        let res_exact_artist = resolver_songs_err
+            .search_music("Justin Bieber", MusicSearchFilter::All)
+            .unwrap();
+        assert_eq!(
+            res_exact_artist.top_result.as_ref().unwrap().kind,
+            MusicSearchItemKind::Artist
+        );
+        assert_eq!(res_exact_artist.songs.len(), 1);
+        assert_eq!(res_exact_artist.songs[0].id.external_id, "atv-jb-1");
+
+        // 2. Non-exact artist query ("stay justin bieber") promotes ATV over artist card
+        let http_non_exact = Arc::new(RoutingMockHttpClient::new(
+            ok_json(&artist_card_all),
+            status_response(500),
+        ));
+        let resolver_non_exact = MusicSearchResolver::new(http_non_exact, audio.clone());
+        let res_song_query = resolver_non_exact
+            .search_music("stay justin bieber", MusicSearchFilter::All)
+            .unwrap();
+        assert_eq!(
+            res_song_query.top_result.as_ref().unwrap().kind,
+            MusicSearchItemKind::Song
+        );
+        assert_eq!(
+            res_song_query
+                .top_result
+                .unwrap()
+                .track
+                .unwrap()
+                .id
+                .external_id,
+            "atv-jb-1"
+        );
+
+        // 3. All fails (500) while parallel Songs succeeds -> recovers with Songs ATV results
+        let songs_only = json!({
+            "contents": {
+                "musicShelfRenderer": {
+                    "title": { "simpleText": "Songs" },
+                    "contents": [
+                        song_item_json("atv-rec-1", "STAY", "The Kid LAROI & Justin Bieber • 2:22", Some(MUSIC_VIDEO_TYPE_ATV))
+                    ]
+                }
+            }
+        })
+        .to_string();
+        let http_all_err = Arc::new(RoutingMockHttpClient::new(
+            status_response(500),
+            ok_json(&songs_only),
+        ));
+        let resolver_all_err = MusicSearchResolver::new(http_all_err, audio);
+        let recovered = resolver_all_err
+            .search_music("stay", MusicSearchFilter::All)
+            .unwrap();
+        assert_eq!(recovered.songs.len(), 1);
+        assert_eq!(
+            recovered.top_result.unwrap().track.unwrap().id.external_id,
+            "atv-rec-1"
+        );
+    }
+
+    #[test]
+    fn locale_parsing_and_payload_builder_keep_hl_gl_consistent() {
+        assert_eq!(
+            parse_locale_hl_gl("es_CO.UTF-8"),
+            Some(("es".to_string(), "CO".to_string()))
+        );
+        assert_eq!(
+            parse_locale_hl_gl("pt-BR@euro"),
+            Some(("pt".to_string(), "BR".to_string()))
+        );
+        assert_eq!(parse_locale_hl_gl("C.UTF-8"), None);
+        assert_eq!(parse_locale_hl_gl("POSIX"), None);
+        assert_eq!(parse_locale_hl_gl("es"), None);
+        assert_eq!(parse_locale_hl_gl(""), None);
+
+        let payload: Value = serde_json::from_str(&build_music_search_payload_with_locale(
+            "stay",
+            MusicSearchFilter::All,
+            "es",
+            "mx",
+        ))
+        .unwrap();
+        assert_eq!(payload["context"]["client"]["hl"], "es");
+        assert_eq!(payload["context"]["client"]["gl"], "MX");
+
+        let fallback_payload: Value =
+            serde_json::from_str(&build_music_search_payload_with_locale(
+                "stay",
+                MusicSearchFilter::Songs,
+                "invalid",
+                "123",
+            ))
+            .unwrap();
+        assert_eq!(fallback_payload["context"]["client"]["hl"], "en");
+        assert_eq!(fallback_payload["context"]["client"]["gl"], "US");
+        assert_eq!(format_accept_language("en", "US"), "en-US,en;q=0.9");
+        assert_eq!(
+            format_accept_language("es", "CO"),
+            "es-CO,es;q=0.9,en;q=0.8"
+        );
     }
 }
