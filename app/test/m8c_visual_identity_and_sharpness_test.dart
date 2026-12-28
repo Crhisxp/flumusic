@@ -12,6 +12,7 @@ import 'package:flumusic/theme/flumusic_theme.dart';
 import 'package:flumusic/widgets/artwork_image.dart';
 import 'package:flumusic/widgets/lyrics_appearance_sheet.dart';
 import 'package:flumusic/widgets/mini_player.dart';
+import 'package:flumusic/widgets/player_controls.dart';
 import 'package:flumusic/widgets/state_views.dart';
 
 Widget _wrapApp(Widget child) {
@@ -294,8 +295,8 @@ void main() {
           find.byKey(const ValueKey<String>('now_playing_inline_lyric')),
           findsOneWidget,
         );
-        expect(find.byIcon(Icons.lyrics_rounded), findsOneWidget);
-        expect(find.byIcon(Icons.queue_music_rounded), findsOneWidget);
+        expect(find.byIcon(FlumusicTransportIcons.lyrics), findsOneWidget);
+        expect(find.byIcon(FlumusicTransportIcons.queue), findsOneWidget);
       },
     );
 

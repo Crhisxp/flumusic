@@ -2,6 +2,7 @@
 import 'package:flutter/material.dart';
 
 import '../src/rust/third_party/flumusic_core/domain/types.dart';
+import '../state/visual_preferences_service.dart';
 import '../theme/flumusic_theme.dart';
 import '../theme/flumusic_tokens.dart';
 import '../widgets/artwork_image.dart';
@@ -266,8 +267,11 @@ class _SearchScreenState extends State<SearchScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final bool showGenreBrowse =
-        widget.activeGenreLabel != null && _controller.text.trim().isEmpty;
+    final bool hasText = _controller.text.trim().isNotEmpty;
+    final bool showGenreBrowse = widget.activeGenreLabel != null && !hasText;
+    final bool hasActiveResults = widget.state == FlumusicViewState.active &&
+        (widget.musicSearchResult != null || widget.searchResult != null);
+    final bool showFilters = !showGenreBrowse && (hasText || hasActiveResults);
     return ListView(
       padding: widget.contentPadding,
       children: <Widget>[
@@ -284,11 +288,14 @@ class _SearchScreenState extends State<SearchScreen> {
         if (showGenreBrowse)
           _buildGenreBrowseView()
         else ...<Widget>[
-          _SearchFilterRow(
-            selectedFilter: _selectedFilter,
-            onFilterSelected: _handleFilterTap,
-          ),
-          const SizedBox(height: FlumusicSpacing.lg),
+          if (showFilters) ...<Widget>[
+            _SearchFilterRow(
+              selectedFilter: _selectedFilter,
+              isPowerSaveMode: widget.isPowerSaveMode,
+              onFilterSelected: _handleFilterTap,
+            ),
+            const SizedBox(height: FlumusicSpacing.lg),
+          ],
           _buildBody(),
         ],
       ],
@@ -442,18 +449,17 @@ class _SearchScreenState extends State<SearchScreen> {
         );
       case FlumusicViewState.empty:
         final bool hasQuery = _controller.text.trim().isNotEmpty;
+        if (hasQuery) {
+          return const FlumusicEmptyState(
+            icon: Icons.search_off_rounded,
+            title: 'No results found',
+            subtitle: 'Try a different track, artist, or album.',
+          );
+        }
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            FlumusicEmptyState(
-              icon: hasQuery ? Icons.search_off_rounded : Icons.search_rounded,
-              title: hasQuery ? 'No results found' : 'Search Flumusic',
-              subtitle: hasQuery
-                  ? 'Try a different track, artist, or album.'
-                  : 'Find tracks, artists, and albums across your providers.',
-            ),
-            if (!hasQuery && widget.recentQueries.isNotEmpty) ...<Widget>[
-              const SizedBox(height: FlumusicSpacing.md),
+            if (widget.recentQueries.isNotEmpty) ...<Widget>[
               const Text(
                 'Recent Searches',
                 style: FlumusicTypography.labelMd,
@@ -471,34 +477,33 @@ class _SearchScreenState extends State<SearchScreen> {
                     )
                     .toList(growable: false),
               ),
-            ],
-            if (!hasQuery) ...<Widget>[
               const SizedBox(height: FlumusicSpacing.lg),
-              const Text(
-                'Géneros y estados de ánimo',
-                style: FlumusicTypography.headlineMd,
-              ),
-              const SizedBox(height: FlumusicSpacing.sm),
-              GridView.builder(
-                key: const ValueKey<String>('search_genres_grid'),
-                shrinkWrap: true,
-                physics: const NeverScrollableScrollPhysics(),
-                itemCount: kSearchGenres.length,
-                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: 2,
-                  mainAxisSpacing: FlumusicSpacing.sm,
-                  crossAxisSpacing: FlumusicSpacing.sm,
-                  childAspectRatio: 2.35,
-                ),
-                itemBuilder: (BuildContext context, int index) {
-                  final SearchGenreItem genre = kSearchGenres[index];
-                  return _GenreCard(
-                    genre: genre,
-                    onTap: () => _handleGenreTap(genre),
-                  );
-                },
-              ),
             ],
+            const Text(
+              'Géneros y estados de ánimo',
+              style: FlumusicTypography.headlineMd,
+            ),
+            const SizedBox(height: FlumusicSpacing.sm),
+            GridView.builder(
+              key: const ValueKey<String>('search_genres_grid'),
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              itemCount: kSearchGenres.length,
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 2,
+                mainAxisSpacing: FlumusicSpacing.sm,
+                crossAxisSpacing: FlumusicSpacing.sm,
+                childAspectRatio: 2.35,
+              ),
+              itemBuilder: (BuildContext context, int index) {
+                final SearchGenreItem genre = kSearchGenres[index];
+                return _GenreCard(
+                  genre: genre,
+                  isPowerSaveMode: widget.isPowerSaveMode,
+                  onTap: () => _handleGenreTap(genre),
+                );
+              },
+            ),
           ],
         );
       case FlumusicViewState.error:
@@ -807,10 +812,12 @@ class _SearchBar extends StatelessWidget {
 class _SearchFilterRow extends StatelessWidget {
   const _SearchFilterRow({
     required this.selectedFilter,
+    required this.isPowerSaveMode,
     required this.onFilterSelected,
   });
 
   final SearchFilter selectedFilter;
+  final bool isPowerSaveMode;
   final ValueChanged<SearchFilter> onFilterSelected;
 
   static String _labelFor(SearchFilter filter) {
@@ -830,7 +837,11 @@ class _SearchFilterRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final bool isLiquid =
+        FlumusicVisualStyleScope.of(context) == FlumusicVisualStyle.liquidGlass &&
+            !isPowerSaveMode;
     return SingleChildScrollView(
+      key: const ValueKey<String>('search_filter_row'),
       scrollDirection: Axis.horizontal,
       child: Row(
         children: SearchFilter.values.map((SearchFilter filter) {
@@ -852,11 +863,28 @@ class _SearchFilterRow extends StatelessWidget {
                   decoration: BoxDecoration(
                     color: isSelected
                         ? FlumusicColors.primary
-                        : FlumusicColors.surfaceContainerLow,
+                        : (isLiquid
+                            ? FlumusicColors.surfaceContainer
+                                .withValues(alpha: 0.62)
+                            : FlumusicColors.surfaceContainerLow),
+                    gradient: (!isSelected && isLiquid)
+                        ? LinearGradient(
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
+                            colors: <Color>[
+                              Colors.white.withValues(alpha: 0.09),
+                              Colors.white.withValues(alpha: 0.03),
+                            ],
+                          )
+                        : null,
                     borderRadius: BorderRadius.circular(FlumusicRadius.full),
                     border: isSelected
                         ? null
-                        : Border.all(color: FlumusicColors.glassBorder),
+                        : Border.all(
+                            color: Colors.white
+                                .withValues(alpha: isLiquid ? 0.16 : 0.09),
+                            width: 0.75,
+                          ),
                   ),
                   child: Text(
                     _labelFor(filter),
@@ -928,14 +956,19 @@ class _RecentQueryChip extends StatelessWidget {
 class _GenreCard extends StatelessWidget {
   const _GenreCard({
     required this.genre,
+    required this.isPowerSaveMode,
     required this.onTap,
   });
 
   final SearchGenreItem genre;
+  final bool isPowerSaveMode;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
+    final bool isLiquid =
+        FlumusicVisualStyleScope.of(context) == FlumusicVisualStyle.liquidGlass &&
+            !isPowerSaveMode;
     final BorderRadius radius = BorderRadius.circular(FlumusicRadius.base);
     return Semantics(
       button: true,
@@ -945,7 +978,10 @@ class _GenreCard extends StatelessWidget {
         child: Ink(
           decoration: BoxDecoration(
             borderRadius: radius,
-            border: Border.all(color: FlumusicColors.glassBorder),
+            border: Border.all(
+              color: Colors.white.withValues(alpha: isLiquid ? 0.16 : 0.09),
+              width: 0.75,
+            ),
             gradient: LinearGradient(
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,

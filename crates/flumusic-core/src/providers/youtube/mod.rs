@@ -45,8 +45,10 @@ pub use music_search::{
 };
 pub use radio::{
     build_music_next_payload, build_music_next_request, build_radio_playlist_id,
-    canonical_track_key, is_blocked_combined_title, is_valid_radio_duration,
-    parse_music_next_response, RadioSessionState, INNERTUBE_NEXT_PATH, RADIO_ANCHOR_LISTEN_PERCENT,
+    canonical_track_key, has_radio_video_title_tag, is_blocked_combined_title,
+    is_valid_radio_duration, parse_music_next_candidates, parse_music_next_response,
+    resolve_autoplay_atv_counterpart, upgrade_autoplay_candidates_to_atv, RadioCandidate,
+    RadioSessionState, INNERTUBE_NEXT_PATH, RADIO_ANCHOR_LISTEN_PERCENT,
     RADIO_EARLY_SKIP_THRESHOLD_MS, RADIO_MAX_ANCHOR_TRACKS, RADIO_MAX_DURATION_MS,
     RADIO_MIN_DURATION_MS, RADIO_PLAYLIST_PREFIX, YOUTUBE_MUSIC_BASE_URL,
 };
@@ -74,6 +76,20 @@ pub trait AudioSourceProvider: Send + Sync {
     fn fetch_radio_tracks(&self, seed_video_id: &str) -> Result<Vec<Track>, PlaybackError> {
         let _ = seed_video_id;
         Ok(Vec::new())
+    }
+    fn fetch_radio_candidates(
+        &self,
+        seed_video_id: &str,
+    ) -> Result<Vec<RadioCandidate>, PlaybackError> {
+        Ok(self
+            .fetch_radio_tracks(seed_video_id)?
+            .into_iter()
+            .map(RadioCandidate::from_track)
+            .collect())
+    }
+    fn resolve_autoplay_atv_counterpart(&self, track: &Track) -> Option<Track> {
+        let _ = track;
+        None
     }
 }
 
@@ -133,5 +149,21 @@ mod tests {
             .fetch_radio_tracks("vid-default")
             .unwrap()
             .is_empty());
+        assert!(provider
+            .fetch_radio_candidates("vid-default")
+            .unwrap()
+            .is_empty());
+        let dummy_track = Track {
+            id: track_id,
+            title: "Song".to_string(),
+            artist: "Artist".to_string(),
+            album: None,
+            duration_ms: 180_000,
+            artwork_url: None,
+            explicit: false,
+        };
+        assert!(provider
+            .resolve_autoplay_atv_counterpart(&dummy_track)
+            .is_none());
     }
 }

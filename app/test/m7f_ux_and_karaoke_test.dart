@@ -13,6 +13,7 @@ import 'package:flumusic/state/platform_media_bridge.dart';
 import 'package:flumusic/theme/flumusic_theme.dart';
 import 'package:flumusic/theme/flumusic_tokens.dart';
 import 'package:flumusic/widgets/mini_player.dart';
+import 'package:flumusic/widgets/player_controls.dart';
 import 'package:flumusic/widgets/state_views.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart' hide RepeatMode;
@@ -637,9 +638,11 @@ void main() {
 
         expect(tester.takeException(), isNull);
 
-        final Finder lyricsFinder = find.byIcon(Icons.lyrics_rounded);
-        final Finder queueFinder = find.byIcon(Icons.queue_music_rounded);
-        final Finder playPauseFinder = find.byIcon(Icons.pause_rounded);
+        final Finder lyricsFinder = find.byIcon(
+          FlumusicTransportIcons.lyricsOutline,
+        );
+        final Finder queueFinder = find.byIcon(FlumusicTransportIcons.queue);
+        final Finder playPauseFinder = find.byIcon(FlumusicTransportIcons.pause);
 
         expect(lyricsFinder, findsOneWidget);
         expect(queueFinder, findsOneWidget);

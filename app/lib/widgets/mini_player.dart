@@ -5,10 +5,12 @@ import 'package:flutter/material.dart';
 
 import '../src/rust/third_party/flumusic_core/domain/types.dart';
 import '../state/album_palette_service.dart';
+import '../state/visual_preferences_service.dart';
 import '../theme/flumusic_theme.dart';
 import '../theme/flumusic_tokens.dart';
 import 'artwork_image.dart';
 import 'glass_surface.dart';
+import 'player_controls.dart';
 
 class MiniPlayer extends StatelessWidget {
   const MiniPlayer({
@@ -53,11 +55,18 @@ class MiniPlayer extends StatelessWidget {
 
     final isPlaying = playbackState.status == PlaybackStatus.playing;
     final AlbumPalette? palette = ambientPalette;
+    final bool isLiquid =
+        FlumusicVisualStyleScope.of(context) == FlumusicVisualStyle.liquidGlass &&
+            !isPowerSaveMode;
     final Color progressColor = palette != null
         ? Color.lerp(palette.primary, Colors.white, 0.35)!
         : FlumusicColors.accent;
     final Color surfaceBase = palette != null
-        ? Color.lerp(FlumusicColors.surfaceContainerLow, palette.accentMuted, 0.22)!
+        ? Color.lerp(
+            FlumusicColors.surfaceContainerLow,
+            palette.accentMuted,
+            isLiquid ? 0.26 : 0.20,
+          )!
         : FlumusicColors.surfaceContainer;
 
     return Semantics(
@@ -79,8 +88,11 @@ class MiniPlayer extends StatelessWidget {
           borderRadius: FlumusicRadius.lg,
           useBlur: false,
           isPowerSaveMode: isPowerSaveMode,
-          backgroundColor: surfaceBase.withValues(alpha: 0.96),
-          borderColor: Colors.white.withValues(alpha: 0.10),
+          backgroundColor:
+              surfaceBase.withValues(alpha: isLiquid ? 0.84 : 0.96),
+          tintColor: palette?.primary,
+          borderColor: Colors.white.withValues(alpha: isLiquid ? 0.17 : 0.09),
+          borderWidth: 0.75,
           padding: EdgeInsets.zero,
           child: SizedBox(
             height: FlumusicLayout.miniPlayerHeight,
@@ -102,8 +114,10 @@ class MiniPlayer extends StatelessWidget {
                                 begin: Alignment.centerLeft,
                                 end: Alignment.centerRight,
                                 colors: <Color>[
-                                  palette.primary.withValues(alpha: 0.20),
-                                  palette.accentMuted.withValues(alpha: 0.10),
+                                  palette.primary
+                                      .withValues(alpha: isLiquid ? 0.22 : 0.16),
+                                  palette.accentMuted
+                                      .withValues(alpha: isLiquid ? 0.10 : 0.06),
                                   const Color(0x00000000),
                                 ],
                                 stops: const <double>[0.0, 0.55, 1.0],
@@ -169,23 +183,26 @@ class MiniPlayer extends StatelessWidget {
                                 ),
                               )
                             else
-                              Container(
-                                width: 42.0,
-                                height: 42.0,
-                                decoration: BoxDecoration(
-                                  color: Colors.white.withValues(alpha: 0.08),
-                                  shape: BoxShape.circle,
-                                ),
-                                child: IconButton(
-                                  onPressed: onPlayPause,
-                                  tooltip: isPlaying ? 'Pause' : 'Play',
-                                  padding: EdgeInsets.zero,
-                                  icon: Icon(
-                                    isPlaying
-                                        ? Icons.pause_rounded
-                                        : Icons.play_arrow_rounded,
-                                    color: FlumusicColors.onSurface,
-                                    size: 25,
+                              LivelyPressButton(
+                                heavyHaptic: true,
+                                pressedScale: 0.92,
+                                isPowerSaveMode: isPowerSaveMode,
+                                child: SizedBox(
+                                  key: const ValueKey<String>(
+                                    'mini_player_play_pause_button',
+                                  ),
+                                  width: 44.0,
+                                  height: 44.0,
+                                  child: IconButton(
+                                    onPressed: onPlayPause,
+                                    tooltip: isPlaying ? 'Pause' : 'Play',
+                                    padding: EdgeInsets.zero,
+                                    icon: LivelyPlayPauseIcon(
+                                      isPlaying: isPlaying,
+                                      color: FlumusicColors.onSurface,
+                                      size: 25.0,
+                                      isPowerSaveMode: isPowerSaveMode,
+                                    ),
                                   ),
                                 ),
                               ),
@@ -259,6 +276,7 @@ class _ArtworkThumbnail extends StatelessWidget {
         borderRadius: BorderRadius.circular(10.0),
         border: Border.all(
           color: Colors.white.withValues(alpha: 0.08),
+          width: 0.75,
         ),
       ),
       child: const Icon(
@@ -282,7 +300,8 @@ class _ArtworkThumbnail extends StatelessWidget {
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(10.0),
         border: Border.all(
-          color: Colors.white.withValues(alpha: 0.08),
+          color: Colors.white.withValues(alpha: 0.10),
+          width: 0.75,
         ),
       ),
       clipBehavior: Clip.antiAlias,

@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
     show Uint64List;
 
+import '../screens/home_screen.dart';
 import '../screens/search_screen.dart';
 import '../screens/settings_screen.dart';
 import '../src/rust/third_party/flumusic_core/domain/error.dart';
@@ -17,6 +18,7 @@ import 'lyrics_font_service.dart';
 import 'native_audio_player_bridge.dart';
 import 'platform_media_bridge.dart';
 import 'playback_error_formatter.dart';
+import 'visual_preferences_service.dart';
 
 /// Application state controller coordinating [FlumusicGateway],
 /// [PlatformMediaBridge], and optional platform-native [NativeAudioPlayerBridge]
@@ -28,6 +30,7 @@ class FlumusicController extends ChangeNotifier {
     NativeAudioPlayerBridge? audioPlayer,
     AlbumPaletteService? paletteService,
     LyricsFontService? lyricsFontService,
+    VisualPreferencesService? visualPreferencesService,
     Duration searchDebounce = const Duration(milliseconds: 350),
     Duration metadataDebounce = const Duration(milliseconds: 350),
   })  : _gateway = gateway,
@@ -36,9 +39,13 @@ class FlumusicController extends ChangeNotifier {
         _paletteService = paletteService ?? AlbumPaletteService(),
         _ownsLyricsFontService = lyricsFontService == null,
         _lyricsFontService = lyricsFontService ?? LyricsFontService(),
+        _ownsVisualPreferencesService = visualPreferencesService == null,
+        _visualPreferencesService =
+            visualPreferencesService ?? VisualPreferencesService(),
         _searchDebounce = searchDebounce,
         _metadataDebounce = metadataDebounce {
     _lyricsFontService.addListener(_onLyricsFontServiceChanged);
+    _visualPreferencesService.addListener(_onVisualPreferencesChanged);
   }
 
   final FlumusicGateway _gateway;
@@ -47,6 +54,8 @@ class FlumusicController extends ChangeNotifier {
   final AlbumPaletteService _paletteService;
   final bool _ownsLyricsFontService;
   final LyricsFontService _lyricsFontService;
+  final bool _ownsVisualPreferencesService;
+  final VisualPreferencesService _visualPreferencesService;
   final Duration _searchDebounce;
   final Duration _metadataDebounce;
 
@@ -273,6 +282,11 @@ class FlumusicController extends ChangeNotifier {
 
   StreamingQualityOption get selectedQuality => _selectedQuality;
   AppIconOption get selectedAppIcon => _selectedAppIcon;
+  FlumusicVisualStyle get visualStyle => _visualPreferencesService.visualStyle;
+  bool get dynamicLyricsBackground =>
+      _visualPreferencesService.dynamicLyricsBackground;
+  VisualPreferencesService get visualPreferencesService =>
+      _visualPreferencesService;
   int get lastClearedLyricsCount => _lastClearedLyricsCount;
   bool get autoplayEnabled => _autoplayEnabled;
   bool get isPreloadingAutoplay => _isPreloadingAutoplay;
@@ -384,6 +398,17 @@ class FlumusicController extends ChangeNotifier {
     } catch (error) {
       debugPrint(
         '[Flumusic] lyricsFontService.initialize failed: ${sanitizeErrorForLog(error)}',
+      );
+    }
+
+    try {
+      await _visualPreferencesService.initialize(
+        storageDir:
+            (dataDir != null && dataDir.isNotEmpty) ? Directory(dataDir) : null,
+      );
+    } catch (error) {
+      debugPrint(
+        '[Flumusic] visualPreferencesService.initialize failed: ${sanitizeErrorForLog(error)}',
       );
     }
 
@@ -1050,7 +1075,7 @@ class FlumusicController extends ChangeNotifier {
       _favorites = favs;
       _favoriteIds = favs.map((Track t) => t.id).toSet();
       _playlists = lists;
-      _recentHistory = history;
+      _recentHistory = deduplicateRecentTracks(history);
 
       _libraryErrorMessage = null;
       _homeErrorMessage = null;
@@ -1092,7 +1117,9 @@ class FlumusicController extends ChangeNotifier {
 
   Future<void> _refreshHistory() async {
     try {
-      _recentHistory = await _gateway.listRecentHistory(limit: 30);
+      _recentHistory = deduplicateRecentTracks(
+        await _gateway.listRecentHistory(limit: 30),
+      );
       if (_recentHistory.isNotEmpty || _favorites.isNotEmpty || _playlists.isNotEmpty) {
         _homeState = FlumusicViewState.active;
         _homeErrorMessage = null;
@@ -2386,6 +2413,16 @@ class FlumusicController extends ChangeNotifier {
     _safeNotify();
   }
 
+  void _onVisualPreferencesChanged() {
+    _safeNotify();
+  }
+
+  Future<void> setVisualStyle(FlumusicVisualStyle style) =>
+      _visualPreferencesService.setVisualStyle(style);
+
+  Future<void> setDynamicLyricsBackground(bool enabled) =>
+      _visualPreferencesService.setDynamicLyricsBackground(enabled);
+
   void _updatePaletteForTrack(Track? track) {
     if (track == null) {
       _currentPalette = AlbumPalette.fallback;
@@ -2486,6 +2523,10 @@ class FlumusicController extends ChangeNotifier {
     _lyricsFontService.removeListener(_onLyricsFontServiceChanged);
     if (_ownsLyricsFontService) {
       _lyricsFontService.dispose();
+    }
+    _visualPreferencesService.removeListener(_onVisualPreferencesChanged);
+    if (_ownsVisualPreferencesService) {
+      _visualPreferencesService.dispose();
     }
     _searchDebounceTimer?.cancel();
     _deferredMetadataTimer?.cancel();

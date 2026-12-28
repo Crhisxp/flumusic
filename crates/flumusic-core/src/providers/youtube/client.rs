@@ -22,8 +22,8 @@ use super::innertube::{
     YOUTUBE_SW_JS_DATA_PATH,
 };
 use super::radio::{
-    build_music_next_payload, build_music_next_request, parse_music_next_response,
-    YOUTUBE_MUSIC_BASE_URL,
+    build_music_next_payload, build_music_next_request, parse_music_next_candidates,
+    resolve_autoplay_atv_counterpart, RadioCandidate, YOUTUBE_MUSIC_BASE_URL,
 };
 use super::resilience::{
     is_stream_usable, rate_limited_error, retry_with_backoff, send_with_backoff, Clock,
@@ -870,6 +870,17 @@ impl AudioSourceProvider for YouTubeAudioSourceProvider {
     }
 
     fn fetch_radio_tracks(&self, seed_video_id: &str) -> Result<Vec<Track>, PlaybackError> {
+        Ok(self
+            .fetch_radio_candidates(seed_video_id)?
+            .into_iter()
+            .map(|candidate| candidate.track)
+            .collect())
+    }
+
+    fn fetch_radio_candidates(
+        &self,
+        seed_video_id: &str,
+    ) -> Result<Vec<RadioCandidate>, PlaybackError> {
         let trimmed = seed_video_id.trim();
         if trimmed.is_empty() {
             return Ok(Vec::new());
@@ -895,13 +906,17 @@ impl AudioSourceProvider for YouTubeAudioSourceProvider {
 
         match response.status {
             429 => Err(rate_limited_error(ProviderId::YouTube, &response)),
-            200 => parse_music_next_response(&response.body),
+            200 => parse_music_next_candidates(&response.body),
             status => Err(PlaybackError::SourceResolutionFailed {
                 provider: ProviderId::YouTube,
                 detail: format!("innertube /next returned HTTP {status}"),
                 recoverable: matches!(status, 500 | 502 | 503 | 504),
             }),
         }
+    }
+
+    fn resolve_autoplay_atv_counterpart(&self, track: &Track) -> Option<Track> {
+        resolve_autoplay_atv_counterpart(self.http.as_ref(), &self.music_base_url, track)
     }
 }
 

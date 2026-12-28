@@ -3,6 +3,7 @@ import 'package:flumusic/src/rust/third_party/flumusic_core/domain/types.dart';
 import 'package:flumusic/theme/flumusic_theme.dart';
 import 'package:flumusic/theme/flumusic_tokens.dart';
 import 'package:flumusic/widgets/mini_player.dart';
+import 'package:flumusic/widgets/player_controls.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart' hide RepeatMode;
 import 'package:flutter_test/flutter_test.dart';
@@ -86,7 +87,7 @@ void main() {
 
         expect(find.text('Midnight Echoes'), findsOneWidget);
         expect(find.text('Nocturne Collective'), findsOneWidget);
-        expect(find.byIcon(Icons.pause_rounded), findsOneWidget);
+        expect(find.byIcon(FlumusicTransportIcons.pause), findsOneWidget);
 
         await tester.tap(find.byType(IconButton));
         await tester.pump();

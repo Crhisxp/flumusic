@@ -1,6 +1,7 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import '../state/visual_preferences_service.dart';
 import '../theme/flumusic_theme.dart';
 import '../theme/flumusic_tokens.dart';
 import '../widgets/ambient_background.dart';
@@ -55,6 +56,8 @@ class SettingsScreen extends StatefulWidget {
     this.ambientColor,
     this.initialQuality = StreamingQualityOption.high,
     this.initialAppIcon = AppIconOption.vinyl,
+    this.initialVisualStyle = FlumusicVisualStyle.liquidGlass,
+    this.initialDynamicLyricsBackground = true,
     this.cacheSizeMb = 0,
     this.allowClearWhenZero = false,
     this.isBatteryOptimizationExempt = true,
@@ -66,6 +69,8 @@ class SettingsScreen extends StatefulWidget {
     this.errorCode,
     this.onQualityChanged,
     this.onAppIconChanged,
+    this.onVisualStyleChanged,
+    this.onDynamicLyricsBackgroundChanged,
     this.onOpenLyricsAppearance,
     this.onClearCache,
     this.onReviewBatteryOptimization,
@@ -78,6 +83,8 @@ class SettingsScreen extends StatefulWidget {
   final Color? ambientColor;
   final StreamingQualityOption initialQuality;
   final AppIconOption initialAppIcon;
+  final FlumusicVisualStyle initialVisualStyle;
+  final bool initialDynamicLyricsBackground;
   final int cacheSizeMb;
   final bool allowClearWhenZero;
   final bool isBatteryOptimizationExempt;
@@ -88,6 +95,8 @@ class SettingsScreen extends StatefulWidget {
   final String? errorCode;
   final ValueChanged<StreamingQualityOption>? onQualityChanged;
   final ValueChanged<AppIconOption>? onAppIconChanged;
+  final ValueChanged<FlumusicVisualStyle>? onVisualStyleChanged;
+  final ValueChanged<bool>? onDynamicLyricsBackgroundChanged;
   final VoidCallback? onOpenLyricsAppearance;
   final VoidCallback? onClearCache;
   final VoidCallback? onReviewBatteryOptimization;
@@ -101,12 +110,16 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   late StreamingQualityOption _selectedQuality;
   late AppIconOption _selectedAppIcon;
+  late FlumusicVisualStyle _selectedVisualStyle;
+  late bool _dynamicLyricsBackground;
 
   @override
   void initState() {
     super.initState();
     _selectedQuality = widget.initialQuality;
     _selectedAppIcon = widget.initialAppIcon;
+    _selectedVisualStyle = widget.initialVisualStyle;
+    _dynamicLyricsBackground = widget.initialDynamicLyricsBackground;
   }
 
   @override
@@ -118,6 +131,35 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (oldWidget.initialAppIcon != widget.initialAppIcon) {
       _selectedAppIcon = widget.initialAppIcon;
     }
+    if (oldWidget.initialVisualStyle != widget.initialVisualStyle) {
+      _selectedVisualStyle = widget.initialVisualStyle;
+    }
+    if (oldWidget.initialDynamicLyricsBackground !=
+        widget.initialDynamicLyricsBackground) {
+      _dynamicLyricsBackground = widget.initialDynamicLyricsBackground;
+    }
+  }
+
+  void _selectVisualStyle(FlumusicVisualStyle style) {
+    if (_selectedVisualStyle == style &&
+        widget.state != FlumusicViewState.empty) {
+      return;
+    }
+    setState(() {
+      _selectedVisualStyle = style;
+    });
+    widget.onVisualStyleChanged?.call(style);
+  }
+
+  void _selectDynamicLyricsBackground(bool enabled) {
+    if (_dynamicLyricsBackground == enabled &&
+        widget.state != FlumusicViewState.empty) {
+      return;
+    }
+    setState(() {
+      _dynamicLyricsBackground = enabled;
+    });
+    widget.onDynamicLyricsBackgroundChanged?.call(enabled);
   }
 
   void _selectQuality(StreamingQualityOption option) {
@@ -142,18 +184,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: FlumusicColors.obsidian,
-      body: AmbientBackground(
-        accentColor: widget.ambientColor,
-        isPowerSaveMode: widget.isPowerSaveMode,
-        child: SafeArea(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              _buildTopBar(context),
-              Expanded(child: _buildBody(context)),
-            ],
+    return FlumusicVisualStyleScope(
+      style: _selectedVisualStyle,
+      child: Scaffold(
+        backgroundColor: FlumusicColors.obsidian,
+        body: AmbientBackground(
+          accentColor: widget.ambientColor,
+          isPowerSaveMode: widget.isPowerSaveMode,
+          child: SafeArea(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                _buildTopBar(context),
+                Expanded(child: _buildBody(context)),
+              ],
+            ),
           ),
         ),
       ),
@@ -389,6 +434,96 @@ class _SettingsScreenState extends State<SettingsScreen> {
               const Text(
                 'El launcher puede tardar un par de segundos en actualizar el ícono.',
                 style: FlumusicTypography.bodySm,
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: FlumusicSpacing.sm),
+        GlassSurface(
+          borderRadius: FlumusicRadius.lg,
+          useBlur: false,
+          isPowerSaveMode: widget.isPowerSaveMode,
+          padding: const EdgeInsets.all(FlumusicSpacing.md),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              const Text(
+                'Estilo visual',
+                style: FlumusicTypography.titleMd,
+              ),
+              const SizedBox(height: FlumusicSpacing.xs),
+              Text(
+                _selectedVisualStyle == FlumusicVisualStyle.liquidGlass
+                    ? 'Superficies translúcidas especulares sin blur costoso'
+                    : 'Superficies oscuras sólidas de alto contraste',
+                style: FlumusicTypography.bodySm,
+              ),
+              const SizedBox(height: FlumusicSpacing.md),
+              _SegmentedToggleBar<FlumusicVisualStyle>(
+                duration: duration,
+                selectedValue: _selectedVisualStyle,
+                options: const <({
+                  FlumusicVisualStyle value,
+                  String label,
+                  Key key,
+                })>[
+                  (
+                    value: FlumusicVisualStyle.liquidGlass,
+                    label: 'Liquid Glass',
+                    key: ValueKey<String>('settings_visual_style_liquid_glass'),
+                  ),
+                  (
+                    value: FlumusicVisualStyle.darkSolid,
+                    label: 'Sólido oscuro',
+                    key: ValueKey<String>('settings_visual_style_dark_solid'),
+                  ),
+                ],
+                onSelected: _selectVisualStyle,
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: FlumusicSpacing.sm),
+        GlassSurface(
+          borderRadius: FlumusicRadius.lg,
+          useBlur: false,
+          isPowerSaveMode: widget.isPowerSaveMode,
+          padding: const EdgeInsets.all(FlumusicSpacing.md),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              const Text(
+                'Fondo de letras',
+                style: FlumusicTypography.titleMd,
+              ),
+              const SizedBox(height: FlumusicSpacing.xs),
+              Text(
+                _dynamicLyricsBackground
+                    ? 'Capas ligeras de portada rotando suavemente'
+                    : 'Degradado ambiental estático',
+                style: FlumusicTypography.bodySm,
+              ),
+              const SizedBox(height: FlumusicSpacing.md),
+              _SegmentedToggleBar<bool>(
+                duration: duration,
+                selectedValue: _dynamicLyricsBackground,
+                options: const <({
+                  bool value,
+                  String label,
+                  Key key,
+                })>[
+                  (
+                    value: true,
+                    label: 'Dinámico',
+                    key: ValueKey<String>('settings_lyrics_bg_dynamic'),
+                  ),
+                  (
+                    value: false,
+                    label: 'Estático',
+                    key: ValueKey<String>('settings_lyrics_bg_static'),
+                  ),
+                ],
+                onSelected: _selectDynamicLyricsBackground,
               ),
             ],
           ),
@@ -920,6 +1055,80 @@ class _AppIconCard extends StatelessWidget {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _SegmentedToggleBar<T> extends StatelessWidget {
+  const _SegmentedToggleBar({
+    required this.duration,
+    required this.selectedValue,
+    required this.options,
+    required this.onSelected,
+  });
+
+  final Duration duration;
+  final T selectedValue;
+  final List<({T value, String label, Key key})> options;
+  final ValueChanged<T> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(FlumusicSpacing.xs),
+      decoration: BoxDecoration(
+        color: FlumusicColors.obsidian.withValues(alpha: 0.45),
+        borderRadius: BorderRadius.circular(FlumusicRadius.full),
+        border: Border.all(
+          color: FlumusicColors.glassBorder,
+          width: 0.75,
+        ),
+      ),
+      child: Row(
+        children: options.map((({T value, String label, Key key}) option) {
+          final bool isSelected = option.value == selectedValue;
+          return Expanded(
+            child: Semantics(
+              button: true,
+              selected: isSelected,
+              label: option.label,
+              child: Material(
+                type: MaterialType.transparency,
+                child: InkWell(
+                  key: option.key,
+                  borderRadius: BorderRadius.circular(FlumusicRadius.full),
+                  onTap: () => onSelected(option.value),
+                  child: AnimatedContainer(
+                    duration: duration,
+                    curve: FlumusicMotion.stateChangeCurve,
+                    padding: const EdgeInsets.symmetric(
+                      vertical: FlumusicSpacing.sm + 2.0,
+                      horizontal: FlumusicSpacing.xs,
+                    ),
+                    decoration: BoxDecoration(
+                      color: isSelected
+                          ? FlumusicColors.primary
+                          : const Color(0x00000000),
+                      borderRadius: BorderRadius.circular(FlumusicRadius.full),
+                    ),
+                    alignment: Alignment.center,
+                    child: Text(
+                      option.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: FlumusicTypography.labelMd.copyWith(
+                        color: isSelected
+                            ? FlumusicColors.onPrimary
+                            : FlumusicColors.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+        }).toList(growable: false),
       ),
     );
   }

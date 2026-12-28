@@ -196,15 +196,19 @@ void main() {
       expect(find.byType(FlumusicSkeletonList), findsOneWidget);
     });
 
-    testWidgets('empty state renders FlumusicEmptyState', (tester) async {
+    testWidgets(
+        'empty state directly shows genres grid without search placeholder or filter chips',
+        (tester) async {
       await tester.pumpWidget(
         _wrapWithApp(
           const SearchScreen(state: FlumusicViewState.empty),
         ),
       );
 
-      expect(find.byType(FlumusicEmptyState), findsOneWidget);
-      expect(find.text('Search Flumusic'), findsOneWidget);
+      expect(find.byType(FlumusicEmptyState), findsNothing);
+      expect(find.text('Search Flumusic'), findsNothing);
+      expect(find.text('Géneros y estados de ánimo'), findsOneWidget);
+      expect(find.text('Todo'), findsNothing);
     });
 
     testWidgets(

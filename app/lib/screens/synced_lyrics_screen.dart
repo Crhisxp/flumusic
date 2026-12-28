@@ -9,10 +9,12 @@ import 'package:flutter/scheduler.dart' show Ticker;
 
 import '../src/rust/third_party/flumusic_core/domain/types.dart';
 import '../state/album_palette_service.dart';
+import '../state/visual_preferences_service.dart';
 import '../theme/flumusic_theme.dart';
 import '../theme/flumusic_tokens.dart';
-import '../widgets/ambient_background.dart';
 import '../widgets/artwork_image.dart';
+import '../widgets/dynamic_artwork_background.dart';
+import '../widgets/player_controls.dart';
 import '../widgets/state_views.dart';
 
 /// Minimum silence/instrumental duration required to render the 3-dot break
@@ -630,12 +632,15 @@ class SyncedLyricsScreen extends StatefulWidget {
     this.ambientColor,
     this.ambientPalette,
     this.isPowerSaveMode = false,
+    this.dynamicBackgroundEnabled = true,
+    this.backgroundImageProvider,
     this.errorTitle = 'Unable to load lyrics',
     this.errorMessage =
         'Could not load synchronized lyrics. Playback continues uninterrupted.',
     this.errorCode,
     this.onRetry,
     this.onClose,
+    this.onPlayPause,
     this.onLineTap,
     this.onOpenAppearance,
   });
@@ -658,11 +663,14 @@ class SyncedLyricsScreen extends StatefulWidget {
   final Color? ambientColor;
   final AlbumPalette? ambientPalette;
   final bool isPowerSaveMode;
+  final bool dynamicBackgroundEnabled;
+  final ImageProvider? backgroundImageProvider;
   final String errorTitle;
   final String errorMessage;
   final String? errorCode;
   final VoidCallback? onRetry;
   final VoidCallback? onClose;
+  final VoidCallback? onPlayPause;
   final ValueChanged<LyricsLine>? onLineTap;
   final VoidCallback? onOpenAppearance;
 
@@ -1391,19 +1399,27 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
 
   @override
   Widget build(BuildContext context) {
+    final bool isRouteCurrent = ModalRoute.of(context)?.isCurrent ?? true;
     return Scaffold(
       backgroundColor: FlumusicColors.obsidian,
-      body: AmbientBackground(
+      body: DynamicArtworkBackground(
+        artworkUrl: widget.track?.artworkUrl,
+        imageProvider: widget.backgroundImageProvider,
         accentColor: widget.ambientColor,
         palette: widget.ambientPalette,
+        enabled: widget.dynamicBackgroundEnabled,
+        isPlaying: widget.playbackStatus == PlaybackStatus.playing,
+        isActive: isRouteCurrent,
         isPowerSaveMode: widget.isPowerSaveMode,
-        tonalWash: true,
         child: SafeArea(
           child: Column(
             children: <Widget>[
               _CompactHeader(
                 track: widget.track,
+                isPlaying: widget.playbackStatus == PlaybackStatus.playing,
+                isPowerSaveMode: widget.isPowerSaveMode,
                 onClose: () => _handleClose(context),
+                onPlayPause: widget.onPlayPause,
                 onOpenAppearance: widget.onOpenAppearance,
                 onVerticalDragEnd: (DragEndDetails details) =>
                     _handleHeaderVerticalDragEnd(context, details),
@@ -1807,18 +1823,27 @@ class _InstrumentalDotsIndicator extends StatelessWidget {
 class _CompactHeader extends StatelessWidget {
   const _CompactHeader({
     required this.track,
+    required this.isPlaying,
+    required this.isPowerSaveMode,
     required this.onClose,
+    this.onPlayPause,
     this.onOpenAppearance,
     this.onVerticalDragEnd,
   });
 
   final Track? track;
+  final bool isPlaying;
+  final bool isPowerSaveMode;
   final VoidCallback onClose;
+  final VoidCallback? onPlayPause;
   final VoidCallback? onOpenAppearance;
   final GestureDragEndCallback? onVerticalDragEnd;
 
   @override
   Widget build(BuildContext context) {
+    final bool isLiquid =
+        FlumusicVisualStyleScope.of(context) == FlumusicVisualStyle.liquidGlass &&
+            !isPowerSaveMode;
     return GestureDetector(
       key: const ValueKey<String>('lyrics_header_swipe_area'),
       behavior: HitTestBehavior.translucent,
@@ -1832,18 +1857,21 @@ class _CompactHeader extends StatelessWidget {
         ),
         child: Row(
           children: <Widget>[
-            Semantics(
-              button: true,
-              label: 'Volver al reproductor',
-              child: Tooltip(
-                message: 'Volver al reproductor',
-                child: Material(
-                  type: MaterialType.transparency,
-                  child: InkWell(
-                    key: const ValueKey<String>('lyrics_header_artwork_close'),
-                    onTap: onClose,
-                    borderRadius: BorderRadius.circular(10.0),
-                    child: _HeaderArtwork(artworkUrl: track?.artworkUrl),
+            LivelyPressButton(
+              isPowerSaveMode: isPowerSaveMode,
+              child: Semantics(
+                button: true,
+                label: 'Volver al reproductor',
+                child: Tooltip(
+                  message: 'Volver al reproductor',
+                  child: Material(
+                    type: MaterialType.transparency,
+                    child: InkWell(
+                      key: const ValueKey<String>('lyrics_header_artwork_close'),
+                      onTap: onClose,
+                      borderRadius: BorderRadius.circular(10.0),
+                      child: _HeaderArtwork(artworkUrl: track?.artworkUrl),
+                    ),
                   ),
                 ),
               ),
@@ -1877,27 +1905,57 @@ class _CompactHeader extends StatelessWidget {
                 ],
               ),
             ),
-            if (onOpenAppearance != null) ...<Widget>[
-              const SizedBox(width: FlumusicSpacing.sm),
-              Container(
-                width: 38.0,
-                height: 38.0,
-                decoration: BoxDecoration(
-                  color: FlumusicColors.onSurface.withValues(alpha: 0.08),
-                  borderRadius: BorderRadius.circular(FlumusicRadius.full),
-                  border: Border.all(
-                    color: FlumusicColors.onSurface.withValues(alpha: 0.09),
+            if (onPlayPause != null) ...<Widget>[
+              const SizedBox(width: FlumusicSpacing.xs),
+              LivelyPressButton(
+                heavyHaptic: true,
+                pressedScale: 0.92,
+                isPowerSaveMode: isPowerSaveMode,
+                child: SizedBox(
+                  key: const ValueKey<String>('lyrics_play_pause_button'),
+                  width: 40.0,
+                  height: 40.0,
+                  child: IconButton(
+                    onPressed: onPlayPause,
+                    tooltip: isPlaying ? 'Pause' : 'Play',
+                    padding: EdgeInsets.zero,
+                    icon: LivelyPlayPauseIcon(
+                      isPlaying: isPlaying,
+                      color: FlumusicColors.onSurface,
+                      size: 24.0,
+                      isPowerSaveMode: isPowerSaveMode,
+                    ),
                   ),
                 ),
-                child: IconButton(
-                  onPressed: onOpenAppearance,
-                  tooltip: 'Apariencia de letras',
-                  icon: const Icon(
-                    Icons.more_horiz_rounded,
-                    size: 20.0,
-                    color: FlumusicColors.onSurface,
+              ),
+            ],
+            if (onOpenAppearance != null) ...<Widget>[
+              const SizedBox(width: FlumusicSpacing.sm),
+              LivelyPressButton(
+                isPowerSaveMode: isPowerSaveMode,
+                child: Container(
+                  width: 36.0,
+                  height: 36.0,
+                  decoration: BoxDecoration(
+                    color: FlumusicColors.onSurface
+                        .withValues(alpha: isLiquid ? 0.10 : 0.07),
+                    borderRadius: BorderRadius.circular(FlumusicRadius.full),
+                    border: Border.all(
+                      color: FlumusicColors.onSurface
+                          .withValues(alpha: isLiquid ? 0.16 : 0.08),
+                      width: 0.75,
+                    ),
                   ),
-                  padding: EdgeInsets.zero,
+                  child: IconButton(
+                    onPressed: onOpenAppearance,
+                    tooltip: 'Apariencia de letras',
+                    icon: const Icon(
+                      Icons.more_horiz_rounded,
+                      size: 20.0,
+                      color: FlumusicColors.onSurface,
+                    ),
+                    padding: EdgeInsets.zero,
+                  ),
                 ),
               ),
             ],

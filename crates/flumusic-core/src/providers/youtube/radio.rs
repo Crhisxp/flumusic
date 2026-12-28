@@ -3,13 +3,17 @@ use std::collections::{HashSet, VecDeque};
 use serde_json::{json, Value};
 
 use crate::domain::{PlaybackError, ProviderId, Track, TrackId};
-use crate::providers::http::HttpRequest;
+use crate::providers::http::{HttpClient, HttpRequest};
 use crate::providers::lyrics::normalize::{
     collapse_whitespace, is_noise_tag, normalize_artist, normalize_title,
 };
 
 use super::innertube::{
     build_innertube_request_with_options, extract_text, parse_duration_text_ms, InnerTubeClient,
+};
+use super::music_search::{
+    is_topic_artist, search_atv_song_counterpart_via_http, MUSIC_VIDEO_TYPE_ATV,
+    MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC, MUSIC_VIDEO_TYPE_OMV, MUSIC_VIDEO_TYPE_UGC,
 };
 
 /// Base URL for YouTube Music InnerTube requests.
@@ -102,8 +106,132 @@ pub fn build_music_next_request(
     )
 }
 
-/// Recursively parses a YouTube Music InnerTube `/next` JSON response into candidate `Track`s.
-pub fn parse_music_next_response(body: &str) -> Result<Vec<Track>, PlaybackError> {
+/// Parsed autoplay/radio candidate retaining its optional InnerTube `musicVideoType`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RadioCandidate {
+    pub track: Track,
+    pub music_video_type: Option<String>,
+}
+
+impl RadioCandidate {
+    /// Wraps a plain `Track` without an explicit `musicVideoType`.
+    pub fn from_track(track: Track) -> Self {
+        Self {
+            track,
+            music_video_type: None,
+        }
+    }
+
+    /// Returns `true` when this candidate is `OMV`/`UGC` or has a video/live title tag
+    /// and should optionally be upgraded to a verified `ATV` equivalent before queueing.
+    pub fn needs_atv_upgrade(&self) -> bool {
+        matches!(
+            self.music_video_type.as_deref(),
+            Some(MUSIC_VIDEO_TYPE_OMV | MUSIC_VIDEO_TYPE_UGC)
+        ) || has_radio_video_title_tag(&self.track.title)
+    }
+}
+
+/// Returns `true` when `title` contains video/live tags (`official video`, `official music video`,
+/// `video oficial`, `lyric video`, `music video`, `live`, `en vivo`, etc.).
+pub fn has_radio_video_title_tag(title: &str) -> bool {
+    let lower = title.to_ascii_lowercase();
+    const EXPLICIT_VIDEO_TAGS: &[&str] = &[
+        "official music video",
+        "official video",
+        "video oficial",
+        "vídeo oficial",
+        "lyric video",
+        "lyrics video",
+        "music video",
+        "videoclip",
+        "visualizer",
+        "visualiser",
+        "en vivo",
+        "en directo",
+    ];
+    if EXPLICIT_VIDEO_TAGS.iter().any(|tag| lower.contains(tag)) {
+        return true;
+    }
+    contains_live_performance_tag(&lower)
+}
+
+fn contains_live_performance_tag(lower: &str) -> bool {
+    let bytes = lower.as_bytes();
+    let mut cursor = 0usize;
+    while let Some(slice) = lower.get(cursor..) {
+        let Some(rel_idx) = slice.find("live") else {
+            return false;
+        };
+        let abs_idx = cursor.saturating_add(rel_idx);
+        let after_idx = abs_idx.saturating_add(4);
+        let preceded_by_alpha = abs_idx
+            .checked_sub(1)
+            .and_then(|prev| bytes.get(prev))
+            .is_some_and(|b| b.is_ascii_alphabetic());
+        let followed_by_alpha = bytes
+            .get(after_idx)
+            .is_some_and(|b| b.is_ascii_alphabetic());
+
+        if !preceded_by_alpha && !followed_by_alpha {
+            // Avoid penalizing clean song titles starting with "Live ..." (e.g. "Live Forever")
+            // unless followed by an explicit performance qualifier or delimiter.
+            let rest = lower.get(after_idx..).unwrap_or("").trim_start();
+            let has_leading_delimiter = abs_idx > 0;
+            let has_performance_qualifier = rest.is_empty()
+                || rest.starts_with(')')
+                || rest.starts_with(']')
+                || rest.starts_with("at ")
+                || rest.starts_with("from ")
+                || rest.starts_with("in ")
+                || rest.starts_with("session")
+                || rest.starts_with("performance")
+                || rest.starts_with("version")
+                || rest.starts_with("acoustic")
+                || rest.starts_with("concert");
+            if has_leading_delimiter || has_performance_qualifier {
+                return true;
+            }
+        }
+        cursor = after_idx;
+    }
+    false
+}
+
+fn radio_candidate_priority_tier(track: &Track, music_video_type: Option<&str>) -> u8 {
+    match music_video_type {
+        Some(MUSIC_VIDEO_TYPE_ATV) => 1,
+        Some(MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC) => {
+            if has_radio_video_title_tag(&track.title) {
+                4
+            } else {
+                2
+            }
+        }
+        Some(MUSIC_VIDEO_TYPE_OMV) => 5,
+        Some(MUSIC_VIDEO_TYPE_UGC) => 6,
+        _ => {
+            if has_radio_video_title_tag(&track.title) {
+                5
+            } else {
+                let has_album = track
+                    .album
+                    .as_deref()
+                    .is_some_and(|album| !album.trim().is_empty());
+                if has_album || is_topic_artist(&track.artist) {
+                    2
+                } else {
+                    3
+                }
+            }
+        }
+    }
+}
+
+/// Recursively parses a YouTube Music InnerTube `/next` JSON response into [`RadioCandidate`]s,
+/// stably prioritizing studio audio (`ATV` → `album` / `OFFICIAL_SOURCE_MUSIC` → clean audio →
+/// `OMV` / video-tagged titles → `UGC`) while preserving original relevance order within each tier.
+pub fn parse_music_next_candidates(body: &str) -> Result<Vec<RadioCandidate>, PlaybackError> {
     let root: Value =
         serde_json::from_str(body).map_err(|err| PlaybackError::SourceResolutionFailed {
             provider: ProviderId::YouTube,
@@ -111,9 +239,77 @@ pub fn parse_music_next_response(body: &str) -> Result<Vec<Track>, PlaybackError
             recoverable: true,
         })?;
 
-    let mut tracks = Vec::new();
-    collect_radio_tracks(&root, &mut tracks);
-    Ok(tracks)
+    let mut candidates = Vec::new();
+    collect_radio_tracks(&root, &mut candidates);
+    candidates.sort_by_key(|candidate| {
+        radio_candidate_priority_tier(&candidate.track, candidate.music_video_type.as_deref())
+    });
+    Ok(candidates)
+}
+
+/// Recursively parses a YouTube Music InnerTube `/next` JSON response into candidate `Track`s,
+/// stably prioritizing studio audio (`ATV` → `album` / `OFFICIAL_SOURCE_MUSIC` → clean audio →
+/// `OMV` / video-tagged titles → `UGC`) while retaining fallback candidates.
+pub fn parse_music_next_response(body: &str) -> Result<Vec<Track>, PlaybackError> {
+    Ok(parse_music_next_candidates(body)?
+        .into_iter()
+        .map(|candidate| candidate.track)
+        .collect())
+}
+
+/// Resolves an `ATV` counterpart for a video/non-studio autoplay candidate via a filtered
+/// `Songs` search (`title + artist`), returning `None` when no clear match exists or on network error.
+pub fn resolve_autoplay_atv_counterpart(
+    http: &dyn HttpClient,
+    music_base_url: &str,
+    track: &Track,
+) -> Option<Track> {
+    search_atv_song_counterpart_via_http(http, music_base_url, track)
+}
+
+/// Optionally upgrades `OMV`/`UGC` or video-tagged autoplay candidates to their verified `ATV`
+/// equivalent via `resolve_atv`, keeping the original track as fallback on miss or network failure.
+pub fn upgrade_autoplay_candidates_to_atv<F>(
+    candidates: Vec<RadioCandidate>,
+    existing_queue: &[Track],
+    mut resolve_atv: F,
+) -> Vec<Track>
+where
+    F: FnMut(&Track) -> Option<Track>,
+{
+    let mut seen_ids: HashSet<String> = existing_queue
+        .iter()
+        .map(|t| t.id.external_id.trim().to_string())
+        .filter(|id| !id.is_empty())
+        .collect();
+
+    let mut upgraded = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        let original_id = candidate.track.id.external_id.trim().to_string();
+        let selected = if candidate.needs_atv_upgrade() {
+            match resolve_atv(&candidate.track) {
+                Some(atv) => {
+                    let atv_id = atv.id.external_id.trim().to_string();
+                    if !atv_id.is_empty() && (atv_id == original_id || !seen_ids.contains(&atv_id))
+                    {
+                        atv
+                    } else {
+                        candidate.track
+                    }
+                }
+                None => candidate.track,
+            }
+        } else {
+            candidate.track
+        };
+
+        let selected_id = selected.id.external_id.trim().to_string();
+        if !selected_id.is_empty() {
+            seen_ids.insert(selected_id);
+        }
+        upgraded.push(selected);
+    }
+    upgraded
 }
 
 /// Returns `true` when `duration_ms` falls within `[RADIO_MIN_DURATION_MS, RADIO_MAX_DURATION_MS]`.
@@ -253,6 +449,23 @@ impl RadioSessionState {
         existing_queue: &[Track],
         limit: usize,
     ) -> Vec<Track> {
+        let wrapped = candidates
+            .into_iter()
+            .map(RadioCandidate::from_track)
+            .collect();
+        self.filter_radio_candidates(wrapped, existing_queue, limit)
+            .into_iter()
+            .map(|candidate| candidate.track)
+            .collect()
+    }
+
+    /// Filters [`RadioCandidate`]s while preserving their `musicVideoType` metadata for ATV upgrades.
+    pub fn filter_radio_candidates(
+        &self,
+        candidates: Vec<RadioCandidate>,
+        existing_queue: &[Track],
+        limit: usize,
+    ) -> Vec<RadioCandidate> {
         if limit == 0 {
             return Vec::new();
         }
@@ -277,7 +490,8 @@ impl RadioSessionState {
         }
 
         let mut accepted = Vec::new();
-        for track in candidates {
+        for candidate in candidates {
+            let track = &candidate.track;
             let vid = track.id.external_id.trim();
             if vid.is_empty() {
                 continue;
@@ -295,14 +509,14 @@ impl RadioSessionState {
             if !artist_key.is_empty() && self.penalized_artists.contains(&artist_key) {
                 continue;
             }
-            let ckey = canonical_track_key(&track);
+            let ckey = canonical_track_key(track);
             if seen_keys.contains(&ckey) {
                 continue;
             }
 
             seen_ids.insert(vid.to_string());
             seen_keys.insert(ckey);
-            accepted.push(track);
+            accepted.push(candidate);
 
             if accepted.len() >= limit {
                 break;
@@ -385,15 +599,15 @@ fn normalized_title_key(title: &str) -> String {
     collapse_whitespace(&current).to_lowercase()
 }
 
-fn collect_radio_tracks(value: &Value, tracks: &mut Vec<Track>) {
+fn collect_radio_tracks(value: &Value, candidates: &mut Vec<RadioCandidate>) {
     match value {
         Value::Object(map) => {
             if let Some(renderer) = map
                 .get("playlistPanelVideoRenderer")
                 .and_then(Value::as_object)
             {
-                if let Some(track) = parse_playlist_panel_video_renderer(renderer) {
-                    tracks.push(track);
+                if let Some(candidate) = parse_playlist_panel_video_candidate(renderer) {
+                    candidates.push(candidate);
                 }
             }
             if let Some(wrapper) = map
@@ -401,7 +615,7 @@ fn collect_radio_tracks(value: &Value, tracks: &mut Vec<Track>) {
                 .and_then(Value::as_object)
             {
                 if let Some(primary) = wrapper.get("primaryRenderer") {
-                    collect_radio_tracks(primary, tracks);
+                    collect_radio_tracks(primary, candidates);
                 }
             }
             for (key, child) in map {
@@ -409,16 +623,66 @@ fn collect_radio_tracks(value: &Value, tracks: &mut Vec<Track>) {
                 {
                     continue;
                 }
-                collect_radio_tracks(child, tracks);
+                collect_radio_tracks(child, candidates);
             }
         }
         Value::Array(items) => {
             for item in items {
-                collect_radio_tracks(item, tracks);
+                collect_radio_tracks(item, candidates);
             }
         }
         _ => {}
     }
+}
+
+fn extract_watch_music_video_type(endpoint: &Value) -> Option<String> {
+    endpoint
+        .pointer(
+            "/watchEndpoint/watchEndpointMusicSupportedConfigs/watchEndpointMusicConfig/musicVideoType",
+        )
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(ToString::to_string)
+}
+
+fn extract_music_video_type_from_panel_renderer(
+    renderer: &serde_json::Map<String, Value>,
+) -> Option<String> {
+    if let Some(mvt) = renderer
+        .get("navigationEndpoint")
+        .and_then(extract_watch_music_video_type)
+    {
+        return Some(mvt);
+    }
+
+    if let Some(menu_items) = renderer
+        .get("menu")
+        .and_then(|m| m.pointer("/menuRenderer/items"))
+        .and_then(Value::as_array)
+    {
+        for item in menu_items {
+            if let Some(mvt) = item
+                .pointer("/menuNavigationItemRenderer/navigationEndpoint")
+                .and_then(extract_watch_music_video_type)
+            {
+                return Some(mvt);
+            }
+        }
+    }
+
+    None
+}
+
+fn parse_playlist_panel_video_candidate(
+    renderer: &serde_json::Map<String, Value>,
+) -> Option<RadioCandidate> {
+    let track = parse_playlist_panel_video_renderer(renderer)?;
+    let music_video_type = extract_music_video_type_from_panel_renderer(renderer);
+    Some(RadioCandidate {
+        track,
+        music_video_type,
+    })
 }
 
 pub(crate) fn parse_playlist_panel_video_renderer(
@@ -914,5 +1178,385 @@ mod tests {
         assert!(session.anchored_tracks().is_empty());
         assert!(session.penalized_artists().is_empty());
         assert_eq!(session.anchor_video_ids(None), vec!["new-seed"]);
+    }
+
+    fn panel_item_json(
+        video_id: &str,
+        title: &str,
+        artist: &str,
+        album: Option<&str>,
+        music_video_type: Option<&str>,
+        mvt_in_menu: bool,
+    ) -> Value {
+        let mut renderer = serde_json::Map::new();
+        renderer.insert("videoId".to_string(), json!(video_id));
+        renderer.insert("title".to_string(), json!({"runs": [{"text": title}]}));
+        let byline = match album {
+            Some(alb) => format!("{artist} • {alb} • 2022"),
+            None => format!("{artist} • 12M views"),
+        };
+        renderer.insert(
+            "longBylineText".to_string(),
+            json!({"runs": [{"text": byline}]}),
+        );
+        renderer.insert(
+            "lengthText".to_string(),
+            json!({"runs": [{"text": "3:30"}]}),
+        );
+
+        if let Some(mvt) = music_video_type {
+            let endpoint = json!({
+                "watchEndpoint": {
+                    "videoId": video_id,
+                    "watchEndpointMusicSupportedConfigs": {
+                        "watchEndpointMusicConfig": {
+                            "musicVideoType": mvt
+                        }
+                    }
+                }
+            });
+            if mvt_in_menu {
+                renderer.insert(
+                    "menu".to_string(),
+                    json!({
+                        "menuRenderer": {
+                            "items": [{
+                                "menuNavigationItemRenderer": {
+                                    "navigationEndpoint": endpoint
+                                }
+                            }]
+                        }
+                    }),
+                );
+            } else {
+                renderer.insert("navigationEndpoint".to_string(), endpoint);
+            }
+        }
+
+        json!({ "playlistPanelVideoRenderer": Value::Object(renderer) })
+    }
+
+    #[test]
+    fn autoplay_prioritizes_atv_over_official_source_omv_and_ugc_preserving_order() {
+        let body = json!({
+            "contents": {
+                "playlistPanelRenderer": {
+                    "contents": [
+                        panel_item_json("ugc-1", "Fan Cover 1", "Uploader A", None, Some("MUSIC_VIDEO_TYPE_UGC"), false),
+                        panel_item_json("omv-1", "Video Hit 1", "Pop Star", None, Some("MUSIC_VIDEO_TYPE_OMV"), false),
+                        panel_item_json("atv-1", "Studio Track 1", "Artist One", Some("Album One"), Some("MUSIC_VIDEO_TYPE_ATV"), false),
+                        panel_item_json("osm-1", "Official Source", "Artist Two", None, Some("MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC"), false),
+                        panel_item_json("alb-1", "Album Track", "Artist Three", Some("Studio LP"), None, false),
+                        panel_item_json("omv-2", "Video Hit 2", "Pop Star 2", None, Some("MUSIC_VIDEO_TYPE_OMV"), false),
+                        panel_item_json("atv-2", "Studio Track 2", "Artist Four", Some("Album Four"), Some("MUSIC_VIDEO_TYPE_ATV"), true),
+                        panel_item_json("ugc-2", "Fan Cover 2", "Uploader B", None, Some("MUSIC_VIDEO_TYPE_UGC"), false)
+                    ]
+                }
+            }
+        })
+        .to_string();
+
+        let parsed = parse_music_next_response(&body).unwrap();
+        let ids: Vec<&str> = parsed.iter().map(|t| t.id.external_id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec!["atv-1", "atv-2", "osm-1", "alb-1", "omv-1", "omv-2", "ugc-1", "ugc-2"]
+        );
+
+        let mut session = RadioSessionState::new();
+        session.reset_with_seed(make_track("seed-x", "Seed", "Seed Artist", 200_000));
+        let filtered = session.filter_candidates(parsed, &[], 5);
+        let filtered_ids: Vec<&str> = filtered.iter().map(|t| t.id.external_id.as_str()).collect();
+        assert_eq!(
+            filtered_ids,
+            vec!["atv-1", "atv-2", "osm-1", "alb-1", "omv-1"]
+        );
+    }
+
+    #[test]
+    fn autoplay_retains_omv_and_ugc_as_fallback_when_no_atv_exists() {
+        let body = json!({
+            "contents": {
+                "playlistPanelRenderer": {
+                    "contents": [
+                        panel_item_json("ugc-1", "Rare Session 1", "Indie Fan", None, Some("MUSIC_VIDEO_TYPE_UGC"), false),
+                        panel_item_json("omv-1", "Official Clip 1", "Band A", None, Some("MUSIC_VIDEO_TYPE_OMV"), false),
+                        panel_item_json("ugc-2", "Rare Session 2", "Indie Fan 2", None, Some("MUSIC_VIDEO_TYPE_UGC"), false),
+                        panel_item_json("omv-2", "Official Clip 2", "Band B", None, Some("MUSIC_VIDEO_TYPE_OMV"), false)
+                    ]
+                }
+            }
+        })
+        .to_string();
+
+        let parsed = parse_music_next_response(&body).unwrap();
+        let ids: Vec<&str> = parsed.iter().map(|t| t.id.external_id.as_str()).collect();
+        assert_eq!(ids, vec!["omv-1", "omv-2", "ugc-1", "ugc-2"]);
+
+        let mut session = RadioSessionState::new();
+        session.reset_with_seed(make_track("seed-y", "Seed Y", "Seed Artist", 200_000));
+        let filtered = session.filter_candidates(parsed, &[], 10);
+        let filtered_ids: Vec<&str> = filtered.iter().map(|t| t.id.external_id.as_str()).collect();
+        assert_eq!(filtered_ids, vec!["omv-1", "omv-2", "ugc-1", "ugc-2"]);
+    }
+
+    #[test]
+    fn autoplay_penalizes_video_title_tags_when_music_video_type_is_absent() {
+        assert!(!has_radio_video_title_tag("Alive"));
+        assert!(!has_radio_video_title_tag("Live Forever"));
+        assert!(has_radio_video_title_tag(
+            "Blinding Lights (Official Video)"
+        ));
+        assert!(has_radio_video_title_tag("Starboy (Official Music Video)"));
+        assert!(has_radio_video_title_tag("Canción (Video Oficial)"));
+        assert!(has_radio_video_title_tag("Midnight [Lyric Video]"));
+        assert!(has_radio_video_title_tag("Neon - Music Video"));
+        assert!(has_radio_video_title_tag("Instant Crush (Live)"));
+        assert!(has_radio_video_title_tag("De Música Ligera (En Vivo)"));
+
+        let body = json!({
+            "contents": {
+                "playlistPanelRenderer": {
+                    "contents": [
+                        panel_item_json("vid-ov", "Track A (Official Video)", "Artist A", None, None, false),
+                        panel_item_json("vid-omv", "Track B (Official Music Video)", "Artist B", None, None, false),
+                        panel_item_json("vid-vo", "Track C (Video Oficial)", "Artist C", None, None, false),
+                        panel_item_json("vid-lv", "Track D (Lyric Video)", "Artist D", None, None, false),
+                        panel_item_json("vid-mv", "Track E - Music Video", "Artist E", None, None, false),
+                        panel_item_json("vid-live", "Track F (Live)", "Artist F", None, None, false),
+                        panel_item_json("vid-ev", "Track G (En Vivo)", "Artist G", None, None, false),
+                        panel_item_json("clean-plain", "Clean Audio Song", "Artist H", None, None, false),
+                        panel_item_json("clean-album", "Studio Album Cut", "Artist I", Some("Master LP"), None, false)
+                    ]
+                }
+            }
+        })
+        .to_string();
+
+        let candidates = parse_music_next_candidates(&body).unwrap();
+        let ids: Vec<&str> = candidates
+            .iter()
+            .map(|c| c.track.id.external_id.as_str())
+            .collect();
+        assert_eq!(
+            ids,
+            vec![
+                "clean-album",
+                "clean-plain",
+                "vid-ov",
+                "vid-omv",
+                "vid-vo",
+                "vid-lv",
+                "vid-mv",
+                "vid-live",
+                "vid-ev",
+            ]
+        );
+        assert!(!candidates[0].needs_atv_upgrade());
+        assert!(!candidates[1].needs_atv_upgrade());
+        for cand in &candidates[2..] {
+            assert!(cand.needs_atv_upgrade());
+        }
+    }
+
+    #[test]
+    fn autoplay_replaces_omv_candidate_with_verified_atv_and_falls_back_cleanly() {
+        use std::collections::VecDeque;
+        use std::sync::Mutex;
+
+        use crate::providers::http::HttpResponse;
+        use crate::providers::youtube::music_search::MUSIC_SEARCH_SONGS_PARAMS;
+
+        struct MockSearchHttp {
+            responses: Mutex<VecDeque<Result<HttpResponse, PlaybackError>>>,
+            requests: Mutex<Vec<HttpRequest>>,
+        }
+
+        impl HttpClient for MockSearchHttp {
+            fn get(&self, _request: &HttpRequest) -> Result<HttpResponse, PlaybackError> {
+                unreachable!("search uses POST")
+            }
+
+            fn post(&self, request: &HttpRequest) -> Result<HttpResponse, PlaybackError> {
+                self.requests.lock().unwrap().push(request.clone());
+                self.responses
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .expect("unexpected extra POST")
+            }
+        }
+
+        fn songs_search_item(
+            video_id: &str,
+            title: &str,
+            artist: &str,
+            album: &str,
+            duration: &str,
+            music_video_type: &str,
+        ) -> Value {
+            json!({
+                "musicResponsiveListItemRenderer": {
+                    "flexColumns": [
+                        {
+                            "musicResponsiveListItemFlexColumnRenderer": {
+                                "text": {
+                                    "runs": [{
+                                        "text": title,
+                                        "navigationEndpoint": {
+                                            "watchEndpoint": {
+                                                "videoId": video_id,
+                                                "watchEndpointMusicSupportedConfigs": {
+                                                    "watchEndpointMusicConfig": {
+                                                        "musicVideoType": music_video_type
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }]
+                                }
+                            }
+                        },
+                        {
+                            "musicResponsiveListItemFlexColumnRenderer": {
+                                "text": {
+                                    "runs": [{"text": format!("Song • {artist} • {album} • {duration}")}]
+                                }
+                            }
+                        }
+                    ],
+                    "thumbnail": {
+                        "musicThumbnailRenderer": {
+                            "thumbnail": {
+                                "thumbnails": [{"url": "https://lh3.googleusercontent.com/cover=w120-h120-l90-rj"}]
+                            }
+                        }
+                    }
+                }
+            })
+        }
+
+        let search_ok_atv = json!({
+            "contents": {
+                "tabbedSearchResultsRenderer": {
+                    "tabs": [{
+                        "tabRenderer": {
+                            "content": {
+                                "sectionListRenderer": {
+                                    "contents": [{
+                                        "musicShelfRenderer": {
+                                            "title": {"runs": [{"text": "Songs"}]},
+                                            "contents": [
+                                                songs_search_item("wrong-omv", "Blinding Lights", "The Weeknd", "After Hours", "3:20", "MUSIC_VIDEO_TYPE_OMV"),
+                                                songs_search_item("atv-blinding", "Blinding Lights", "The Weeknd", "After Hours", "3:20", "MUSIC_VIDEO_TYPE_ATV")
+                                            ]
+                                        }
+                                    }]
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        })
+        .to_string();
+
+        let search_no_atv = json!({
+            "contents": {
+                "tabbedSearchResultsRenderer": {
+                    "tabs": [{
+                        "tabRenderer": {
+                            "content": {
+                                "sectionListRenderer": {
+                                    "contents": [{
+                                        "musicShelfRenderer": {
+                                            "title": {"runs": [{"text": "Songs"}]},
+                                            "contents": [
+                                                songs_search_item("other-atv", "Completely Different Song", "Someone Else", "Other", "3:30", "MUSIC_VIDEO_TYPE_ATV")
+                                            ]
+                                        }
+                                    }]
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        })
+        .to_string();
+
+        let http = MockSearchHttp {
+            responses: Mutex::new(VecDeque::from(vec![
+                Ok(HttpResponse {
+                    status: 200,
+                    headers: vec![],
+                    body: search_ok_atv,
+                }),
+                Ok(HttpResponse {
+                    status: 200,
+                    headers: vec![],
+                    body: search_no_atv,
+                }),
+                Err(PlaybackError::NetworkUnavailable {
+                    detail: "offline".to_string(),
+                    recoverable: true,
+                }),
+            ])),
+            requests: Mutex::new(Vec::new()),
+        };
+
+        let candidates = vec![
+            // Already ATV -> untouched, zero network calls.
+            RadioCandidate {
+                track: make_track("already-atv", "Save Your Tears", "The Weeknd", 215_000),
+                music_video_type: Some(MUSIC_VIDEO_TYPE_ATV.to_string()),
+            },
+            // OMV with clear ATV equivalent -> replaced with atv-blinding.
+            RadioCandidate {
+                track: make_track(
+                    "omv-blinding",
+                    "Blinding Lights (Official Video)",
+                    "The Weeknd",
+                    202_000,
+                ),
+                music_video_type: Some(MUSIC_VIDEO_TYPE_OMV.to_string()),
+            },
+            // OMV whose search has no matching ATV -> fallback to original.
+            RadioCandidate {
+                track: make_track("omv-rare", "Rare Acoustic Cut", "Indie Band", 210_000),
+                music_video_type: Some(MUSIC_VIDEO_TYPE_OMV.to_string()),
+            },
+            // Video-tagged title whose network lookup fails -> fallback to original.
+            RadioCandidate {
+                track: make_track(
+                    "vid-offline",
+                    "Midnight City (Video Oficial)",
+                    "M83",
+                    240_000,
+                ),
+                music_video_type: None,
+            },
+        ];
+
+        let result = upgrade_autoplay_candidates_to_atv(candidates, &[], |track| {
+            resolve_autoplay_atv_counterpart(&http, YOUTUBE_MUSIC_BASE_URL, track)
+        });
+
+        let ids: Vec<&str> = result.iter().map(|t| t.id.external_id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec!["already-atv", "atv-blinding", "omv-rare", "vid-offline"]
+        );
+        assert_eq!(result[1].title, "Blinding Lights");
+        assert_eq!(result[1].album.as_deref(), Some("After Hours"));
+
+        // Verify exactly 3 Songs-filtered searches fired (none for already-atv).
+        let reqs = http.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 3);
+        for req in reqs.iter() {
+            let body = req.body.as_deref().unwrap();
+            assert!(body.contains(MUSIC_SEARCH_SONGS_PARAMS));
+        }
+        assert!(reqs[0].body.as_deref().unwrap().contains("Blinding Lights"));
     }
 }

@@ -46,10 +46,11 @@ pub const DEFAULT_MUSIC_SEARCH_TIMEOUT_MS: u64 = 4_000;
 /// Maximum duration delta (ms) accepted when matching a Song <-> Video counterpart.
 pub const COUNTERPART_DURATION_TOLERANCE_MS: u64 = 45_000;
 
-const MUSIC_VIDEO_TYPE_ATV: &str = "MUSIC_VIDEO_TYPE_ATV";
-const MUSIC_VIDEO_TYPE_OMV: &str = "MUSIC_VIDEO_TYPE_OMV";
-const MUSIC_VIDEO_TYPE_UGC: &str = "MUSIC_VIDEO_TYPE_UGC";
-const MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC: &str = "MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC";
+pub(crate) const MUSIC_VIDEO_TYPE_ATV: &str = "MUSIC_VIDEO_TYPE_ATV";
+pub(crate) const MUSIC_VIDEO_TYPE_OMV: &str = "MUSIC_VIDEO_TYPE_OMV";
+pub(crate) const MUSIC_VIDEO_TYPE_UGC: &str = "MUSIC_VIDEO_TYPE_UGC";
+pub(crate) const MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC: &str =
+    "MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC";
 
 const DEFAULT_SEARCH_HL: &str = "en";
 const DEFAULT_SEARCH_GL: &str = "US";
@@ -1253,7 +1254,7 @@ fn sort_song_candidates_by_studio_priority(candidates: &mut [SongSearchCandidate
     });
 }
 
-fn song_priority_tier(track: &Track, music_video_type: Option<&str>) -> u8 {
+pub(crate) fn song_priority_tier(track: &Track, music_video_type: Option<&str>) -> u8 {
     match music_video_type {
         Some(MUSIC_VIDEO_TYPE_ATV) => 1,
         Some(MUSIC_VIDEO_TYPE_OMV) => 3,
@@ -1285,7 +1286,7 @@ fn song_priority_tier(track: &Track, music_video_type: Option<&str>) -> u8 {
     }
 }
 
-fn is_topic_artist(artist: &str) -> bool {
+pub(crate) fn is_topic_artist(artist: &str) -> bool {
     let trimmed = artist.trim();
     trimmed.len() >= 8
         && trimmed
@@ -1568,6 +1569,24 @@ fn select_verified_counterpart(
     target_title: &str,
     target_artist: &str,
 ) -> Option<Track> {
+    select_verified_counterpart_with_thresholds(
+        candidates,
+        source_track,
+        target_title,
+        target_artist,
+        30,
+        20,
+    )
+}
+
+fn select_verified_counterpart_with_thresholds(
+    candidates: &[Track],
+    source_track: &Track,
+    target_title: &str,
+    target_artist: &str,
+    min_title_score: i64,
+    min_artist_score: i64,
+) -> Option<Track> {
     let target_title_lower = target_title.to_lowercase();
     let target_artist_lower = target_artist.to_lowercase();
     let mut best: Option<(Track, i64)> = None;
@@ -1589,7 +1608,7 @@ fn select_verified_counterpart(
             fallback_non_empty(&normalize_title_for_lyrics(&cand.title), &cand.title)
                 .to_lowercase();
         let title_score = text_similarity_score(&target_title_lower, &norm_cand_title);
-        if title_score < 30 {
+        if title_score < min_title_score {
             continue;
         }
 
@@ -1601,10 +1620,10 @@ fn select_verified_counterpart(
                     .to_lowercase();
             let score = text_similarity_score(&target_artist_lower, &norm_cand_artist);
             let title_mentions_artist = cand.title.to_lowercase().contains(&target_artist_lower);
-            if score < 20 && !title_mentions_artist {
+            if score < min_artist_score && !title_mentions_artist {
                 continue;
             }
-            if score >= 20 {
+            if score >= min_artist_score {
                 score
             } else {
                 35
@@ -1633,6 +1652,71 @@ fn select_verified_counterpart(
     }
 
     best.map(|(track, _)| track)
+}
+
+/// Resolves a verified `MUSIC_VIDEO_TYPE_ATV` song equivalent for `track` via a filtered
+/// InnerTube `Songs` search (`title + artist`), returning `None` on network errors or when
+/// no clear ATV artist/title match exists.
+pub(crate) fn search_atv_song_counterpart_via_http(
+    http: &dyn HttpClient,
+    music_base_url: &str,
+    track: &Track,
+) -> Option<Track> {
+    let target_title = fallback_non_empty(&normalize_title_for_lyrics(&track.title), &track.title);
+    if target_title.is_empty() {
+        return None;
+    }
+    let target_artist =
+        fallback_non_empty(&normalize_artist_for_lyrics(&track.artist), &track.artist);
+
+    let query = if target_artist.is_empty() {
+        target_title.clone()
+    } else {
+        format!("{target_title} {target_artist}")
+    };
+
+    let (hl, gl) = resolve_search_locale();
+    let payload =
+        build_music_search_payload_with_locale(&query, MusicSearchFilter::Songs, &hl, &gl);
+    let request = build_innertube_request(
+        music_base_url.trim_end_matches('/'),
+        INNERTUBE_SEARCH_PATH,
+        InnerTubeClient::WebRemix,
+        payload,
+    )
+    .with_header("Accept-Language", format_accept_language(&hl, &gl))
+    .with_timeouts(
+        DEFAULT_MUSIC_SEARCH_TIMEOUT_MS,
+        DEFAULT_MUSIC_SEARCH_TIMEOUT_MS,
+    );
+
+    let response = http.send(&request).ok()?;
+    if response.status != 200 {
+        return None;
+    }
+
+    let parsed = parse_music_search_internal(&response.body, MusicSearchFilter::Songs).ok()?;
+    let atv_tracks: Vec<Track> = parsed
+        .song_candidates
+        .into_iter()
+        .filter(|candidate| candidate.music_video_type.as_deref() == Some(MUSIC_VIDEO_TYPE_ATV))
+        .map(|candidate| candidate.track)
+        .collect();
+
+    if atv_tracks.is_empty() {
+        return None;
+    }
+
+    let mut matched = select_verified_counterpart_with_thresholds(
+        &atv_tracks,
+        track,
+        &target_title,
+        &target_artist,
+        50,
+        35,
+    )?;
+    matched.artwork_url = matched.artwork_url.map(upgrade_if_square);
+    Some(matched)
 }
 
 fn resolve_video_thumbnail_url(track: &Track) -> String {

@@ -6,7 +6,8 @@ use flumusic_core::domain::{
 };
 use flumusic_core::logging;
 use flumusic_core::providers::{
-    AlbumArtworkResolver, ArtistDetailResolver, MusicSearchResolver, PublicPlaylistImporter,
+    upgrade_autoplay_candidates_to_atv, AlbumArtworkResolver, ArtistDetailResolver,
+    MusicSearchResolver, PublicPlaylistImporter,
 };
 
 use crate::frb_generated::StreamSink;
@@ -342,12 +343,19 @@ pub fn fetch_autoplay_suggestions(
         if accepted.len() >= target_limit {
             break;
         }
-        match provider.fetch_radio_tracks(&anchor_id) {
+        match provider.fetch_radio_candidates(&anchor_id) {
             Ok(candidates) => {
                 had_success = true;
                 let remaining = target_limit.saturating_sub(accepted.len());
+                let filtered = session_snapshot.filter_radio_candidates(
+                    candidates,
+                    &combined_existing,
+                    remaining,
+                );
                 let batch =
-                    session_snapshot.filter_candidates(candidates, &combined_existing, remaining);
+                    upgrade_autoplay_candidates_to_atv(filtered, &combined_existing, |track| {
+                        provider.resolve_autoplay_atv_counterpart(track)
+                    });
                 combined_existing.extend(batch.iter().cloned());
                 accepted.extend(batch);
             }

@@ -8,6 +8,7 @@ import '../src/rust/third_party/flumusic_core/domain/types.dart';
 import '../state/album_palette_service.dart';
 import '../state/flumusic_controller.dart';
 import '../state/playback_error_formatter.dart';
+import '../state/visual_preferences_service.dart';
 import '../theme/flumusic_theme.dart';
 import '../theme/flumusic_tokens.dart';
 import '../widgets/ambient_background.dart';
@@ -154,82 +155,86 @@ class _AppShellState extends State<AppShell> {
                       : currentTrack == null
                           ? FlumusicViewState.empty
                           : FlumusicViewState.active;
-              return NowPlayingScreen(
-                state: nowPlayingState,
-                playbackState: liveState,
-                positionMsListenable: controller.positionMsListenable,
-                playbackDiscontinuity: controller.playbackDiscontinuity,
-                queue: controller.queue,
-                lyrics: controller.lyricsLines,
-                lyricsSource: controller.lyricsSource,
-                lyricsKind: controller.lyricsKind,
-                lyricsOffsetMs: controller.lyricsOffsetMs,
-                lyricsFontFamily: controller.lyricsFontFamily,
-                lyricsFontScale: controller.lyricsFontScale,
-                lyricsState: controller.lyricsState,
-                queueState: controller.queueState,
-                isFavorite: currentTrack != null &&
-                    controller.isFavorite(currentTrack.id),
-                autoplayEnabled: controller.autoplayEnabled,
-                isLoadingAutoplay: controller.isPreloadingAutoplay,
-                mediaMode: controller.activeMediaMode,
-                isSwitchingMediaMode: controller.isSwitchingMediaMode,
-                videoThumbnailUrl: controller.videoPreviewThumbnailUrl,
-                mediaModeNotice: controller.mediaModeNotice,
-                onSwitchMediaMode: (PlaybackMediaMode mode) =>
-                    unawaited(controller.switchMediaMode(mode)),
-                ambientColor: widget.ambientColor,
-                ambientPalette: controller.currentPalette,
-                isPowerSaveMode: controller.isPowerSaveMode,
-                errorMessage: controller.nativeErrorMessage ??
-                    formatPlaybackError(liveState.lastError),
-                onRetry: () => unawaited(controller.play()),
-                onPlayPause: () => unawaited(controller.togglePlayPause()),
-                onNextTrack: () => unawaited(controller.nextTrack()),
-                onPreviousTrack: () => unawaited(controller.previousTrack()),
-                onSeek: (BigInt positionMs) =>
-                    unawaited(controller.seekTo(positionMs)),
-                onToggleShuffle: () => unawaited(controller.toggleShuffle()),
-                onCycleRepeat: () => unawaited(controller.cycleRepeatMode()),
-                onToggleAutoplay: (bool value) =>
-                    unawaited(controller.setAutoplayEnabled(value)),
-                onToggleFavorite: currentTrack == null
-                    ? null
-                    : () => unawaited(controller.toggleFavorite(currentTrack)),
-                onOpenLyrics: () => _openWiredLyrics(sheetContext, controller),
-                onOpenLyricsAppearance: () => _openWiredLyricsAppearance(
-                  sheetContext,
-                  controller,
-                  lyricsSourceLabel: formatLyricsSourceName(
-                    controller.lyricsSource,
-                    kind: controller.lyricsKind,
+              return FlumusicVisualStyleScope(
+                style: controller.visualStyle,
+                child: NowPlayingScreen(
+                  state: nowPlayingState,
+                  playbackState: liveState,
+                  positionMsListenable: controller.positionMsListenable,
+                  playbackDiscontinuity: controller.playbackDiscontinuity,
+                  queue: controller.queue,
+                  lyrics: controller.lyricsLines,
+                  lyricsSource: controller.lyricsSource,
+                  lyricsKind: controller.lyricsKind,
+                  lyricsOffsetMs: controller.lyricsOffsetMs,
+                  lyricsFontFamily: controller.lyricsFontFamily,
+                  lyricsFontScale: controller.lyricsFontScale,
+                  lyricsState: controller.lyricsState,
+                  queueState: controller.queueState,
+                  isFavorite: currentTrack != null &&
+                      controller.isFavorite(currentTrack.id),
+                  autoplayEnabled: controller.autoplayEnabled,
+                  isLoadingAutoplay: controller.isPreloadingAutoplay,
+                  mediaMode: controller.activeMediaMode,
+                  isSwitchingMediaMode: controller.isSwitchingMediaMode,
+                  videoThumbnailUrl: controller.videoPreviewThumbnailUrl,
+                  mediaModeNotice: controller.mediaModeNotice,
+                  onSwitchMediaMode: (PlaybackMediaMode mode) =>
+                      unawaited(controller.switchMediaMode(mode)),
+                  ambientColor: widget.ambientColor,
+                  ambientPalette: controller.currentPalette,
+                  isPowerSaveMode: controller.isPowerSaveMode,
+                  dynamicLyricsBackground: controller.dynamicLyricsBackground,
+                  errorMessage: controller.nativeErrorMessage ??
+                      formatPlaybackError(liveState.lastError),
+                  onRetry: () => unawaited(controller.play()),
+                  onPlayPause: () => unawaited(controller.togglePlayPause()),
+                  onNextTrack: () => unawaited(controller.nextTrack()),
+                  onPreviousTrack: () => unawaited(controller.previousTrack()),
+                  onSeek: (BigInt positionMs) =>
+                      unawaited(controller.seekTo(positionMs)),
+                  onToggleShuffle: () => unawaited(controller.toggleShuffle()),
+                  onCycleRepeat: () => unawaited(controller.cycleRepeatMode()),
+                  onToggleAutoplay: (bool value) =>
+                      unawaited(controller.setAutoplayEnabled(value)),
+                  onToggleFavorite: currentTrack == null
+                      ? null
+                      : () => unawaited(controller.toggleFavorite(currentTrack)),
+                  onOpenLyrics: () => _openWiredLyrics(sheetContext, controller),
+                  onOpenLyricsAppearance: () => _openWiredLyricsAppearance(
+                    sheetContext,
+                    controller,
+                    lyricsSourceLabel: formatLyricsSourceName(
+                      controller.lyricsSource,
+                      kind: controller.lyricsKind,
+                    ),
                   ),
+                  onOpenQueue: () => _openWiredQueue(sheetContext, controller),
+                  onPlayNext: currentTrack == null
+                      ? null
+                      : () => unawaited(controller.insertNext(currentTrack)),
+                  onAddToQueue: currentTrack == null
+                      ? null
+                      : () => unawaited(controller.addToQueue(currentTrack)),
+                  onAddToPlaylist: currentTrack == null
+                      ? null
+                      : () => _showPlaylistPicker(
+                            sheetContext,
+                            controller,
+                            currentTrack,
+                          ),
+                  onGoToArtist: currentTrack == null
+                      ? null
+                      : () {
+                          Navigator.of(sheetContext).pop();
+                          _openWiredArtist(
+                            context,
+                            controller,
+                            currentTrack.artist,
+                          );
+                        },
+                  onShare: () => _showComingSoon(sheetContext),
                 ),
-                onOpenQueue: () => _openWiredQueue(sheetContext, controller),
-                onPlayNext: currentTrack == null
-                    ? null
-                    : () => unawaited(controller.insertNext(currentTrack)),
-                onAddToQueue: currentTrack == null
-                    ? null
-                    : () => unawaited(controller.addToQueue(currentTrack)),
-                onAddToPlaylist: currentTrack == null
-                    ? null
-                    : () => _showPlaylistPicker(
-                          sheetContext,
-                          controller,
-                          currentTrack,
-                        ),
-                onGoToArtist: currentTrack == null
-                    ? null
-                    : () {
-                        Navigator.of(sheetContext).pop();
-                        _openWiredArtist(
-                          context,
-                          controller,
-                          currentTrack.artist,
-                        );
-                      },
-                onShare: () => _showComingSoon(sheetContext),
               );
             },
           );
@@ -387,37 +392,42 @@ class _AppShellState extends State<AppShell> {
           listenable: controller,
           builder: (BuildContext lyricsContext, _) {
             final PlaybackState liveState = controller.playbackStateWithArtwork;
-            return SyncedLyricsScreen(
-              state: controller.lyricsState,
-              track: liveState.currentTrack,
-              lines: controller.lyricsLines,
-              source: controller.lyricsSource,
-              lyricsKind: controller.lyricsKind,
-              positionMs: liveState.positionMs,
-              positionMsListenable: controller.positionMsListenable,
-              playbackStatus: liveState.status,
-              bufferedMs: liveState.bufferedMs,
-              playbackDiscontinuity: controller.playbackDiscontinuity,
-              outputLatencyMs: liveState.outputLatencyMs,
-              lyricsOffsetMs: controller.lyricsOffsetMs,
-              lyricsFontFamily: controller.lyricsFontFamily,
-              lyricsFontScale: controller.lyricsFontScale,
-              ambientColor: widget.ambientColor,
-              ambientPalette: controller.currentPalette,
-              isPowerSaveMode: controller.isPowerSaveMode,
-              errorMessage:
-                  controller.lyricsErrorMessage ?? defaultLyricsErrorMessage,
-              onRetry: () => unawaited(
-                controller.loadLyricsForCurrentTrack(forceRefresh: true),
-              ),
-              onLineTap: (LyricsLine line) =>
-                  unawaited(controller.seekTo(line.startMs)),
-              onOpenAppearance: () => _openWiredLyricsAppearance(
-                lyricsContext,
-                controller,
-                lyricsSourceLabel: formatLyricsSourceName(
-                  controller.lyricsSource,
-                  kind: controller.lyricsKind,
+            return FlumusicVisualStyleScope(
+              style: controller.visualStyle,
+              child: SyncedLyricsScreen(
+                state: controller.lyricsState,
+                track: liveState.currentTrack,
+                lines: controller.lyricsLines,
+                source: controller.lyricsSource,
+                lyricsKind: controller.lyricsKind,
+                positionMs: liveState.positionMs,
+                positionMsListenable: controller.positionMsListenable,
+                playbackStatus: liveState.status,
+                bufferedMs: liveState.bufferedMs,
+                playbackDiscontinuity: controller.playbackDiscontinuity,
+                outputLatencyMs: liveState.outputLatencyMs,
+                lyricsOffsetMs: controller.lyricsOffsetMs,
+                lyricsFontFamily: controller.lyricsFontFamily,
+                lyricsFontScale: controller.lyricsFontScale,
+                ambientColor: widget.ambientColor,
+                ambientPalette: controller.currentPalette,
+                isPowerSaveMode: controller.isPowerSaveMode,
+                dynamicBackgroundEnabled: controller.dynamicLyricsBackground,
+                errorMessage:
+                    controller.lyricsErrorMessage ?? defaultLyricsErrorMessage,
+                onRetry: () => unawaited(
+                  controller.loadLyricsForCurrentTrack(forceRefresh: true),
+                ),
+                onPlayPause: () => unawaited(controller.togglePlayPause()),
+                onLineTap: (LyricsLine line) =>
+                    unawaited(controller.seekTo(line.startMs)),
+                onOpenAppearance: () => _openWiredLyricsAppearance(
+                  lyricsContext,
+                  controller,
+                  lyricsSourceLabel: formatLyricsSourceName(
+                    controller.lyricsSource,
+                    kind: controller.lyricsKind,
+                  ),
                 ),
               ),
             );
@@ -509,12 +519,19 @@ class _AppShellState extends State<AppShell> {
               isBatteryOptimizationExempt: !controller.isPowerSaveMode,
               initialQuality: controller.selectedQuality,
               initialAppIcon: controller.selectedAppIcon,
+              initialVisualStyle: controller.visualStyle,
+              initialDynamicLyricsBackground:
+                  controller.dynamicLyricsBackground,
               ambientColor: widget.ambientColor,
               allowClearWhenZero: true,
               lyricsAppearanceSubtitle: 'Offset $offsetLabel · $fontSubtitle',
               onQualityChanged: controller.setStreamingQuality,
               onAppIconChanged: (AppIconOption icon) =>
                   unawaited(controller.setAppIcon(icon)),
+              onVisualStyleChanged: (FlumusicVisualStyle style) =>
+                  unawaited(controller.setVisualStyle(style)),
+              onDynamicLyricsBackgroundChanged: (bool enabled) =>
+                  unawaited(controller.setDynamicLyricsBackground(enabled)),
               onOpenLyricsAppearance: () =>
                   _openWiredLyricsAppearance(settingsContext, controller),
               onClearCache: () async {
@@ -860,6 +877,8 @@ class _AppShellState extends State<AppShell> {
                 onRetry: () => unawaited(controller.refreshLibrary()),
                 onTrackTap: (Track track) =>
                     unawaited(controller.playTrack(track)),
+                onPlayAllRecentlyPlayed: (List<Track> tracks) =>
+                    unawaited(controller.playTracks(tracks, startIndex: 0)),
                 onPlaylistTap: (_) {
                   setState(() {
                     _currentTab = AppTab.library;
@@ -995,83 +1014,87 @@ class _AppShellState extends State<AppShell> {
       ],
     );
 
-    return PopScope(
-      canPop: _nestedRouteDepth == 0,
-      onPopInvokedWithResult: (bool didPop, Object? result) {
-        if (!didPop) {
-          _contentNavigatorKey.currentState?.maybePop();
-        }
-      },
-      child: Scaffold(
-        backgroundColor: FlumusicColors.obsidian,
-        body: AmbientBackground(
-          accentColor: widget.ambientColor,
-          palette: activePalette,
-          isPowerSaveMode: isPowerSaveMode,
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              _AppShellContentScope(
-                childWidget: tabStack,
-                reservedBottomPadding: reservedBottomPadding,
-                child: Navigator(
-                  key: _contentNavigatorKey,
-                  observers: <NavigatorObserver>[_contentRouteObserver],
-                  onGenerateRoute: (_) => PageRouteBuilder<void>(
-                    transitionDuration: Duration.zero,
-                    reverseTransitionDuration: Duration.zero,
-                    pageBuilder: (
-                      BuildContext navContext,
-                      Animation<double> animation,
-                      Animation<double> secondaryAnimation,
-                    ) =>
-                        _AppShellContentScope.of(navContext).childWidget,
+    return FlumusicVisualStyleScope(
+      style: controller?.visualStyle ?? FlumusicVisualStyle.liquidGlass,
+      child: PopScope(
+        canPop: _nestedRouteDepth == 0,
+        onPopInvokedWithResult: (bool didPop, Object? result) {
+          if (!didPop) {
+            _contentNavigatorKey.currentState?.maybePop();
+          }
+        },
+        child: Scaffold(
+          backgroundColor: FlumusicColors.obsidian,
+          body: AmbientBackground(
+            accentColor: widget.ambientColor,
+            palette: activePalette,
+            isPowerSaveMode: isPowerSaveMode,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                _AppShellContentScope(
+                  childWidget: tabStack,
+                  reservedBottomPadding: reservedBottomPadding,
+                  child: Navigator(
+                    key: _contentNavigatorKey,
+                    observers: <NavigatorObserver>[_contentRouteObserver],
+                    onGenerateRoute: (_) => PageRouteBuilder<void>(
+                      transitionDuration: Duration.zero,
+                      reverseTransitionDuration: Duration.zero,
+                      pageBuilder: (
+                        BuildContext navContext,
+                        Animation<double> animation,
+                        Animation<double> secondaryAnimation,
+                      ) =>
+                          _AppShellContentScope.of(navContext).childWidget,
+                    ),
                   ),
                 ),
-              ),
-              if (hasMiniPlayer && playbackState != null)
+                if (hasMiniPlayer && playbackState != null)
+                  Positioned(
+                    left: FlumusicSpacing.md,
+                    right: FlumusicSpacing.md,
+                    bottom: bottomSafeInset +
+                        FlumusicLayout.bottomNavHeight +
+                        FlumusicLayout.miniPlayerBottomGap,
+                    child: MiniPlayer(
+                      playbackState: playbackState,
+                      positionMsListenable: controller?.positionMsListenable,
+                      ambientPalette: activePalette,
+                      onPlayPause: controller != null
+                          ? () => unawaited(controller.togglePlayPause())
+                          : (widget.onPlayPause ?? () {}),
+                      onTap: () =>
+                          _handleOpenNowPlaying(context, playbackState),
+                      isPowerSaveMode: isPowerSaveMode,
+                    ),
+                  ),
                 Positioned(
-                  left: FlumusicSpacing.md,
-                  right: FlumusicSpacing.md,
-                  bottom: bottomSafeInset +
-                      FlumusicLayout.bottomNavHeight +
-                      FlumusicLayout.miniPlayerBottomGap,
-                  child: MiniPlayer(
-                    playbackState: playbackState,
-                    positionMsListenable: controller?.positionMsListenable,
-                    ambientPalette: activePalette,
-                    onPlayPause: controller != null
-                        ? () => unawaited(controller.togglePlayPause())
-                        : (widget.onPlayPause ?? () {}),
-                    onTap: () => _handleOpenNowPlaying(context, playbackState),
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  child: _BottomNavBar(
+                    currentTab: _currentTab,
+                    bottomSafeInset: bottomSafeInset,
                     isPowerSaveMode: isPowerSaveMode,
+                    onTabSelected: (tab) {
+                      if (_nestedRouteDepth > 0) {
+                        _contentNavigatorKey.currentState
+                            ?.popUntil((Route<dynamic> route) => route.isFirst);
+                      }
+                      if (_currentTab != tab) {
+                        if (tab == AppTab.search && controller != null) {
+                          unawaited(controller.loadMusicGenres());
+                        }
+                        setState(() {
+                          _currentTab = tab;
+                        });
+                      }
+                    },
                   ),
                 ),
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: 0,
-                child: _BottomNavBar(
-                  currentTab: _currentTab,
-                  bottomSafeInset: bottomSafeInset,
-                  isPowerSaveMode: isPowerSaveMode,
-                  onTabSelected: (tab) {
-                    if (_nestedRouteDepth > 0) {
-                      _contentNavigatorKey.currentState
-                          ?.popUntil((Route<dynamic> route) => route.isFirst);
-                    }
-                    if (_currentTab != tab) {
-                      if (tab == AppTab.search && controller != null) {
-                        unawaited(controller.loadMusicGenres());
-                      }
-                      setState(() {
-                        _currentTab = tab;
-                      });
-                    }
-                  },
-                ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
