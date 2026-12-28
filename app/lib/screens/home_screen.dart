@@ -6,7 +6,6 @@ import '../state/visual_preferences_service.dart';
 import '../theme/flumusic_theme.dart';
 import '../theme/flumusic_tokens.dart';
 import '../widgets/artwork_image.dart';
-import '../widgets/glass_surface.dart';
 import '../widgets/player_controls.dart';
 import '../widgets/state_views.dart';
 import 'settings_screen.dart';
@@ -49,6 +48,7 @@ class HomeScreen extends StatelessWidget {
     this.recentlyPlayed = const <Track>[],
     this.playlists = const <Playlist>[],
     this.playlistArtworkUrls = const <String, List<String>>{},
+    this.homeFeed,
     this.errorTitle = 'Unable to load Home',
     this.errorMessage = 'Check your connection or local storage and try again.',
     this.errorCode,
@@ -56,7 +56,9 @@ class HomeScreen extends StatelessWidget {
     this.onOpenSettings,
     this.onOpenSearch,
     this.onTrackTap,
+    this.onPlayTracks,
     this.onPlayAllRecentlyPlayed,
+    this.onCollectionTap,
     this.onPlaylistTap,
   });
 
@@ -67,6 +69,7 @@ class HomeScreen extends StatelessWidget {
   final List<Track> recentlyPlayed;
   final List<Playlist> playlists;
   final Map<String, List<String>> playlistArtworkUrls;
+  final HomeFeed? homeFeed;
   final String errorTitle;
   final String errorMessage;
   final String? errorCode;
@@ -74,7 +77,9 @@ class HomeScreen extends StatelessWidget {
   final VoidCallback? onOpenSettings;
   final VoidCallback? onOpenSearch;
   final ValueChanged<Track>? onTrackTap;
+  final void Function(List<Track> tracks, int startIndex)? onPlayTracks;
   final ValueChanged<List<Track>>? onPlayAllRecentlyPlayed;
+  final ValueChanged<HomePlaylistItem>? onCollectionTap;
   final ValueChanged<Playlist>? onPlaylistTap;
 
   void _handleOpenSettings(BuildContext context) {
@@ -157,6 +162,60 @@ class HomeScreen extends StatelessWidget {
               ),
               const SizedBox(height: FlumusicSpacing.lg),
             ],
+            if (homeFeed != null &&
+                homeFeed!.basedOnTracks.isNotEmpty) ...<Widget>[
+              _BasedOnListeningSection(
+                seedTitle: homeFeed!.basedOnSeedTitle,
+                tracks: homeFeed!.basedOnTracks,
+                onTrackTap: (int idx) {
+                  if (onPlayTracks != null) {
+                    onPlayTracks!(homeFeed!.basedOnTracks, idx);
+                  } else {
+                    onTrackTap?.call(homeFeed!.basedOnTracks[idx]);
+                  }
+                },
+              ),
+              const SizedBox(height: FlumusicSpacing.lg),
+            ],
+            if (homeFeed != null &&
+                homeFeed!.trendingTracks.isNotEmpty) ...<Widget>[
+              _RegionalTrendingSection(
+                countryCode: homeFeed!.countryCode,
+                tracks: homeFeed!.trendingTracks,
+                onTrackTap: (int idx) {
+                  if (onPlayTracks != null) {
+                    onPlayTracks!(homeFeed!.trendingTracks, idx);
+                  } else {
+                    onTrackTap?.call(homeFeed!.trendingTracks[idx]);
+                  }
+                },
+              ),
+              const SizedBox(height: FlumusicSpacing.lg),
+            ],
+            if (homeFeed != null &&
+                homeFeed!.recommendedCollections.isNotEmpty) ...<Widget>[
+              _RecommendedCollectionsSection(
+                sectionKey: const ValueKey<String>(
+                  'home_recommended_collections_section',
+                ),
+                title: 'Álbumes y Playlists recomendadas',
+                items: homeFeed!.recommendedCollections,
+                onItemTap: onCollectionTap,
+              ),
+              const SizedBox(height: FlumusicSpacing.lg),
+            ],
+            if (homeFeed != null &&
+                homeFeed!.userPlaylists.isNotEmpty) ...<Widget>[
+              _RecommendedCollectionsSection(
+                sectionKey: const ValueKey<String>(
+                  'home_user_ytm_playlists_section',
+                ),
+                title: 'Tus playlists de YouTube Music',
+                items: homeFeed!.userPlaylists,
+                onItemTap: onCollectionTap,
+              ),
+              const SizedBox(height: FlumusicSpacing.lg),
+            ],
             if (playlists.isNotEmpty) ...<Widget>[
               const Text(
                 'Playlists',
@@ -203,6 +262,9 @@ class _HomeHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final bool isDarkSolid =
+        FlumusicVisualStyleScope.of(context) == FlumusicVisualStyle.darkSolid ||
+            isPowerSaveMode;
     return Row(
       children: <Widget>[
         const Expanded(
@@ -213,10 +275,13 @@ class _HomeHeader extends StatelessWidget {
         ),
         LivelyPressButton(
           isPowerSaveMode: isPowerSaveMode,
-          child: GlassSurface(
-            borderRadius: FlumusicRadius.full,
-            useBlur: false,
-            isPowerSaveMode: isPowerSaveMode,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: FlumusicColors.surfaceContainerLow.withValues(
+                alpha: isDarkSolid ? 0.92 : 0.62,
+              ),
+            ),
             child: IconButton(
               icon: const Icon(Icons.settings_rounded),
               tooltip: 'Settings',
@@ -242,14 +307,21 @@ class _QuickResumeCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GlassSurface(
-      borderRadius: FlumusicRadius.lg,
-      useBlur: false,
-      isPowerSaveMode: isPowerSaveMode,
+    final bool isDarkSolid =
+        FlumusicVisualStyleScope.of(context) == FlumusicVisualStyle.darkSolid ||
+            isPowerSaveMode;
+    final BorderRadius radius = BorderRadius.circular(FlumusicRadius.lg);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: radius,
+        color: FlumusicColors.surfaceContainerLow.withValues(
+          alpha: isDarkSolid ? 0.94 : 0.56,
+        ),
+      ),
       child: Material(
         type: MaterialType.transparency,
         child: InkWell(
-          borderRadius: BorderRadius.circular(FlumusicRadius.lg),
+          borderRadius: radius,
           onTap: onTap,
           child: Padding(
             padding: const EdgeInsets.all(FlumusicSpacing.sm + 4.0),
@@ -257,17 +329,19 @@ class _QuickResumeCard extends StatelessWidget {
               children: <Widget>[
                 _ArtworkBox(
                   artworkUrl: track.artworkUrl,
-                  size: 48.0,
-                  borderRadius: FlumusicRadius.sm,
+                  size: 52.0,
+                  borderRadius: FlumusicRadius.sm + 2.0,
                 ),
                 const SizedBox(width: FlumusicSpacing.md),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
-                      const Text(
+                      Text(
                         'Quick Resume',
-                        style: FlumusicTypography.labelSm,
+                        style: FlumusicTypography.labelSm.copyWith(
+                          color: FlumusicColors.onSurfaceVariant,
+                        ),
                       ),
                       const SizedBox(height: FlumusicSpacing.xs),
                       Text(
@@ -317,7 +391,7 @@ class _RecentlyPlayedSection extends StatelessWidget {
 
   static const int _rowsPerColumn = 4;
   static const double _rowHeight = 60.0;
-  static const double _rowGap = 6.0;
+  static const double _rowGap = 8.0;
 
   final List<Track> tracks;
   final bool isPowerSaveMode;
@@ -326,6 +400,9 @@ class _RecentlyPlayedSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final bool isDarkSolid =
+        FlumusicVisualStyleScope.of(context) == FlumusicVisualStyle.darkSolid ||
+            isPowerSaveMode;
     final int columnCount =
         (tracks.length + _rowsPerColumn - 1) ~/ _rowsPerColumn;
     final int visibleRows =
@@ -347,10 +424,13 @@ class _RecentlyPlayedSection extends StatelessWidget {
             const SizedBox(width: FlumusicSpacing.sm),
             LivelyPressButton(
               isPowerSaveMode: isPowerSaveMode,
-              child: GlassSurface(
-                borderRadius: FlumusicRadius.full,
-                useBlur: false,
-                isPowerSaveMode: isPowerSaveMode,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: FlumusicColors.surfaceContainer.withValues(
+                    alpha: isDarkSolid ? 0.95 : 0.68,
+                  ),
+                  borderRadius: BorderRadius.circular(FlumusicRadius.full),
+                ),
                 child: Material(
                   type: MaterialType.transparency,
                   child: InkWell(
@@ -362,7 +442,7 @@ class _RecentlyPlayedSection extends StatelessWidget {
                     child: Padding(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 12.0,
-                        vertical: 6.0,
+                        vertical: 7.0,
                       ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
@@ -477,94 +557,69 @@ class _RecentlyPlayedCompactRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final FlumusicVisualStyle style = FlumusicVisualStyleScope.of(context);
-    final bool isLiquid =
-        style == FlumusicVisualStyle.liquidGlass && !isPowerSaveMode;
     final String durationLabel = _formatDuration(track.durationMs);
     final BorderRadius radius = BorderRadius.circular(FlumusicRadius.base);
 
     return SizedBox(
       height: _RecentlyPlayedSection._rowHeight,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
           borderRadius: radius,
-          gradient: isLiquid
-              ? LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: <Color>[
-                    Colors.white.withValues(alpha: 0.06),
-                    Colors.white.withValues(alpha: 0.02),
-                  ],
-                )
-              : null,
-          color: isLiquid
-              ? null
-              : FlumusicColors.surfaceContainerLow.withValues(alpha: 0.90),
-          border: Border.all(
-            color: Colors.white.withValues(alpha: isLiquid ? 0.11 : 0.06),
-            width: 0.75,
-          ),
-        ),
-        child: Material(
-          type: MaterialType.transparency,
-          child: InkWell(
-            borderRadius: radius,
-            onTap: onTap,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(
-                horizontal: FlumusicSpacing.sm,
-                vertical: 6.0,
-              ),
-              child: Row(
-                children: <Widget>[
-                  _ArtworkBox(
-                    artworkUrl: track.artworkUrl,
-                    size: 48.0,
-                    borderRadius: FlumusicRadius.sm,
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: 2.0,
+              vertical: 6.0,
+            ),
+            child: Row(
+              children: <Widget>[
+                _ArtworkBox(
+                  artworkUrl: track.artworkUrl,
+                  size: 48.0,
+                  borderRadius: FlumusicRadius.sm,
+                ),
+                const SizedBox(width: 12.0),
+                Expanded(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        track.title,
+                        style: FlumusicTypography.titleMd.copyWith(
+                          fontSize: 14.5,
+                          height: 1.2,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      const SizedBox(height: 2.0),
+                      Text(
+                        _subtitleForTrack(),
+                        style: FlumusicTypography.bodySm.copyWith(
+                          fontSize: 12.0,
+                          color: FlumusicColors.onSurfaceVariant,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ],
                   ),
-                  const SizedBox(width: 12.0),
-                  Expanded(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        Text(
-                          track.title,
-                          style: FlumusicTypography.titleMd.copyWith(
-                            fontSize: 14.5,
-                            height: 1.2,
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        const SizedBox(height: 2.0),
-                        Text(
-                          _subtitleForTrack(),
-                          style: FlumusicTypography.bodySm.copyWith(
-                            fontSize: 12.0,
-                            color: FlumusicColors.onSurfaceVariant,
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ],
-                    ),
-                  ),
-                  if (durationLabel.isNotEmpty) ...<Widget>[
-                    const SizedBox(width: FlumusicSpacing.sm),
-                    Text(
-                      durationLabel,
-                      style: FlumusicTypography.tabular(
-                        FlumusicTypography.labelSm.copyWith(
-                          color: FlumusicColors.muted,
-                          fontSize: 11.5,
-                        ),
+                ),
+                if (durationLabel.isNotEmpty) ...<Widget>[
+                  const SizedBox(width: FlumusicSpacing.sm),
+                  Text(
+                    durationLabel,
+                    style: FlumusicTypography.tabular(
+                      FlumusicTypography.labelSm.copyWith(
+                        color: FlumusicColors.muted,
+                        fontSize: 11.5,
                       ),
                     ),
-                  ],
+                  ),
                 ],
-              ),
+              ],
             ),
           ),
         ),
@@ -588,42 +643,36 @@ class _PlaylistGridCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GlassSurface(
-      borderRadius: FlumusicRadius.lg,
-      useBlur: false,
-      isPowerSaveMode: isPowerSaveMode,
-      child: Material(
-        type: MaterialType.transparency,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(FlumusicRadius.lg),
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.all(FlumusicSpacing.sm + 4.0),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Expanded(
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(FlumusicRadius.md),
-                    child: _PlaylistArtworkCollage(artworkUrls: artworkUrls),
-                  ),
-                ),
-                const SizedBox(height: FlumusicSpacing.sm),
-                Text(
-                  playlist.name,
-                  style: FlumusicTypography.titleMd,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                Text(
-                  '${playlist.trackIds.length} tracks',
-                  style: FlumusicTypography.tabular(FlumusicTypography.bodySm),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ],
+    final BorderRadius radius = BorderRadius.circular(FlumusicRadius.md);
+    return Material(
+      type: MaterialType.transparency,
+      child: InkWell(
+        borderRadius: radius,
+        onTap: onTap,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Expanded(
+              child: ClipRRect(
+                borderRadius: radius,
+                child: _PlaylistArtworkCollage(artworkUrls: artworkUrls),
+              ),
             ),
-          ),
+            const SizedBox(height: FlumusicSpacing.sm),
+            Text(
+              playlist.name,
+              style: FlumusicTypography.titleMd,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            const SizedBox(height: 2.0),
+            Text(
+              '${playlist.trackIds.length} tracks',
+              style: FlumusicTypography.tabular(FlumusicTypography.bodySm),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ],
         ),
       ),
     );
@@ -705,21 +754,16 @@ class _ArtworkBox extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      width: size,
-      height: size,
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(borderRadius),
-        border: Border.all(
-          color: Colors.white.withValues(alpha: 0.10),
-          width: 0.75,
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(borderRadius),
+      child: SizedBox(
+        width: size,
+        height: size,
+        child: _NetworkArtwork(
+          artworkUrl: artworkUrl,
+          iconSize: size * 0.45,
+          logicalSize: size,
         ),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: _NetworkArtwork(
-        artworkUrl: artworkUrl,
-        iconSize: size * 0.45,
-        logicalSize: size,
       ),
     );
   }
@@ -772,6 +816,327 @@ class _ArtworkPlaceholder extends StatelessWidget {
         color: FlumusicColors.onSurfaceVariant,
         size: iconSize,
       ),
+    );
+  }
+}
+
+class _BasedOnListeningSection extends StatelessWidget {
+  const _BasedOnListeningSection({
+    required this.seedTitle,
+    required this.tracks,
+    required this.onTrackTap,
+  });
+
+  final String? seedTitle;
+  final List<Track> tracks;
+  final ValueChanged<int> onTrackTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final String? subtitle =
+        (seedTitle != null && seedTitle!.trim().isNotEmpty)
+            ? 'Porque escuchaste ${seedTitle!.trim()}'
+            : null;
+    return Column(
+      key: const ValueKey<String>('home_based_on_listening_section'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        const Text(
+          'Basado en lo que escuchas',
+          style: FlumusicTypography.headlineMd,
+        ),
+        if (subtitle != null) ...<Widget>[
+          const SizedBox(height: 2.0),
+          Text(
+            subtitle,
+            style: FlumusicTypography.bodySm.copyWith(
+              color: FlumusicColors.onSurfaceVariant,
+            ),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ],
+        const SizedBox(height: FlumusicSpacing.md),
+        SizedBox(
+          height: 192.0,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            itemCount: tracks.length,
+            separatorBuilder: (BuildContext context, int index) =>
+                const SizedBox(width: FlumusicSpacing.sm + 4.0),
+            itemBuilder: (BuildContext context, int index) {
+              final Track track = tracks[index];
+              final BorderRadius radius = BorderRadius.circular(12.0);
+              return SizedBox(
+                width: 136.0,
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: InkWell(
+                    borderRadius: radius,
+                    onTap: () => onTrackTap(index),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        _ArtworkBox(
+                          artworkUrl: track.artworkUrl,
+                          size: 136.0,
+                          borderRadius: 12.0,
+                        ),
+                        const SizedBox(height: 8.0),
+                        Text(
+                          track.title,
+                          style: FlumusicTypography.titleMd.copyWith(
+                            fontSize: 13.5,
+                            height: 1.2,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        const SizedBox(height: 2.0),
+                        Text(
+                          track.artist,
+                          style: FlumusicTypography.bodySm.copyWith(
+                            fontSize: 12.0,
+                            color: FlumusicColors.onSurfaceVariant,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _RegionalTrendingSection extends StatelessWidget {
+  const _RegionalTrendingSection({
+    required this.countryCode,
+    required this.tracks,
+    required this.onTrackTap,
+  });
+
+  final String countryCode;
+  final List<Track> tracks;
+  final ValueChanged<int> onTrackTap;
+
+  static String _regionHeading(String code) {
+    switch (code.toUpperCase()) {
+      case 'PE':
+        return 'Top en Perú · Tendencias';
+      case 'MX':
+        return 'Top en México · Tendencias';
+      case 'CO':
+        return 'Top en Colombia · Tendencias';
+      case 'AR':
+        return 'Top en Argentina · Tendencias';
+      case 'CL':
+        return 'Top en Chile · Tendencias';
+      case 'ES':
+        return 'Top en España · Tendencias';
+      case 'US':
+        return 'Top en EE. UU. · Tendencias';
+      default:
+        return 'Top $code · Tendencias';
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      key: const ValueKey<String>('home_trending_section'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Text(
+          _regionHeading(countryCode),
+          style: FlumusicTypography.headlineMd,
+        ),
+        const SizedBox(height: FlumusicSpacing.md),
+        SizedBox(
+          height: 178.0,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            itemCount: tracks.length,
+            separatorBuilder: (BuildContext context, int index) =>
+                const SizedBox(width: FlumusicSpacing.sm + 6.0),
+            itemBuilder: (BuildContext context, int index) {
+              final Track track = tracks[index];
+              final BorderRadius radius = BorderRadius.circular(14.0);
+              return SizedBox(
+                width: 214.0,
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: InkWell(
+                    borderRadius: radius,
+                    onTap: () => onTrackTap(index),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        ClipRRect(
+                          borderRadius: radius,
+                          child: SizedBox(
+                            width: 214.0,
+                            height: 120.0,
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: <Widget>[
+                                _NetworkArtwork(
+                                  artworkUrl: track.artworkUrl,
+                                  iconSize: 36.0,
+                                  logicalSize: 220.0,
+                                ),
+                                IgnorePointer(
+                                  child: DecoratedBox(
+                                    decoration: BoxDecoration(
+                                      gradient: LinearGradient(
+                                        begin: Alignment.topCenter,
+                                        end: Alignment.bottomCenter,
+                                        colors: <Color>[
+                                          const Color(0x00000000),
+                                          FlumusicColors.obsidian
+                                              .withValues(alpha: 0.65),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                Positioned(
+                                  left: 10.0,
+                                  bottom: 8.0,
+                                  child: Text(
+                                    '#${index + 1}',
+                                    style: FlumusicTypography.tabular(
+                                      FlumusicTypography.titleMd.copyWith(
+                                        fontSize: 13.0,
+                                        fontWeight: FontWeight.w700,
+                                        color: FlumusicColors.onSurface,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 8.0),
+                        Text(
+                          track.title,
+                          style: FlumusicTypography.titleMd.copyWith(
+                            fontSize: 14.0,
+                            height: 1.2,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        const SizedBox(height: 2.0),
+                        Text(
+                          track.artist,
+                          style: FlumusicTypography.bodySm.copyWith(
+                            fontSize: 12.0,
+                            color: FlumusicColors.onSurfaceVariant,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _RecommendedCollectionsSection extends StatelessWidget {
+  const _RecommendedCollectionsSection({
+    required this.sectionKey,
+    required this.title,
+    required this.items,
+    required this.onItemTap,
+  });
+
+  final Key sectionKey;
+  final String title;
+  final List<HomePlaylistItem> items;
+  final ValueChanged<HomePlaylistItem>? onItemTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      key: sectionKey,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Text(
+          title,
+          style: FlumusicTypography.headlineMd,
+        ),
+        const SizedBox(height: FlumusicSpacing.md),
+        SizedBox(
+          height: 204.0,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            itemCount: items.length,
+            separatorBuilder: (BuildContext context, int index) =>
+                const SizedBox(width: FlumusicSpacing.sm + 4.0),
+            itemBuilder: (BuildContext context, int index) {
+              final HomePlaylistItem item = items[index];
+              final BorderRadius radius = BorderRadius.circular(14.0);
+              return SizedBox(
+                width: 144.0,
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: InkWell(
+                    borderRadius: radius,
+                    onTap: () => onItemTap?.call(item),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        _ArtworkBox(
+                          artworkUrl: item.artworkUrl,
+                          size: 144.0,
+                          borderRadius: 14.0,
+                        ),
+                        const SizedBox(height: 8.0),
+                        Text(
+                          item.title,
+                          style: FlumusicTypography.titleMd.copyWith(
+                            fontSize: 13.5,
+                            height: 1.2,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        const SizedBox(height: 2.0),
+                        Text(
+                          item.subtitle.isNotEmpty
+                              ? item.subtitle
+                              : (item.isAlbum ? 'Álbum' : 'Playlist'),
+                          style: FlumusicTypography.bodySm.copyWith(
+                            fontSize: 12.0,
+                            color: FlumusicColors.onSurfaceVariant,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ],
     );
   }
 }

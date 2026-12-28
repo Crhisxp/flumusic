@@ -7,7 +7,7 @@ import '../../../frb_generated.dart';
 import 'error.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `hash`, `hash`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `hash`, `hash`
 
 class AlbumDetail {
   final String browseId;
@@ -320,6 +320,94 @@ class GenrePlaylistItem {
           title == other.title &&
           subtitle == other.subtitle &&
           artworkUrl == other.artworkUrl;
+}
+
+/// Aggregated Home screen recommendation sections resolved from YouTube Music.
+class HomeFeed {
+  final String countryCode;
+  final bool personalized;
+  final String? basedOnSeedTitle;
+  final List<Track> basedOnTracks;
+  final List<Track> trendingTracks;
+  final List<HomePlaylistItem> recommendedCollections;
+  final List<HomePlaylistItem> userPlaylists;
+
+  const HomeFeed({
+    required this.countryCode,
+    required this.personalized,
+    this.basedOnSeedTitle,
+    required this.basedOnTracks,
+    required this.trendingTracks,
+    required this.recommendedCollections,
+    required this.userPlaylists,
+  });
+
+  @override
+  int get hashCode =>
+      countryCode.hashCode ^
+      personalized.hashCode ^
+      basedOnSeedTitle.hashCode ^
+      const DeepCollectionEquality().hash(basedOnTracks) ^
+      const DeepCollectionEquality().hash(trendingTracks) ^
+      const DeepCollectionEquality().hash(recommendedCollections) ^
+      const DeepCollectionEquality().hash(userPlaylists);
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is HomeFeed &&
+          runtimeType == other.runtimeType &&
+          countryCode == other.countryCode &&
+          personalized == other.personalized &&
+          basedOnSeedTitle == other.basedOnSeedTitle &&
+          const DeepCollectionEquality()
+              .equals(basedOnTracks, other.basedOnTracks) &&
+          const DeepCollectionEquality()
+              .equals(trendingTracks, other.trendingTracks) &&
+          const DeepCollectionEquality()
+              .equals(recommendedCollections, other.recommendedCollections) &&
+          const DeepCollectionEquality()
+              .equals(userPlaylists, other.userPlaylists);
+}
+
+/// Album or playlist recommendation card displayed in the Home feed.
+class HomePlaylistItem {
+  final String browseId;
+  final String? playlistId;
+  final String title;
+  final String subtitle;
+  final String? artworkUrl;
+  final bool isAlbum;
+
+  const HomePlaylistItem({
+    required this.browseId,
+    this.playlistId,
+    required this.title,
+    required this.subtitle,
+    this.artworkUrl,
+    required this.isAlbum,
+  });
+
+  @override
+  int get hashCode =>
+      browseId.hashCode ^
+      playlistId.hashCode ^
+      title.hashCode ^
+      subtitle.hashCode ^
+      artworkUrl.hashCode ^
+      isAlbum.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is HomePlaylistItem &&
+          runtimeType == other.runtimeType &&
+          browseId == other.browseId &&
+          playlistId == other.playlistId &&
+          title == other.title &&
+          subtitle == other.subtitle &&
+          artworkUrl == other.artworkUrl &&
+          isAlbum == other.isAlbum;
 }
 
 enum LyricsKind {
@@ -953,4 +1041,30 @@ class TrackId {
           runtimeType == other.runtimeType &&
           provider == other.provider &&
           externalId == other.externalId;
+}
+
+/// Safe, non-secret status of the optional YouTube Music cookie session.
+class YouTubeAuthStatus {
+  final bool signedIn;
+  final bool hasSapisid;
+  final int cookieCount;
+
+  const YouTubeAuthStatus({
+    required this.signedIn,
+    required this.hasSapisid,
+    required this.cookieCount,
+  });
+
+  @override
+  int get hashCode =>
+      signedIn.hashCode ^ hasSapisid.hashCode ^ cookieCount.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is YouTubeAuthStatus &&
+          runtimeType == other.runtimeType &&
+          signedIn == other.signedIn &&
+          hasSapisid == other.hasSapisid &&
+          cookieCount == other.cookieCount;
 }

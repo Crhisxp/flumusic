@@ -269,6 +269,11 @@ const FREEFORM_SENSITIVE_KEYS: &[&str] = &[
     "potoken",
     "po_token",
     "cookie",
+    "authorization",
+    "sapisidhash",
+    "__secure-3papisid",
+    "__secure-1papisid",
+    "sapisid",
 ];
 
 fn redact_freeform_patterns(text: &str) -> String {
@@ -335,7 +340,7 @@ fn try_redact_freeform_at(text: &str, cursor: usize, slice: &str) -> Option<(usi
         .unwrap_or(after_colon.len());
     let ws = after_colon.get(..ws_len).unwrap_or("");
     let val_tail = after_colon.get(ws_len..).unwrap_or("");
-    let allow_spaces = pre_colon.is_empty() && matched_key == "cookie";
+    let allow_spaces = pre_colon.is_empty() && matches!(matched_key, "cookie" | "authorization");
     let consumed_val = consume_redacted_value(val_tail, allow_spaces)?;
     let consumed = matched_key.len() + pre_colon.len() + 1 + ws_len + consumed_val.len;
     Some((

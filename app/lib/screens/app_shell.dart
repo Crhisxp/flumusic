@@ -522,6 +522,8 @@ class _AppShellState extends State<AppShell> {
               initialVisualStyle: controller.visualStyle,
               initialDynamicLyricsBackground:
                   controller.dynamicLyricsBackground,
+              youtubeAuthStatus: controller.youtubeAuthStatus,
+              isUpdatingYouTubeAuth: controller.isUpdatingYouTubeAuth,
               ambientColor: widget.ambientColor,
               allowClearWhenZero: true,
               lyricsAppearanceSubtitle: 'Offset $offsetLabel · $fontSubtitle',
@@ -532,6 +534,8 @@ class _AppShellState extends State<AppShell> {
                   unawaited(controller.setVisualStyle(style)),
               onDynamicLyricsBackgroundChanged: (bool enabled) =>
                   unawaited(controller.setDynamicLyricsBackground(enabled)),
+              onSaveYouTubeAuthCookies: controller.saveYouTubeAuthCookies,
+              onClearYouTubeAuthCookies: controller.clearYouTubeAuthCookies,
               onOpenLyricsAppearance: () =>
                   _openWiredLyricsAppearance(settingsContext, controller),
               onClearCache: () async {
@@ -850,9 +854,14 @@ class _AppShellState extends State<AppShell> {
     final AlbumPalette? activePalette =
         controller?.currentPalette ?? widget.ambientPalette;
 
+    const double floatingDockHeight = 60.0;
+    const double floatingDockBottomMargin = 12.0;
+    const double miniPlayerDockGap = 10.0;
+
     final reservedBottomPadding = (hasMiniPlayer
             ? FlumusicLayout.bottomOverlayInsetWithMiniPlayer
             : FlumusicLayout.bottomOverlayInsetWithoutMiniPlayer) +
+        floatingDockBottomMargin +
         bottomSafeInset;
 
     final contentPadding = EdgeInsets.fromLTRB(
@@ -872,13 +881,24 @@ class _AppShellState extends State<AppShell> {
                 recentlyPlayed: controller.recentHistory,
                 playlists: controller.playlists,
                 playlistArtworkUrls: controller.playlistArtworkUrls,
+                homeFeed: controller.homeFeed,
                 errorMessage: controller.homeErrorMessage ??
                     'Check your connection or local storage and try again.',
                 onRetry: () => unawaited(controller.refreshLibrary()),
                 onTrackTap: (Track track) =>
                     unawaited(controller.playTrack(track)),
+                onPlayTracks: (List<Track> tracks, int startIndex) =>
+                    unawaited(controller.playTracks(tracks, startIndex: startIndex)),
                 onPlayAllRecentlyPlayed: (List<Track> tracks) =>
                     unawaited(controller.playTracks(tracks, startIndex: 0)),
+                onCollectionTap: (HomePlaylistItem item) => _openWiredAlbum(
+                  context,
+                  controller,
+                  browseId: item.browseId,
+                  title: item.title,
+                  artist: item.subtitle,
+                  artworkUrl: item.artworkUrl,
+                ),
                 onPlaylistTap: (_) {
                   setState(() {
                     _currentTab = AppTab.library;
@@ -1014,8 +1034,15 @@ class _AppShellState extends State<AppShell> {
       ],
     );
 
+    final double scrollEdgeFadeHeight = bottomSafeInset +
+        floatingDockBottomMargin +
+        floatingDockHeight +
+        (hasMiniPlayer
+            ? FlumusicLayout.miniPlayerHeight + miniPlayerDockGap + 28.0
+            : 28.0);
+
     return FlumusicVisualStyleScope(
-      style: controller?.visualStyle ?? FlumusicVisualStyle.liquidGlass,
+      style: controller?.visualStyle ?? FlumusicVisualStyle.ultra,
       child: PopScope(
         canPop: _nestedRouteDepth == 0,
         onPopInvokedWithResult: (bool didPop, Object? result) {
@@ -1050,13 +1077,37 @@ class _AppShellState extends State<AppShell> {
                     ),
                   ),
                 ),
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  height: scrollEdgeFadeHeight,
+                  child: IgnorePointer(
+                    child: DecoratedBox(
+                      key: const ValueKey<String>('app_shell_scroll_edge_fade'),
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: <Color>[
+                            FlumusicColors.obsidian.withValues(alpha: 0.0),
+                            FlumusicColors.obsidian.withValues(alpha: 0.42),
+                            FlumusicColors.obsidian.withValues(alpha: 0.86),
+                          ],
+                          stops: const <double>[0.0, 0.48, 1.0],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
                 if (hasMiniPlayer && playbackState != null)
                   Positioned(
                     left: FlumusicSpacing.md,
                     right: FlumusicSpacing.md,
                     bottom: bottomSafeInset +
-                        FlumusicLayout.bottomNavHeight +
-                        FlumusicLayout.miniPlayerBottomGap,
+                        floatingDockBottomMargin +
+                        floatingDockHeight +
+                        miniPlayerDockGap,
                     child: MiniPlayer(
                       playbackState: playbackState,
                       positionMsListenable: controller?.positionMsListenable,
@@ -1187,39 +1238,119 @@ class _BottomNavBar extends StatelessWidget {
   final bool isPowerSaveMode;
   final ValueChanged<AppTab> onTabSelected;
 
+  static const double _pillHeight = 60.0;
+  static const double _pillRadius = 32.0;
+  static const double _searchButtonSize = 60.0;
+  static const double _dockGap = 12.0;
+
   @override
   Widget build(BuildContext context) {
-    return GlassSurface(
-      borderRadius: 0,
-      useBlur: false,
-      isPowerSaveMode: isPowerSaveMode,
-      backgroundColor: FlumusicColors.surface.withValues(alpha: 0.72),
-      borderColor: FlumusicColors.glassBorder,
-      padding: EdgeInsets.only(bottom: bottomSafeInset),
-      child: SizedBox(
-        height: FlumusicLayout.bottomNavHeight,
-        child: Row(
-          children: [
-            _NavItem(
-              icon: Icons.home_rounded,
-              label: 'Home',
-              selected: currentTab == AppTab.home,
-              onTap: () => onTabSelected(AppTab.home),
+    final FlumusicVisualStyle style = FlumusicVisualStyleScope.of(context);
+    final bool disableAnimations =
+        MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    final Duration indicatorDuration = (isPowerSaveMode || disableAnimations)
+        ? Duration.zero
+        : FlumusicMotion.stateChange;
+    final double bgAlpha = switch (style) {
+      FlumusicVisualStyle.ultra => 0.40,
+      FlumusicVisualStyle.standard => 0.60,
+      FlumusicVisualStyle.darkSolid => 0.95,
+    };
+    final bool isSearchActive = currentTab == AppTab.search;
+
+    return Padding(
+      key: const ValueKey<String>('app_shell_split_dock_row'),
+      padding: EdgeInsets.fromLTRB(16.0, 0.0, 16.0, bottomSafeInset + 12.0),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: GlassSurface(
+              key: const ValueKey<String>('app_shell_floating_nav_pill'),
+              borderRadius: _pillRadius,
+              useBlur: false,
+              variant: GlassSurfaceVariant.regular,
+              showOuterShadow: true,
+              isPowerSaveMode: isPowerSaveMode,
+              backgroundColor: FlumusicColors.obsidian.withValues(alpha: bgAlpha),
+              borderColor: FlumusicColors.glassBorder,
+              padding: const EdgeInsets.all(4.0),
+              child: SizedBox(
+                height: _pillHeight - 8.0,
+                child: Row(
+                  children: <Widget>[
+                    _NavItem(
+                      icon: Icons.home_rounded,
+                      label: 'Home',
+                      selected: currentTab == AppTab.home,
+                      indicatorDuration: indicatorDuration,
+                      onTap: () => onTabSelected(AppTab.home),
+                    ),
+                    const SizedBox(width: 4.0),
+                    _NavItem(
+                      icon: Icons.library_music_rounded,
+                      label: 'Library',
+                      selected: currentTab == AppTab.library,
+                      indicatorDuration: indicatorDuration,
+                      onTap: () => onTabSelected(AppTab.library),
+                    ),
+                  ],
+                ),
+              ),
             ),
-            _NavItem(
-              icon: Icons.search_rounded,
-              label: 'Search',
-              selected: currentTab == AppTab.search,
-              onTap: () => onTabSelected(AppTab.search),
+          ),
+          const SizedBox(width: _dockGap),
+          SizedBox(
+            width: _searchButtonSize,
+            height: _searchButtonSize,
+            child: GlassSurface(
+              key: const ValueKey<String>('app_shell_floating_search_button'),
+              borderRadius: _searchButtonSize / 2.0,
+              useBlur: false,
+              variant: GlassSurfaceVariant.regular,
+              showOuterShadow: true,
+              isPowerSaveMode: isPowerSaveMode,
+              backgroundColor: FlumusicColors.obsidian.withValues(alpha: bgAlpha),
+              tintColor: isSearchActive ? FlumusicColors.accent : null,
+              borderColor: FlumusicColors.glassBorder,
+              padding: const EdgeInsets.all(4.0),
+              child: Semantics(
+                selected: isSearchActive,
+                button: true,
+                label: 'Search',
+                child: Tooltip(
+                  message: 'Search',
+                  child: Material(
+                    type: MaterialType.transparency,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(
+                        (_searchButtonSize - 8.0) / 2.0,
+                      ),
+                      onTap: () => onTabSelected(AppTab.search),
+                      child: AnimatedContainer(
+                        duration: indicatorDuration,
+                        curve: FlumusicMotion.stateChangeCurve,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: isSearchActive
+                              ? FlumusicColors.accent.withValues(alpha: 0.18)
+                              : const Color(0x00000000),
+                        ),
+                        alignment: Alignment.center,
+                        child: Icon(
+                          Icons.search_rounded,
+                          size: 24.0,
+                          color: isSearchActive
+                              ? FlumusicColors.accent
+                              : FlumusicColors.onSurface.withValues(alpha: 0.88),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             ),
-            _NavItem(
-              icon: Icons.library_music_rounded,
-              label: 'Library',
-              selected: currentTab == AppTab.library,
-              onTap: () => onTabSelected(AppTab.library),
-            ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -1230,18 +1361,20 @@ class _NavItem extends StatelessWidget {
     required this.icon,
     required this.label,
     required this.selected,
+    required this.indicatorDuration,
     required this.onTap,
   });
 
   final IconData icon;
   final String label;
   final bool selected;
+  final Duration indicatorDuration;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final color = selected
-        ? FlumusicColors.accent
+        ? FlumusicColors.onSurface
         : FlumusicColors.onSurfaceVariant;
 
     return Expanded(
@@ -1252,19 +1385,33 @@ class _NavItem extends StatelessWidget {
         child: Material(
           type: MaterialType.transparency,
           child: InkWell(
+            borderRadius: BorderRadius.circular(28.0),
             onTap: onTap,
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(icon, color: color, size: 24),
-                const SizedBox(height: FlumusicSpacing.xs),
-                Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: FlumusicTypography.labelSm.copyWith(color: color),
-                ),
-              ],
+            child: AnimatedContainer(
+              duration: indicatorDuration,
+              curve: FlumusicMotion.stateChangeCurve,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(28.0),
+                color: selected
+                    ? Colors.white.withValues(alpha: 0.11)
+                    : const Color(0x00000000),
+              ),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(icon, color: color, size: 22),
+                  const SizedBox(height: 2.0),
+                  Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: FlumusicTypography.labelSm.copyWith(
+                      color: color,
+                      fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ),

@@ -144,7 +144,7 @@ void main() {
 
       expect(find.text('Home Content'), findsOneWidget);
 
-      await tester.tap(find.text('Search'));
+      await tester.tap(find.byTooltip('Search'));
       await tester.pump();
       expect(find.text('Search Content'), findsOneWidget);
 

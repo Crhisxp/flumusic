@@ -1,6 +1,7 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import '../src/rust/third_party/flumusic_core/domain/types.dart';
 import '../state/visual_preferences_service.dart';
 import '../theme/flumusic_theme.dart';
 import '../theme/flumusic_tokens.dart';
@@ -56,8 +57,14 @@ class SettingsScreen extends StatefulWidget {
     this.ambientColor,
     this.initialQuality = StreamingQualityOption.high,
     this.initialAppIcon = AppIconOption.vinyl,
-    this.initialVisualStyle = FlumusicVisualStyle.liquidGlass,
+    this.initialVisualStyle = FlumusicVisualStyle.ultra,
     this.initialDynamicLyricsBackground = true,
+    this.youtubeAuthStatus = const YouTubeAuthStatus(
+      signedIn: false,
+      hasSapisid: false,
+      cookieCount: 0,
+    ),
+    this.isUpdatingYouTubeAuth = false,
     this.cacheSizeMb = 0,
     this.allowClearWhenZero = false,
     this.isBatteryOptimizationExempt = true,
@@ -71,6 +78,8 @@ class SettingsScreen extends StatefulWidget {
     this.onAppIconChanged,
     this.onVisualStyleChanged,
     this.onDynamicLyricsBackgroundChanged,
+    this.onSaveYouTubeAuthCookies,
+    this.onClearYouTubeAuthCookies,
     this.onOpenLyricsAppearance,
     this.onClearCache,
     this.onReviewBatteryOptimization,
@@ -85,6 +94,8 @@ class SettingsScreen extends StatefulWidget {
   final AppIconOption initialAppIcon;
   final FlumusicVisualStyle initialVisualStyle;
   final bool initialDynamicLyricsBackground;
+  final YouTubeAuthStatus youtubeAuthStatus;
+  final bool isUpdatingYouTubeAuth;
   final int cacheSizeMb;
   final bool allowClearWhenZero;
   final bool isBatteryOptimizationExempt;
@@ -97,6 +108,9 @@ class SettingsScreen extends StatefulWidget {
   final ValueChanged<AppIconOption>? onAppIconChanged;
   final ValueChanged<FlumusicVisualStyle>? onVisualStyleChanged;
   final ValueChanged<bool>? onDynamicLyricsBackgroundChanged;
+  final Future<YouTubeAuthStatus> Function(String rawCookies)?
+      onSaveYouTubeAuthCookies;
+  final Future<YouTubeAuthStatus> Function()? onClearYouTubeAuthCookies;
   final VoidCallback? onOpenLyricsAppearance;
   final VoidCallback? onClearCache;
   final VoidCallback? onReviewBatteryOptimization;
@@ -112,6 +126,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late AppIconOption _selectedAppIcon;
   late FlumusicVisualStyle _selectedVisualStyle;
   late bool _dynamicLyricsBackground;
+  late YouTubeAuthStatus _youtubeAuthStatus;
+  bool _isSavingYouTubeAuth = false;
 
   @override
   void initState() {
@@ -120,6 +136,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _selectedAppIcon = widget.initialAppIcon;
     _selectedVisualStyle = widget.initialVisualStyle;
     _dynamicLyricsBackground = widget.initialDynamicLyricsBackground;
+    _youtubeAuthStatus = widget.youtubeAuthStatus;
   }
 
   @override
@@ -137,6 +154,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (oldWidget.initialDynamicLyricsBackground !=
         widget.initialDynamicLyricsBackground) {
       _dynamicLyricsBackground = widget.initialDynamicLyricsBackground;
+    }
+    if (oldWidget.youtubeAuthStatus != widget.youtubeAuthStatus) {
+      _youtubeAuthStatus = widget.youtubeAuthStatus;
     }
   }
 
@@ -296,6 +316,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
             const _SectionLabel(title: 'Apariencia'),
             _buildAppearanceSection(context, _selectedAppIcon),
             const SizedBox(height: FlumusicSpacing.lg),
+            const _SectionLabel(title: 'Cuenta de YouTube Music (opcional)'),
+            _buildYouTubeAccountSection(context),
+            const SizedBox(height: FlumusicSpacing.lg),
             const _SectionLabel(title: 'Acerca de / Créditos'),
             _buildAboutSection(),
           ],
@@ -452,32 +475,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 style: FlumusicTypography.titleMd,
               ),
               const SizedBox(height: FlumusicSpacing.xs),
-              Text(
-                _selectedVisualStyle == FlumusicVisualStyle.liquidGlass
-                    ? 'Superficies translúcidas especulares sin blur costoso'
-                    : 'Superficies oscuras sólidas de alto contraste',
+              const Text(
+                'Ajusta el nivel de cristal según la potencia y batería del dispositivo',
                 style: FlumusicTypography.bodySm,
               ),
-              const SizedBox(height: FlumusicSpacing.md),
-              _SegmentedToggleBar<FlumusicVisualStyle>(
+              const SizedBox(height: FlumusicSpacing.sm + 4.0),
+              _VisualStyleOptionList(
                 duration: duration,
                 selectedValue: _selectedVisualStyle,
-                options: const <({
-                  FlumusicVisualStyle value,
-                  String label,
-                  Key key,
-                })>[
-                  (
-                    value: FlumusicVisualStyle.liquidGlass,
-                    label: 'Liquid Glass',
-                    key: ValueKey<String>('settings_visual_style_liquid_glass'),
-                  ),
-                  (
-                    value: FlumusicVisualStyle.darkSolid,
-                    label: 'Sólido oscuro',
-                    key: ValueKey<String>('settings_visual_style_dark_solid'),
-                  ),
-                ],
                 onSelected: _selectVisualStyle,
               ),
             ],
@@ -552,6 +557,124 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
         ),
       ],
+    );
+  }
+
+  Future<void> _openYouTubeCookieDialog(BuildContext context) async {
+    final YouTubeAuthStatus? updated = await showDialog<YouTubeAuthStatus>(
+      context: context,
+      builder: (BuildContext dialogContext) => _YouTubeCookieDialog(
+        onSave: widget.onSaveYouTubeAuthCookies,
+      ),
+    );
+    if (updated != null && mounted) {
+      setState(() {
+        _youtubeAuthStatus = updated;
+      });
+    }
+  }
+
+  Future<void> _handleYouTubeSignOut() async {
+    if (_isSavingYouTubeAuth) return;
+    setState(() {
+      _isSavingYouTubeAuth = true;
+    });
+    try {
+      final YouTubeAuthStatus updated =
+          widget.onClearYouTubeAuthCookies != null
+              ? await widget.onClearYouTubeAuthCookies!()
+              : const YouTubeAuthStatus(
+                  signedIn: false,
+                  hasSapisid: false,
+                  cookieCount: 0,
+                );
+      if (mounted) {
+        setState(() {
+          _youtubeAuthStatus = updated;
+        });
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isSavingYouTubeAuth = false;
+        });
+      }
+    }
+  }
+
+  Widget _buildYouTubeAccountSection(BuildContext context) {
+    final bool signedIn = _youtubeAuthStatus.signedIn;
+    final bool busy = _isSavingYouTubeAuth || widget.isUpdatingYouTubeAuth;
+
+    return GlassSurface(
+      key: const ValueKey<String>('settings_ytm_auth_section'),
+      borderRadius: FlumusicRadius.lg,
+      useBlur: false,
+      isPowerSaveMode: widget.isPowerSaveMode,
+      padding: const EdgeInsets.all(FlumusicSpacing.md),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      signedIn ? 'Sesión conectada' : 'Modo anónimo',
+                      style: FlumusicTypography.titleMd,
+                    ),
+                    const SizedBox(height: 2.0),
+                    Text(
+                      signedIn
+                          ? 'Feed personalizado y playlists activos (${_youtubeAuthStatus.cookieCount} cookies · SAPISIDHASH)'
+                          : 'Opcional: importa cookies de YouTube Music para feed personalizado y tus playlists.',
+                      style: FlumusicTypography.bodySm,
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: FlumusicSpacing.sm),
+              _StatusBadge(
+                label: signedIn ? 'Activa' : 'Opcional',
+                color: signedIn ? FlumusicColors.success : FlumusicColors.muted,
+              ),
+            ],
+          ),
+          const SizedBox(height: FlumusicSpacing.md),
+          Wrap(
+            spacing: FlumusicSpacing.sm,
+            runSpacing: FlumusicSpacing.sm,
+            children: <Widget>[
+              OutlinedButton.icon(
+                key: const ValueKey<String>('settings_ytm_connect_button'),
+                onPressed: busy ? null : () => _openYouTubeCookieDialog(context),
+                icon: const Icon(Icons.key_rounded, size: 18.0),
+                label: Text(
+                  signedIn ? 'Actualizar cookies' : 'Conectar cookies',
+                ),
+              ),
+              if (signedIn)
+                TextButton.icon(
+                  key: const ValueKey<String>('settings_ytm_sign_out_button'),
+                  onPressed: busy ? null : _handleYouTubeSignOut,
+                  icon: const Icon(
+                    Icons.logout_rounded,
+                    size: 18.0,
+                    color: FlumusicColors.error,
+                  ),
+                  label: Text(
+                    'Cerrar sesión',
+                    style: FlumusicTypography.labelMd.copyWith(
+                      color: FlumusicColors.error,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 
@@ -683,6 +806,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       'Rust',
       'Android Media3 / ExoPlayer',
       'SQLite',
+      'dickwu/apple-design-skill (MIT)',
+      'Kyant0/AndroidLiquidGlass (Apache-2.0)',
+      'Clash-Projects/LastWave-Native (GPL-3.0)',
+      'ybouane/liquidglass (MIT)',
     ];
 
     return GlassSurface(
@@ -1050,6 +1177,256 @@ class _AppIconCard extends StatelessWidget {
                         : FlumusicColors.onSurfaceVariant,
                     fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
                   ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _YouTubeCookieDialog extends StatefulWidget {
+  const _YouTubeCookieDialog({this.onSave});
+
+  final Future<YouTubeAuthStatus> Function(String rawCookies)? onSave;
+
+  @override
+  State<_YouTubeCookieDialog> createState() => _YouTubeCookieDialogState();
+}
+
+class _YouTubeCookieDialogState extends State<_YouTubeCookieDialog> {
+  final TextEditingController _cookieController = TextEditingController();
+  String? _inlineError;
+  bool _saving = false;
+
+  @override
+  void dispose() {
+    _cookieController.clear();
+    _cookieController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    final String raw = _cookieController.text.trim();
+    if (raw.isEmpty) {
+      setState(() {
+        _inlineError = 'Pega las cookies antes de guardar.';
+      });
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _inlineError = null;
+    });
+    try {
+      final YouTubeAuthStatus updated = widget.onSave != null
+          ? await widget.onSave!(raw)
+          : const YouTubeAuthStatus(
+              signedIn: true,
+              hasSapisid: true,
+              cookieCount: 1,
+            );
+      _cookieController.clear();
+      if (mounted) {
+        Navigator.of(context).pop(updated);
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _saving = false;
+          _inlineError =
+              'Cookies inválidas o sin SAPISID / __Secure-3PAPISID.';
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      key: const ValueKey<String>('settings_ytm_cookie_dialog'),
+      backgroundColor: FlumusicColors.surfaceContainer,
+      title: const Text('Cookies de YouTube Music'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            const Text(
+              'Pega el encabezado Cookie o el texto cookies.txt de music.youtube.com (debe incluir __Secure-3PAPISID o SAPISID). Se guarda solo en almacenamiento privado y nunca se registra en logs.',
+              style: FlumusicTypography.bodySm,
+            ),
+            const SizedBox(height: FlumusicSpacing.md),
+            TextField(
+              key: const ValueKey<String>('settings_ytm_cookie_input'),
+              controller: _cookieController,
+              minLines: 3,
+              maxLines: 5,
+              autocorrect: false,
+              enableSuggestions: false,
+              decoration: const InputDecoration(
+                hintText: '__Secure-3PAPISID=...; SAPISID=...; SID=...',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            if (_inlineError != null) ...<Widget>[
+              const SizedBox(height: FlumusicSpacing.sm),
+              Text(
+                _inlineError!,
+                style: FlumusicTypography.bodySm.copyWith(
+                  color: FlumusicColors.error,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: _saving ? null : () => Navigator.of(context).pop(),
+          child: const Text('Cancelar'),
+        ),
+        FilledButton(
+          key: const ValueKey<String>('settings_ytm_cookie_save_button'),
+          onPressed: _saving ? null : _submit,
+          child: Text(_saving ? 'Guardando…' : 'Guardar'),
+        ),
+      ],
+    );
+  }
+}
+
+class _VisualStyleOptionList extends StatelessWidget {
+  const _VisualStyleOptionList({
+    required this.duration,
+    required this.selectedValue,
+    required this.onSelected,
+  });
+
+  final Duration duration;
+  final FlumusicVisualStyle selectedValue;
+  final ValueChanged<FlumusicVisualStyle> onSelected;
+
+  static const List<({
+    FlumusicVisualStyle value,
+    String title,
+    String subtitle,
+    Key key,
+  })> _options = <({
+    FlumusicVisualStyle value,
+    String title,
+    String subtitle,
+    Key key,
+  })>[
+    (
+      value: FlumusicVisualStyle.ultra,
+      title: 'Ultra · Liquid Glass',
+      subtitle: 'Cristal real con bisel direccional 45° y desenfoque selectivo',
+      key: ValueKey<String>('settings_visual_style_ultra'),
+    ),
+    (
+      value: FlumusicVisualStyle.standard,
+      title: 'Estándar · Blur ligero',
+      subtitle: 'Blur ligero solo en MiniPlayer y barra inferior',
+      key: ValueKey<String>('settings_visual_style_standard'),
+    ),
+    (
+      value: FlumusicVisualStyle.darkSolid,
+      title: 'Sólido oscuro · Bajo consumo',
+      subtitle: 'Superficies opacas de alto contraste sin desenfoque',
+      key: ValueKey<String>('settings_visual_style_dark_solid'),
+    ),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: <Widget>[
+        for (int i = 0; i < _options.length; i++) ...<Widget>[
+          if (i > 0) const SizedBox(height: FlumusicSpacing.xs + 2.0),
+          _buildOption(_options[i]),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildOption(
+    ({
+      FlumusicVisualStyle value,
+      String title,
+      String subtitle,
+      Key key,
+    }) option,
+  ) {
+    final bool isSelected = option.value == selectedValue;
+    final BorderRadius radius = BorderRadius.circular(FlumusicRadius.base);
+    return Semantics(
+      button: true,
+      selected: isSelected,
+      label: option.title,
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          key: option.key,
+          borderRadius: radius,
+          onTap: () => onSelected(option.value),
+          child: AnimatedContainer(
+            duration: duration,
+            curve: FlumusicMotion.stateChangeCurve,
+            padding: const EdgeInsets.symmetric(
+              horizontal: FlumusicSpacing.sm + 4.0,
+              vertical: FlumusicSpacing.sm + 2.0,
+            ),
+            decoration: BoxDecoration(
+              color: isSelected
+                  ? FlumusicColors.primary.withValues(alpha: 0.12)
+                  : FlumusicColors.obsidian.withValues(alpha: 0.32),
+              borderRadius: radius,
+              border: Border.all(
+                color: isSelected
+                    ? FlumusicColors.primary.withValues(alpha: 0.36)
+                    : FlumusicColors.glassBorder.withValues(alpha: 0.08),
+                width: isSelected ? 1.0 : 0.5,
+              ),
+            ),
+            child: Row(
+              children: <Widget>[
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        option.title,
+                        style: FlumusicTypography.labelMd.copyWith(
+                          color: isSelected
+                              ? FlumusicColors.onSurface
+                              : FlumusicColors.onSurface.withValues(alpha: 0.88),
+                          fontWeight:
+                              isSelected ? FontWeight.w600 : FontWeight.w500,
+                        ),
+                      ),
+                      const SizedBox(height: 2.0),
+                      Text(
+                        option.subtitle,
+                        style: FlumusicTypography.bodySm.copyWith(
+                          fontSize: 12.0,
+                          color: FlumusicColors.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: FlumusicSpacing.sm),
+                Icon(
+                  isSelected
+                      ? Icons.check_circle_rounded
+                      : Icons.radio_button_unchecked_rounded,
+                  size: 20.0,
+                  color: isSelected
+                      ? FlumusicColors.primary
+                      : FlumusicColors.muted,
                 ),
               ],
             ),

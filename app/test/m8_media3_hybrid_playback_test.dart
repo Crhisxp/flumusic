@@ -67,6 +67,7 @@ class _LoadAndPlayCall {
     required this.startPositionMs,
     required this.metadata,
     this.mimeType,
+    this.autoPlay = true,
   });
 
   final String url;
@@ -74,6 +75,7 @@ class _LoadAndPlayCall {
   final int startPositionMs;
   final Track metadata;
   final String? mimeType;
+  final bool autoPlay;
 }
 
 class _FakeNativeAudioPlayerBridge implements NativeAudioPlayerBridge {
@@ -112,6 +114,7 @@ class _FakeNativeAudioPlayerBridge implements NativeAudioPlayerBridge {
     required int startPositionMs,
     required Track metadata,
     String? mimeType,
+    bool autoPlay = true,
   }) async {
     loadCalls.add(
       _LoadAndPlayCall(
@@ -120,6 +123,7 @@ class _FakeNativeAudioPlayerBridge implements NativeAudioPlayerBridge {
         startPositionMs: startPositionMs,
         metadata: metadata,
         mimeType: mimeType,
+        autoPlay: autoPlay,
       ),
     );
   }
@@ -137,6 +141,15 @@ class _FakeNativeAudioPlayerBridge implements NativeAudioPlayerBridge {
   @override
   Future<void> stop() async {
     stopCalls++;
+    emit(
+      const NativeAudioPlayerEvent(
+        status: PlaybackStatus.idle,
+        positionMs: 0,
+        bufferedMs: 0,
+        durationMs: 0,
+        hasLoadedMedia: false,
+      ),
+    );
   }
 
   @override
@@ -283,6 +296,42 @@ class _FakeGateway implements FlumusicGateway {
   @override
   Future<AlbumDetail> fetchAlbumDetail({required String browseId}) async =>
       throw UnimplementedError();
+
+  @override
+  Future<HomeFeed> fetchHomeFeed({
+    String? countryCode,
+    bool forceRefresh = false,
+  }) async =>
+      const HomeFeed(
+        countryCode: 'PE',
+        personalized: false,
+        basedOnTracks: <Track>[],
+        trendingTracks: <Track>[],
+        recommendedCollections: <HomePlaylistItem>[],
+        userPlaylists: <HomePlaylistItem>[],
+      );
+
+  @override
+  Future<YouTubeAuthStatus> setYouTubeAuthCookies({
+    required String rawCookies,
+  }) async =>
+      const YouTubeAuthStatus(signedIn: true, hasSapisid: true, cookieCount: 1);
+
+  @override
+  Future<YouTubeAuthStatus> clearYouTubeAuthCookies() async =>
+      const YouTubeAuthStatus(
+        signedIn: false,
+        hasSapisid: false,
+        cookieCount: 0,
+      );
+
+  @override
+  Future<YouTubeAuthStatus> getYouTubeAuthStatus() async =>
+      const YouTubeAuthStatus(
+        signedIn: false,
+        hasSapisid: false,
+        cookieCount: 0,
+      );
 
   @override
   Future<List<MusicGenreCategory>> listMusicGenres() async =>
@@ -693,6 +742,7 @@ void main() {
       expect(args['headers'], <String, String>{'User-Agent': 'Flumusic/1.0'});
       expect(args['startPositionMs'], 4200);
       expect(args['mimeType'], 'audio/mp4');
+      expect(args['autoPlay'], isTrue);
       final Map<Object?, Object?> metadata =
           args['metadata'] as Map<Object?, Object?>;
       expect(metadata['title'], 'Solaris');
@@ -720,6 +770,7 @@ void main() {
         bridge: bridge,
         audioPlayer: audioPlayer,
         metadataDebounce: Duration.zero,
+        nativeRetryBaseDelay: Duration.zero,
       );
       await controller.initialize();
     });
@@ -900,7 +951,7 @@ void main() {
     });
 
     test(
-        'retries once automatically on HTTP 403 excluding previous winningClient, then surfaces error on second 403',
+        'hot-recovers up to 2 times on HTTP 403 calling stop() + re-resolving with accumulated excluded clients, then surfaces error on 3rd failure and resets on Play',
         () async {
       final Track track = _track(id: 'song-403', title: 'Ephemeral');
       int attempt = 0;
@@ -913,10 +964,24 @@ void main() {
             winningClient: 'IOS',
           );
         }
+        if (attempt == 2) {
+          return _resolved(
+            trackId: id,
+            url: 'https://stream.example/fresh-android',
+            winningClient: 'ANDROID_VR',
+          );
+        }
+        if (attempt == 3) {
+          return _resolved(
+            trackId: id,
+            url: 'https://stream.example/fresh-web',
+            winningClient: 'WEB_REMIX',
+          );
+        }
         return _resolved(
           trackId: id,
-          url: 'https://stream.example/fresh-android',
-          winningClient: 'ANDROID_VR',
+          url: 'https://stream.example/manual-play-reset',
+          winningClient: 'IOS',
         );
       };
 
@@ -931,7 +996,29 @@ void main() {
       );
       await pumpEventQueue();
 
-      // First 403 triggers buffering hold + single re-resolve excluding 'IOS'.
+      // 1st 403 (even if player reports positionMs: 0) triggers stop() + retry #1 from 18400ms excluding 'IOS'.
+      audioPlayer.emit(
+        const NativeAudioPlayerEvent(
+          status: PlaybackStatus.error,
+          positionMs: 0,
+          bufferedMs: 0,
+          durationMs: 200000,
+          httpStatusCode: 403,
+          errorMessage: 'HTTP 403: Stream access denied',
+        ),
+      );
+      await pumpEventQueue();
+
+      expect(controller.playbackState.status, PlaybackStatus.buffering);
+      expect(audioPlayer.stopCalls, 1);
+      expect(gateway.resolveCalls.length, 2);
+      expect(gateway.resolveCalls.last.excludeClients, <String>['IOS']);
+      expect(audioPlayer.loadCalls.length, 2);
+      expect(audioPlayer.loadCalls.last.url, 'https://stream.example/fresh-android');
+      expect(audioPlayer.loadCalls.last.startPositionMs, 18400);
+      expect(audioPlayer.loadCalls.last.autoPlay, isTrue);
+
+      // 2nd 403 triggers stop() + retry #2 excluding ['IOS', 'ANDROID_VR'].
       audioPlayer.emit(
         const NativeAudioPlayerEvent(
           status: PlaybackStatus.error,
@@ -945,17 +1032,22 @@ void main() {
       await pumpEventQueue();
 
       expect(controller.playbackState.status, PlaybackStatus.buffering);
-      expect(gateway.resolveCalls.length, 2);
-      expect(gateway.resolveCalls.last.excludeClients, <String>['IOS']);
-      expect(audioPlayer.loadCalls.length, 2);
-      expect(audioPlayer.loadCalls.last.url, 'https://stream.example/fresh-android');
+      expect(audioPlayer.stopCalls, 2);
+      expect(gateway.resolveCalls.length, 3);
+      expect(
+        gateway.resolveCalls.last.excludeClients,
+        <String>['IOS', 'ANDROID_VR'],
+      );
+      expect(audioPlayer.loadCalls.length, 3);
+      expect(audioPlayer.loadCalls.last.url, 'https://stream.example/fresh-web');
       expect(audioPlayer.loadCalls.last.startPositionMs, 18400);
+      expect(audioPlayer.loadCalls.last.autoPlay, isTrue);
 
-      // Second 403 must NOT retry again; it exposes PlaybackStatus.error.
+      // 3rd consecutive 403 must NOT retry again; it surfaces PlaybackStatus.error.
       audioPlayer.emit(
         const NativeAudioPlayerEvent(
           status: PlaybackStatus.error,
-          positionMs: 18400,
+          positionMs: 0,
           bufferedMs: 0,
           durationMs: 200000,
           httpStatusCode: 403,
@@ -964,17 +1056,33 @@ void main() {
       );
       await pumpEventQueue();
 
-      expect(gateway.resolveCalls.length, 2);
-      expect(audioPlayer.loadCalls.length, 2);
+      expect(gateway.resolveCalls.length, 3);
+      expect(audioPlayer.loadCalls.length, 3);
       expect(controller.playbackState.status, PlaybackStatus.error);
+      expect(controller.playbackState.positionMs, BigInt.from(18400));
       expect(
         controller.nativeErrorMessage,
         formatPlaybackErrorKind(PlaybackErrorKind.streamExpired),
       );
+
+      // User tapping Play while in error forces a clean stop() + resolve + loadAndPlay(autoPlay: true) from 18400ms.
+      await controller.play();
+      await pumpEventQueue();
+
+      expect(audioPlayer.stopCalls, 3);
+      expect(gateway.resolveCalls.length, 4);
+      expect(gateway.resolveCalls.last.excludeClients, isEmpty);
+      expect(audioPlayer.loadCalls.length, 4);
+      expect(
+        audioPlayer.loadCalls.last.url,
+        'https://stream.example/manual-play-reset',
+      );
+      expect(audioPlayer.loadCalls.last.startPositionMs, 18400);
+      expect(audioPlayer.loadCalls.last.autoPlay, isTrue);
     });
 
     test(
-        'retries once automatically on HTTP 410 or ExoPlayer IO source error from 0:00 before surfacing error',
+        'hot-recovers up to 2 times on HTTP 410 / ExoPlayer IO & decoder errors and preserves autoPlay=false when paused',
         () async {
       final Track track = _track(id: 'song-410', title: 'Expired On Start');
       int attempt = 0;
@@ -990,7 +1098,7 @@ void main() {
       await controller.playTrack(track);
       expect(audioPlayer.loadCalls.length, 1);
 
-      // ExoPlayer fails at 0:00 with HTTP 410 (expired URL).
+      // 1st failure: HTTP 410 at 0:00 -> stop() + retry #1.
       audioPlayer.emit(
         const NativeAudioPlayerEvent(
           status: PlaybackStatus.error,
@@ -1005,14 +1113,16 @@ void main() {
       );
       await pumpEventQueue();
 
+      expect(audioPlayer.stopCalls, 1);
       expect(gateway.resolveCalls.length, 2);
       expect(gateway.resolveCalls.last.excludeClients, <String>['ANDROID_VR']);
       expect(audioPlayer.loadCalls.length, 2);
       expect(audioPlayer.loadCalls.last.url, 'https://stream.example/attempt-2');
       expect(audioPlayer.loadCalls.last.startPositionMs, 0);
+      expect(audioPlayer.loadCalls.last.autoPlay, isTrue);
       expect(controller.playbackState.status, PlaybackStatus.buffering);
 
-      // Second consecutive IO/connection failure does NOT loop infinitely.
+      // 2nd failure: IO/connection failure -> stop() + retry #2.
       audioPlayer.emit(
         const NativeAudioPlayerEvent(
           status: PlaybackStatus.error,
@@ -1021,14 +1131,73 @@ void main() {
           durationMs: 200000,
           errorCode: 'ERROR_CODE_IO_NETWORK_CONNECTION_FAILED',
           isRecoverableSourceError: true,
-          errorMessage: 'Audio playback error (ERROR_CODE_IO_NETWORK_CONNECTION_FAILED)',
+          errorMessage:
+              'Audio playback error (ERROR_CODE_IO_NETWORK_CONNECTION_FAILED)',
         ),
       );
       await pumpEventQueue();
 
-      expect(gateway.resolveCalls.length, 2);
-      expect(audioPlayer.loadCalls.length, 2);
+      expect(audioPlayer.stopCalls, 2);
+      expect(gateway.resolveCalls.length, 3);
+      expect(audioPlayer.loadCalls.length, 3);
+      expect(audioPlayer.loadCalls.last.url, 'https://stream.example/attempt-3');
+      expect(controller.playbackState.status, PlaybackStatus.buffering);
+
+      // 3rd consecutive failure does NOT loop infinitely.
+      audioPlayer.emit(
+        const NativeAudioPlayerEvent(
+          status: PlaybackStatus.error,
+          positionMs: 0,
+          bufferedMs: 0,
+          durationMs: 200000,
+          errorCode: 'ERROR_CODE_AUDIO_TRACK_WRITE_FAILED',
+          isRecoverableSourceError: true,
+          errorMessage:
+              'Audio playback error (ERROR_CODE_AUDIO_TRACK_WRITE_FAILED)',
+        ),
+      );
+      await pumpEventQueue();
+
+      expect(gateway.resolveCalls.length, 3);
+      expect(audioPlayer.loadCalls.length, 3);
       expect(controller.playbackState.status, PlaybackStatus.error);
+
+      // After playing succeeds, retry budget resets; an error while paused reloads with autoPlay: false.
+      await controller.play();
+      await pumpEventQueue();
+      audioPlayer.emit(
+        const NativeAudioPlayerEvent(
+          status: PlaybackStatus.playing,
+          positionMs: 12000,
+          bufferedMs: 30000,
+          durationMs: 200000,
+        ),
+      );
+      audioPlayer.emit(
+        const NativeAudioPlayerEvent(
+          status: PlaybackStatus.paused,
+          positionMs: 12000,
+          bufferedMs: 30000,
+          durationMs: 200000,
+        ),
+      );
+      await pumpEventQueue();
+
+      audioPlayer.emit(
+        const NativeAudioPlayerEvent(
+          status: PlaybackStatus.error,
+          positionMs: 12000,
+          bufferedMs: 0,
+          durationMs: 200000,
+          errorCode: 'ERROR_CODE_IO_UNSPECIFIED',
+          isRecoverableSourceError: true,
+          errorMessage: 'Audio playback error (ERROR_CODE_IO_UNSPECIFIED)',
+        ),
+      );
+      await pumpEventQueue();
+
+      expect(audioPlayer.loadCalls.last.startPositionMs, 12000);
+      expect(audioPlayer.loadCalls.last.autoPlay, isFalse);
     });
 
     test(

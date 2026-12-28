@@ -164,6 +164,7 @@ abstract class NativeAudioPlayerBridge {
     required int startPositionMs,
     required Track metadata,
     String? mimeType,
+    bool autoPlay = true,
   });
 
   Future<void> play();
@@ -233,6 +234,7 @@ class MethodChannelNativeAudioPlayerBridge implements NativeAudioPlayerBridge {
     required int startPositionMs,
     required Track metadata,
     String? mimeType,
+    bool autoPlay = true,
   }) async {
     await _methodChannel.invokeMethod<void>(
       'loadAndPlay',
@@ -241,6 +243,7 @@ class MethodChannelNativeAudioPlayerBridge implements NativeAudioPlayerBridge {
         'headers': headers,
         'startPositionMs': startPositionMs < 0 ? 0 : startPositionMs,
         'mimeType': mimeType,
+        'autoPlay': autoPlay,
         'metadata': <String, Object?>{
           'title': metadata.title,
           'artist': metadata.artist,

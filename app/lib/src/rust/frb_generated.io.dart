@@ -131,6 +131,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   GenrePlaylistItem dco_decode_genre_playlist_item(dynamic raw);
 
   @protected
+  HomeFeed dco_decode_home_feed(dynamic raw);
+
+  @protected
+  HomePlaylistItem dco_decode_home_playlist_item(dynamic raw);
+
+  @protected
   int dco_decode_i_32(dynamic raw);
 
   @protected
@@ -147,6 +153,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<GenrePlaylistItem> dco_decode_list_genre_playlist_item(dynamic raw);
+
+  @protected
+  List<HomePlaylistItem> dco_decode_list_home_playlist_item(dynamic raw);
 
   @protected
   List<LyricsLine> dco_decode_list_lyrics_line(dynamic raw);
@@ -311,6 +320,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BigInt dco_decode_usize(dynamic raw);
 
   @protected
+  YouTubeAuthStatus dco_decode_you_tube_auth_status(dynamic raw);
+
+  @protected
   AnyhowException sse_decode_AnyhowException(SseDeserializer deserializer);
 
   @protected
@@ -426,6 +438,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
       SseDeserializer deserializer);
 
   @protected
+  HomeFeed sse_decode_home_feed(SseDeserializer deserializer);
+
+  @protected
+  HomePlaylistItem sse_decode_home_playlist_item(SseDeserializer deserializer);
+
+  @protected
   int sse_decode_i_32(SseDeserializer deserializer);
 
   @protected
@@ -444,6 +462,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<GenrePlaylistItem> sse_decode_list_genre_playlist_item(
+      SseDeserializer deserializer);
+
+  @protected
+  List<HomePlaylistItem> sse_decode_list_home_playlist_item(
       SseDeserializer deserializer);
 
   @protected
@@ -627,6 +649,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BigInt sse_decode_usize(SseDeserializer deserializer);
 
   @protected
+  YouTubeAuthStatus sse_decode_you_tube_auth_status(
+      SseDeserializer deserializer);
+
+  @protected
   void sse_encode_AnyhowException(
       AnyhowException self, SseSerializer serializer);
 
@@ -748,6 +774,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
       GenrePlaylistItem self, SseSerializer serializer);
 
   @protected
+  void sse_encode_home_feed(HomeFeed self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_home_playlist_item(
+      HomePlaylistItem self, SseSerializer serializer);
+
+  @protected
   void sse_encode_i_32(int self, SseSerializer serializer);
 
   @protected
@@ -768,6 +801,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_genre_playlist_item(
       List<GenrePlaylistItem> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_home_playlist_item(
+      List<HomePlaylistItem> self, SseSerializer serializer);
 
   @protected
   void sse_encode_list_lyrics_line(
@@ -954,6 +991,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_usize(BigInt self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_you_tube_auth_status(
+      YouTubeAuthStatus self, SseSerializer serializer);
 }
 
 // Section: wire_class

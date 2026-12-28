@@ -177,6 +177,42 @@ class _FakeGateway implements FlumusicGateway {
   }
 
   @override
+  Future<HomeFeed> fetchHomeFeed({
+    String? countryCode,
+    bool forceRefresh = false,
+  }) async =>
+      const HomeFeed(
+        countryCode: 'PE',
+        personalized: false,
+        basedOnTracks: <Track>[],
+        trendingTracks: <Track>[],
+        recommendedCollections: <HomePlaylistItem>[],
+        userPlaylists: <HomePlaylistItem>[],
+      );
+
+  @override
+  Future<YouTubeAuthStatus> setYouTubeAuthCookies({
+    required String rawCookies,
+  }) async =>
+      const YouTubeAuthStatus(signedIn: true, hasSapisid: true, cookieCount: 1);
+
+  @override
+  Future<YouTubeAuthStatus> clearYouTubeAuthCookies() async =>
+      const YouTubeAuthStatus(
+        signedIn: false,
+        hasSapisid: false,
+        cookieCount: 0,
+      );
+
+  @override
+  Future<YouTubeAuthStatus> getYouTubeAuthStatus() async =>
+      const YouTubeAuthStatus(
+        signedIn: false,
+        hasSapisid: false,
+        cookieCount: 0,
+      );
+
+  @override
   Future<List<MusicGenreCategory>> listMusicGenres() async =>
       const <MusicGenreCategory>[];
 
@@ -555,7 +591,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.byType(ArtistScreen), findsOneWidget);
-      await tester.tap(find.text('Search'));
+      await tester.tap(find.byTooltip('Search'));
       await tester.pumpAndSettle();
       expect(find.byType(ArtistScreen), findsNothing);
       expect(find.byType(SearchScreen), findsOneWidget);

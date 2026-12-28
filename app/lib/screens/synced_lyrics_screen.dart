@@ -1842,8 +1842,7 @@ class _CompactHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final bool isLiquid =
-        FlumusicVisualStyleScope.of(context) == FlumusicVisualStyle.liquidGlass &&
-            !isPowerSaveMode;
+        FlumusicVisualStyleScope.of(context).usesGlass && !isPowerSaveMode;
     return GestureDetector(
       key: const ValueKey<String>('lyrics_header_swipe_area'),
       behavior: HitTestBehavior.translucent,

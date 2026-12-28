@@ -9,6 +9,7 @@ import '../theme/flumusic_theme.dart';
 import '../theme/flumusic_tokens.dart';
 import '../widgets/ambient_background.dart';
 import '../widgets/artwork_image.dart';
+import '../widgets/glass_surface.dart';
 import '../widgets/player_controls.dart';
 import '../widgets/state_views.dart';
 import '../widgets/track_actions_sheet.dart';
@@ -314,6 +315,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                     ? _MediaModeToggle(
                         mediaMode: widget.mediaMode,
                         isSwitching: widget.isSwitchingMediaMode,
+                        isPowerSaveMode: widget.isPowerSaveMode,
                         onSwitch: widget.onSwitchMediaMode!,
                       )
                     : null,
@@ -607,41 +609,32 @@ class _MediaModeToggle extends StatelessWidget {
   const _MediaModeToggle({
     required this.mediaMode,
     required this.isSwitching,
+    required this.isPowerSaveMode,
     required this.onSwitch,
   });
 
   final PlaybackMediaMode mediaMode;
   final bool isSwitching;
+  final bool isPowerSaveMode;
   final ValueChanged<PlaybackMediaMode> onSwitch;
 
   @override
   Widget build(BuildContext context) {
-    final bool isLiquid =
-        FlumusicVisualStyleScope.of(context) == FlumusicVisualStyle.liquidGlass;
-    return Container(
+    final bool isGlass =
+        FlumusicVisualStyleScope.of(context).usesGlass && !isPowerSaveMode;
+    return GlassSurface(
       key: const ValueKey<String>('now_playing_media_mode_toggle'),
+      borderRadius: FlumusicRadius.full,
+      useBlur: false,
+      variant: GlassSurfaceVariant.clear,
+      showOuterShadow: true,
+      isPowerSaveMode: isPowerSaveMode,
+      backgroundColor: isGlass
+          ? FlumusicColors.obsidian.withValues(alpha: 0.28)
+          : FlumusicColors.surfaceContainerLow.withValues(alpha: 0.92),
+      borderColor: FlumusicColors.onSurface
+          .withValues(alpha: isGlass ? 0.16 : 0.09),
       padding: const EdgeInsets.all(2.5),
-      decoration: BoxDecoration(
-        color: isLiquid
-            ? null
-            : FlumusicColors.surfaceContainerLow.withValues(alpha: 0.92),
-        gradient: isLiquid
-            ? LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: <Color>[
-                  Colors.white.withValues(alpha: 0.11),
-                  FlumusicColors.obsidian.withValues(alpha: 0.44),
-                ],
-              )
-            : null,
-        borderRadius: BorderRadius.circular(FlumusicRadius.full),
-        border: Border.all(
-          color: FlumusicColors.onSurface
-              .withValues(alpha: isLiquid ? 0.16 : 0.09),
-          width: 0.75,
-        ),
-      ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
@@ -1010,9 +1003,8 @@ class _MetadataRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final bool isLiquid =
-        FlumusicVisualStyleScope.of(context) == FlumusicVisualStyle.liquidGlass &&
-            !isPowerSaveMode;
+    final bool isGlass =
+        FlumusicVisualStyleScope.of(context).usesGlass && !isPowerSaveMode;
     final Widget artistText = Text(
       track.artist,
       style: FlumusicTypography.bodyMd.copyWith(
@@ -1085,27 +1077,28 @@ class _MetadataRow extends StatelessWidget {
         const SizedBox(width: 2.0),
         LivelyPressButton(
           isPowerSaveMode: isPowerSaveMode,
-          child: Container(
+          child: SizedBox(
             width: 34.0,
             height: 34.0,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: FlumusicColors.onSurface
-                  .withValues(alpha: isLiquid ? 0.09 : 0.06),
-              border: Border.all(
-                color: FlumusicColors.onSurface
-                    .withValues(alpha: isLiquid ? 0.14 : 0.07),
-                width: 0.75,
-              ),
-            ),
-            child: IconButton(
-              onPressed: onOpenActions,
-              tooltip: 'Track actions',
-              padding: EdgeInsets.zero,
-              icon: Icon(
-                Icons.more_horiz_rounded,
-                size: 20.0,
-                color: FlumusicColors.onSurface.withValues(alpha: 0.86),
+            child: GlassSurface(
+              borderRadius: FlumusicRadius.full,
+              useBlur: false,
+              variant: GlassSurfaceVariant.clear,
+              showOuterShadow: true,
+              isPowerSaveMode: isPowerSaveMode,
+              backgroundColor: FlumusicColors.obsidian
+                  .withValues(alpha: isGlass ? 0.26 : 0.72),
+              borderColor: FlumusicColors.onSurface
+                  .withValues(alpha: isGlass ? 0.18 : 0.08),
+              child: IconButton(
+                onPressed: onOpenActions,
+                tooltip: 'Track actions',
+                padding: EdgeInsets.zero,
+                icon: Icon(
+                  Icons.more_horiz_rounded,
+                  size: 20.0,
+                  color: FlumusicColors.onSurface.withValues(alpha: 0.86),
+                ),
               ),
             ),
           ),
@@ -1201,55 +1194,46 @@ class _ProgressScrubber extends StatelessWidget {
 }
 
 class _QualityBadge extends StatelessWidget {
-  const _QualityBadge({required this.label});
+  const _QualityBadge({
+    required this.label,
+    required this.isPowerSaveMode,
+  });
 
   final String label;
+  final bool isPowerSaveMode;
 
   @override
   Widget build(BuildContext context) {
-    final bool isLiquid =
-        FlumusicVisualStyleScope.of(context) == FlumusicVisualStyle.liquidGlass;
+    final bool isGlass =
+        FlumusicVisualStyleScope.of(context).usesGlass && !isPowerSaveMode;
     return ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 240.0),
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: isLiquid
-              ? null
-              : FlumusicColors.surfaceContainerLow.withValues(alpha: 0.85),
-          gradient: isLiquid
-              ? LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: <Color>[
-                    FlumusicColors.onSurface.withValues(alpha: 0.11),
-                    FlumusicColors.onSurface.withValues(alpha: 0.04),
-                  ],
-                )
-              : null,
-          borderRadius: BorderRadius.circular(FlumusicRadius.full),
-          border: Border.all(
-            color: FlumusicColors.onSurface
-                .withValues(alpha: isLiquid ? 0.15 : 0.08),
-            width: 0.75,
-          ),
+      child: GlassSurface(
+        borderRadius: FlumusicRadius.full,
+        useBlur: false,
+        variant: GlassSurfaceVariant.clear,
+        showOuterShadow: true,
+        isPowerSaveMode: isPowerSaveMode,
+        backgroundColor: isGlass
+            ? FlumusicColors.obsidian.withValues(alpha: 0.28)
+            : FlumusicColors.surfaceContainerLow.withValues(alpha: 0.85),
+        borderColor: FlumusicColors.onSurface
+            .withValues(alpha: isGlass ? 0.16 : 0.08),
+        padding: const EdgeInsets.symmetric(
+          horizontal: 11.0,
+          vertical: 4.5,
         ),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(
-            horizontal: 11.0,
-            vertical: 4.5,
-          ),
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Text(
-              label,
-              maxLines: 1,
-              softWrap: false,
-              style: FlumusicTypography.tabular(
-                FlumusicTypography.labelSm,
-              ).copyWith(
-                fontSize: 11.0,
-                color: FlumusicColors.onSurface.withValues(alpha: 0.74),
-              ),
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(
+            label,
+            maxLines: 1,
+            softWrap: false,
+            style: FlumusicTypography.tabular(
+              FlumusicTypography.labelSm,
+            ).copyWith(
+              fontSize: 11.0,
+              color: FlumusicColors.onSurface.withValues(alpha: 0.76),
             ),
           ),
         ),
@@ -1444,9 +1428,8 @@ class _UtilityRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final bool isLiquid =
-        FlumusicVisualStyleScope.of(context) == FlumusicVisualStyle.liquidGlass &&
-            !isPowerSaveMode;
+    final bool isGlass =
+        FlumusicVisualStyleScope.of(context).usesGlass && !isPowerSaveMode;
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: FlumusicSpacing.xs),
@@ -1455,49 +1438,39 @@ class _UtilityRow extends StatelessWidget {
         children: <Widget>[
           LivelyPressButton(
             isPowerSaveMode: isPowerSaveMode,
-            child: Container(
+            child: SizedBox(
               key: const ValueKey<String>('now_playing_lyrics_bubble_button'),
               width: 42.0,
               height: 40.0,
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(14.0),
-                gradient: isLiquid
-                    ? LinearGradient(
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
-                        colors: <Color>[
-                          FlumusicColors.onSurface
-                              .withValues(alpha: hasLyrics ? 0.18 : 0.09),
-                          FlumusicColors.onSurface
-                              .withValues(alpha: hasLyrics ? 0.08 : 0.03),
-                        ],
-                      )
-                    : null,
-                color: isLiquid
-                    ? null
-                    : FlumusicColors.surfaceContainer
-                        .withValues(alpha: hasLyrics ? 0.90 : 0.65),
-                border: Border.all(
-                  color: FlumusicColors.onSurface.withValues(
-                    alpha: hasLyrics
-                        ? (isLiquid ? 0.24 : 0.16)
-                        : (isLiquid ? 0.12 : 0.07),
-                  ),
-                  width: 0.75,
+              child: GlassSurface(
+                borderRadius: 14.0,
+                useBlur: false,
+                variant: GlassSurfaceVariant.clear,
+                showOuterShadow: true,
+                isPowerSaveMode: isPowerSaveMode,
+                backgroundColor: hasLyrics
+                    ? FlumusicColors.onSurface
+                        .withValues(alpha: isGlass ? 0.24 : 0.16)
+                    : FlumusicColors.obsidian
+                        .withValues(alpha: isGlass ? 0.30 : 0.65),
+                borderColor: FlumusicColors.onSurface.withValues(
+                  alpha: hasLyrics
+                      ? (isGlass ? 0.26 : 0.16)
+                      : (isGlass ? 0.16 : 0.08),
                 ),
-              ),
-              child: IconButton(
-                onPressed: onOpenLyrics,
-                tooltip: 'Synced Lyrics',
-                padding: EdgeInsets.zero,
-                icon: Icon(
-                  hasLyrics
-                      ? FlumusicTransportIcons.lyrics
-                      : FlumusicTransportIcons.lyricsOutline,
-                  size: 19.0,
-                  color: hasLyrics
-                      ? FlumusicColors.onSurface
-                      : FlumusicColors.onSurface.withValues(alpha: 0.72),
+                child: IconButton(
+                  onPressed: onOpenLyrics,
+                  tooltip: 'Synced Lyrics',
+                  padding: EdgeInsets.zero,
+                  icon: Icon(
+                    hasLyrics
+                        ? FlumusicTransportIcons.lyrics
+                        : FlumusicTransportIcons.lyricsOutline,
+                    size: 19.0,
+                    color: hasLyrics
+                        ? FlumusicColors.onSurface
+                        : FlumusicColors.onSurface.withValues(alpha: 0.72),
+                  ),
                 ),
               ),
             ),
@@ -1506,20 +1479,39 @@ class _UtilityRow extends StatelessWidget {
             Flexible(
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: FlumusicSpacing.sm),
-                child: _QualityBadge(label: qualityBadge!),
+                child: _QualityBadge(
+                  label: qualityBadge!,
+                  isPowerSaveMode: isPowerSaveMode,
+                ),
               ),
             )
           else
             const Spacer(),
           LivelyPressButton(
             isPowerSaveMode: isPowerSaveMode,
-            child: IconButton(
-              onPressed: onOpenQueue,
-              tooltip: 'Up Next Queue',
-              icon: Icon(
-                FlumusicTransportIcons.queue,
-                size: 21.0,
-                color: FlumusicColors.onSurface.withValues(alpha: 0.78),
+            child: SizedBox(
+              width: 42.0,
+              height: 40.0,
+              child: GlassSurface(
+                borderRadius: 14.0,
+                useBlur: false,
+                variant: GlassSurfaceVariant.clear,
+                showOuterShadow: true,
+                isPowerSaveMode: isPowerSaveMode,
+                backgroundColor: FlumusicColors.obsidian
+                    .withValues(alpha: isGlass ? 0.30 : 0.65),
+                borderColor: FlumusicColors.onSurface
+                    .withValues(alpha: isGlass ? 0.16 : 0.08),
+                child: IconButton(
+                  onPressed: onOpenQueue,
+                  tooltip: 'Up Next Queue',
+                  padding: EdgeInsets.zero,
+                  icon: Icon(
+                    FlumusicTransportIcons.queue,
+                    size: 20.0,
+                    color: FlumusicColors.onSurface.withValues(alpha: 0.78),
+                  ),
+                ),
               ),
             ),
           ),

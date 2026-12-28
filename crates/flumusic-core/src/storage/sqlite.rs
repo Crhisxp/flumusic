@@ -110,9 +110,27 @@ CREATE INDEX IF NOT EXISTS idx_artwork_cache_expires_at
     ON artwork_cache (expires_at_epoch_ms);
 "#;
 
-const MIGRATIONS: &[(i64, &str)] = &[(1, MIGRATION_001), (2, MIGRATION_002), (3, MIGRATION_003)];
+const MIGRATION_004: &str = r#"
+CREATE TABLE IF NOT EXISTS home_feed_cache (
+    cache_key TEXT PRIMARY KEY,
+    payload_json TEXT NOT NULL,
+    cached_at_epoch_ms INTEGER NOT NULL,
+    expires_at_epoch_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_home_feed_cache_expires_at
+    ON home_feed_cache (expires_at_epoch_ms);
+"#;
+
+const MIGRATIONS: &[(i64, &str)] = &[
+    (1, MIGRATION_001),
+    (2, MIGRATION_002),
+    (3, MIGRATION_003),
+    (4, MIGRATION_004),
+];
 
 const SETTING_LYRICS_OFFSET_MS: &str = "lyrics_offset_ms";
+const SETTING_YOUTUBE_AUTH_COOKIES: &str = "ytm_auth_cookies";
 
 #[derive(Debug, Serialize, Deserialize)]
 struct LyricsWordDto {
@@ -923,6 +941,114 @@ impl MetadataSyncProvider for SqliteMetadataStore {
             .map_err(|err| storage_error(op, err.to_string()))?;
         Ok(Some(artwork_url))
     }
+
+    fn save_youtube_auth_cookies(&self, cookie_header: &str) -> Result<(), PlaybackError> {
+        let op = "save_youtube_auth_cookies";
+        let conn = self.lock_conn(op)?;
+        conn.execute(
+            "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![SETTING_YOUTUBE_AUTH_COOKIES, cookie_header],
+        )
+        .map_err(|err| storage_error(op, err.to_string()))?;
+        Ok(())
+    }
+
+    fn load_youtube_auth_cookies(&self) -> Result<Option<String>, PlaybackError> {
+        let op = "load_youtube_auth_cookies";
+        let conn = self.lock_conn(op)?;
+        let value_opt: Option<String> = conn
+            .query_row(
+                "SELECT value FROM app_settings WHERE key = ?1",
+                params![SETTING_YOUTUBE_AUTH_COOKIES],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|err| storage_error(op, err.to_string()))?;
+        Ok(value_opt.filter(|v| !v.trim().is_empty()))
+    }
+
+    fn clear_youtube_auth_cookies(&self) -> Result<(), PlaybackError> {
+        let op = "clear_youtube_auth_cookies";
+        let conn = self.lock_conn(op)?;
+        conn.execute(
+            "DELETE FROM app_settings WHERE key = ?1",
+            params![SETTING_YOUTUBE_AUTH_COOKIES],
+        )
+        .map_err(|err| storage_error(op, err.to_string()))?;
+        Ok(())
+    }
+
+    fn save_home_feed_cache(
+        &self,
+        cache_key: &str,
+        payload_json: &str,
+        cached_at_epoch_ms: u64,
+        ttl_ms: u64,
+    ) -> Result<(), PlaybackError> {
+        let op = "save_home_feed_cache";
+        let expires_at_epoch_ms = cached_at_epoch_ms.saturating_add(ttl_ms);
+        let cached_at = u64_to_i64(cached_at_epoch_ms, op)?;
+        let expires_at = u64_to_i64(expires_at_epoch_ms, op)?;
+        let conn = self.lock_conn(op)?;
+        conn.execute(
+            "INSERT INTO home_feed_cache (
+                 cache_key, payload_json, cached_at_epoch_ms, expires_at_epoch_ms
+             ) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(cache_key) DO UPDATE SET
+                 payload_json = excluded.payload_json,
+                 cached_at_epoch_ms = excluded.cached_at_epoch_ms,
+                 expires_at_epoch_ms = excluded.expires_at_epoch_ms",
+            params![cache_key, payload_json, cached_at, expires_at],
+        )
+        .map_err(|err| storage_error(op, err.to_string()))?;
+        Ok(())
+    }
+
+    fn load_home_feed_cache(
+        &self,
+        cache_key: &str,
+        now_epoch_ms: u64,
+    ) -> Result<Option<String>, PlaybackError> {
+        let op = "load_home_feed_cache";
+        let mut conn = self.lock_conn(op)?;
+        let tx = conn
+            .transaction()
+            .map_err(|err| storage_error(op, err.to_string()))?;
+
+        let row_opt: Option<(String, i64)> = tx
+            .query_row(
+                "SELECT payload_json, expires_at_epoch_ms
+                 FROM home_feed_cache
+                 WHERE cache_key = ?1",
+                params![cache_key],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|err| storage_error(op, err.to_string()))?;
+
+        let Some((payload_json, expires_at_i64)) = row_opt else {
+            tx.commit()
+                .map_err(|err| storage_error(op, err.to_string()))?;
+            return Ok(None);
+        };
+
+        let expires_at = i64_to_u64(expires_at_i64, op)?;
+        if now_epoch_ms >= expires_at {
+            tx.execute(
+                "DELETE FROM home_feed_cache WHERE cache_key = ?1",
+                params![cache_key],
+            )
+            .map_err(|err| storage_error(op, err.to_string()))?;
+            tx.commit()
+                .map_err(|err| storage_error(op, err.to_string()))?;
+            return Ok(None);
+        }
+
+        tx.commit()
+            .map_err(|err| storage_error(op, err.to_string()))?;
+        Ok(Some(payload_json))
+    }
 }
 
 impl From<&LyricsWord> for LyricsWordDto {
@@ -1391,10 +1517,16 @@ mod tests {
                     row.get(0)
                 })
                 .expect("count migrations");
-            assert_eq!(migration_count, 3);
+            assert_eq!(migration_count, 4);
             drop(conn);
 
             store.add_favorite(&track, 1000).expect("add favorite");
+            store
+                .save_youtube_auth_cookies("SAPISID=test_sap; SID=test_sid")
+                .expect("save cookies");
+            store
+                .save_home_feed_cache("home:v1:PE:false:", "{\"ok\":true}", 1_000, 60_000)
+                .expect("save home cache");
         }
 
         // Re-open the same file to verify idempotent migrations & data persistence
@@ -1403,6 +1535,33 @@ mod tests {
         assert_eq!(
             reopened.list_favorites().expect("list_favorites"),
             vec![track]
+        );
+        assert_eq!(
+            reopened
+                .load_youtube_auth_cookies()
+                .expect("load cookies")
+                .as_deref(),
+            Some("SAPISID=test_sap; SID=test_sid")
+        );
+        reopened
+            .clear_youtube_auth_cookies()
+            .expect("clear cookies");
+        assert_eq!(
+            reopened.load_youtube_auth_cookies().expect("load cleared"),
+            None
+        );
+        assert_eq!(
+            reopened
+                .load_home_feed_cache("home:v1:PE:false:", 5_000)
+                .expect("load fresh home cache")
+                .as_deref(),
+            Some("{\"ok\":true}")
+        );
+        assert_eq!(
+            reopened
+                .load_home_feed_cache("home:v1:PE:false:", 70_000)
+                .expect("load expired home cache"),
+            None
         );
     }
 

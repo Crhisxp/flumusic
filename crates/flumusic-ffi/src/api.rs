@@ -1,8 +1,9 @@
 use flumusic_core::domain::{
-    AlbumDetail, ArtistDetail, AudioQueue, GenreBrowseResult, LyricsLine, LyricsPayload,
+    AlbumDetail, ArtistDetail, AudioQueue, GenreBrowseResult, HomeFeed, LyricsLine, LyricsPayload,
     LyricsSource, MusicGenreCategory, MusicSearchFilter, MusicSearchResult, PlaybackError,
     PlaybackMediaMode, PlaybackState, Playlist, PlaylistImportReport, ProviderId, RepeatMode,
     ResolvedStreamSource, SearchResult, StreamSource, Track, TrackCounterpart, TrackId,
+    YouTubeAuthStatus,
 };
 use flumusic_core::logging;
 use flumusic_core::providers::{
@@ -164,17 +165,63 @@ pub fn search_music(
     observe_api("search_music", resolver.search_music(&query, filter))
 }
 
-/// Fetches album metadata and ordered track list via InnerTube `WEB_REMIX` `/browse`
-/// using the runtime's in-memory TTL cache without holding the runtime mutex across network I/O.
+/// Fetches album or playlist metadata and ordered track list via InnerTube `WEB_REMIX` `/browse`
+/// using the runtime's in-memory TTL cache (and active YouTube Music cookies if signed in)
+/// without holding the runtime mutex across network I/O.
 pub fn fetch_album_detail(browse_id: String) -> Result<AlbumDetail, PlaybackError> {
     crate::logger::ensure_initialized();
-    let resolver = observe_api(
+    let (resolver, auth) = observe_api(
         "fetch_album_detail",
-        with_runtime_result(|rt| Ok(rt.ensure_album_resolver())),
+        with_runtime_result(|rt| Ok(rt.album_auth_handles())),
     )?;
     observe_api(
         "fetch_album_detail",
-        resolver.fetch_album_detail(&browse_id),
+        resolver.fetch_album_detail_with_auth(&browse_id, auth.as_ref()),
+    )
+}
+
+/// Fetches aggregated YouTube Music Home recommendations (`Basado en lo que escuchas`,
+/// `Top del país`, `Álbumes y Playlists recomendadas`, and optional signed-in `user_playlists`)
+/// without holding the runtime mutex across network I/O.
+pub fn fetch_home_feed(
+    country_code: Option<String>,
+    force_refresh: bool,
+) -> Result<HomeFeed, PlaybackError> {
+    crate::logger::ensure_initialized();
+    let (resolver, seed_track, auth) = observe_api(
+        "fetch_home_feed",
+        with_runtime_result(FfiRuntime::home_feed_handles),
+    )?;
+    Ok(resolver.fetch_home_feed(
+        country_code.as_deref(),
+        seed_track.as_ref(),
+        auth.as_ref(),
+        force_refresh,
+    ))
+}
+
+/// Validates and stores optional YouTube Music session cookies for personalized Home feeds
+/// and user playlists without logging or returning secret cookie values.
+pub fn set_youtube_auth_cookies(raw_cookies: String) -> Result<YouTubeAuthStatus, PlaybackError> {
+    observe_api(
+        "set_youtube_auth_cookies",
+        with_runtime_result(|rt| rt.set_youtube_auth_cookies(&raw_cookies)),
+    )
+}
+
+/// Clears stored YouTube Music session cookies and immediately returns to anonymous mode.
+pub fn clear_youtube_auth_cookies() -> Result<YouTubeAuthStatus, PlaybackError> {
+    observe_api(
+        "clear_youtube_auth_cookies",
+        with_runtime_result(FfiRuntime::clear_youtube_auth_cookies),
+    )
+}
+
+/// Returns the current safe, non-secret YouTube Music authentication status.
+pub fn get_youtube_auth_status() -> Result<YouTubeAuthStatus, PlaybackError> {
+    observe_api(
+        "get_youtube_auth_status",
+        with_runtime_result(|rt| Ok(rt.get_youtube_auth_status())),
     )
 }
 

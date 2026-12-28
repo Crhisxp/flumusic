@@ -1,7 +1,9 @@
 pub mod album;
 pub mod artist;
+pub mod auth;
 pub mod client;
 pub mod genres;
+pub mod home;
 pub mod innertube;
 pub mod music_search;
 pub mod radio;
@@ -18,6 +20,9 @@ pub use artist::{
     parse_artist_search_browse_id, ArtistDetailResolver, ARTIST_SEARCH_PARAMS,
     DEFAULT_ARTIST_TIMEOUT_MS,
 };
+pub use auth::{
+    compute_sapisidhash, sha1_hex, signed_out_auth_status, YouTubeAuthSession, YOUTUBE_MUSIC_ORIGIN,
+};
 
 pub use client::{
     YouTubeAudioSourceProvider, YouTubeSessionConfig, DEFAULT_CLIENT_BLACKLIST_TTL_MS,
@@ -27,6 +32,12 @@ pub use genres::{
     parse_moods_and_genres_response, resolve_genre_params, MusicGenresResolver,
     DEFAULT_GENRES_CACHE_TTL_MS, DEFAULT_GENRES_TIMEOUT_MS, MAX_GENRE_CACHE_ENTRIES,
     MOODS_AND_GENRES_BROWSE_ID, MOODS_AND_GENRES_CATEGORY_BROWSE_ID,
+};
+pub use home::{
+    build_home_browse_payload, normalize_country_code, parse_home_browse_response,
+    HomeFeedResolver, ParsedBrowseHome, CHARTS_BROWSE_ID, DEFAULT_HOME_COUNTRY_CODE,
+    DEFAULT_HOME_MEMORY_TTL_MS, DEFAULT_HOME_SQLITE_TTL_MS, DEFAULT_HOME_TIMEOUT_MS,
+    HOME_BROWSE_ID, LIKED_PLAYLISTS_BROWSE_ID,
 };
 pub use innertube::{
     build_innertube_request, build_innertube_request_with_options, build_player_payload,

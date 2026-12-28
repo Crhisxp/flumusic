@@ -838,8 +838,7 @@ class _SearchFilterRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final bool isLiquid =
-        FlumusicVisualStyleScope.of(context) == FlumusicVisualStyle.liquidGlass &&
-            !isPowerSaveMode;
+        FlumusicVisualStyleScope.of(context).usesGlass && !isPowerSaveMode;
     return SingleChildScrollView(
       key: const ValueKey<String>('search_filter_row'),
       scrollDirection: Axis.horizontal,
@@ -967,8 +966,7 @@ class _GenreCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final bool isLiquid =
-        FlumusicVisualStyleScope.of(context) == FlumusicVisualStyle.liquidGlass &&
-            !isPowerSaveMode;
+        FlumusicVisualStyleScope.of(context).usesGlass && !isPowerSaveMode;
     final BorderRadius radius = BorderRadius.circular(FlumusicRadius.base);
     return Semantics(
       button: true,

@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -26,6 +27,7 @@ class FlumusicAudioBridge(private val appContext: Context) {
     companion object {
         const val METHOD_CHANNEL = "com.flumusic.app/audio_engine"
         const val EVENT_CHANNEL = "com.flumusic.app/audio_engine_events"
+        private const val TAG = "FlumusicAudioBridge"
         private const val MEDIA_SESSION_ID = "flumusic_media3_session"
         private const val CONNECT_TIMEOUT_MS = 10_000
         private const val READ_TIMEOUT_MS = 15_000
@@ -44,11 +46,13 @@ class FlumusicAudioBridge(private val appContext: Context) {
 
     private var hasLoadedMedia = false
     private var hasReachedReadyForCurrentMedia = false
+    private var lastKnownPositionMs = 0L
     private var lastErrorMessage: String? = null
     private var lastHttpStatusCode: Int? = null
     private var lastErrorCode: String? = null
     private var lastErrorRecoverable = false
     private var tickerRunning = false
+    private var suppressStateEmit = false
 
     private val positionTicker = object : Runnable {
         override fun run() {
@@ -82,12 +86,22 @@ class FlumusicAudioBridge(private val appContext: Context) {
 
         override fun onPlayerError(error: PlaybackException) {
             val statusCode = extractHttpStatusCode(error)
+            val currentPos = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L
+            val safePositionMs = maxOf(currentPos, lastKnownPositionMs)
+            lastKnownPositionMs = safePositionMs
             lastHttpStatusCode = statusCode
             lastErrorCode = error.errorCodeName
             lastErrorRecoverable = isRecoverableSourceError(error, statusCode)
             lastErrorMessage = formatSafeErrorMessage(error, statusCode)
+            Log.e(
+                TAG,
+                "onPlayerError errorCodeName=${error.errorCodeName} " +
+                    "httpStatusCode=${statusCode ?: "none"} " +
+                    "recoverable=$lastErrorRecoverable positionMs=$safePositionMs",
+                error,
+            )
             stopTicker()
-            emitCurrentState()
+            emitCurrentState(positionOverrideMs = safePositionMs)
         }
     }
 
@@ -135,12 +149,18 @@ class FlumusicAudioBridge(private val appContext: Context) {
             }
             "stop" -> {
                 stopTicker()
-                exoPlayer?.let { player ->
-                    player.stop()
-                    player.clearMediaItems()
+                suppressStateEmit = true
+                try {
+                    exoPlayer?.let { player ->
+                        player.stop()
+                        player.clearMediaItems()
+                    }
+                } finally {
+                    suppressStateEmit = false
                 }
                 hasLoadedMedia = false
                 hasReachedReadyForCurrentMedia = false
+                lastKnownPositionMs = 0L
                 lastErrorMessage = null
                 lastHttpStatusCode = null
                 lastErrorCode = null
@@ -160,6 +180,7 @@ class FlumusicAudioBridge(private val appContext: Context) {
             }
             "seekTo" -> {
                 val posMs = (call.argument<Number>("positionMs")?.toLong() ?: 0L).coerceAtLeast(0L)
+                lastKnownPositionMs = posMs
                 val player = ensurePlayer()
                 player.seekTo(posMs)
                 emitCurrentState(positionOverrideMs = posMs)
@@ -214,6 +235,7 @@ class FlumusicAudioBridge(private val appContext: Context) {
 
         val startPositionMs = (call.argument<Number>("startPositionMs")?.toLong() ?: 0L)
             .coerceAtLeast(0L)
+        val autoPlay = call.argument<Boolean>("autoPlay") ?: true
         val mimeType = call.argument<String>("mimeType")?.trim()?.takeIf { it.isNotEmpty() }
         val rawHeaders = call.argument<Map<*, *>>("headers")
         val rawMetadata = call.argument<Map<*, *>>("metadata")
@@ -266,16 +288,29 @@ class FlumusicAudioBridge(private val appContext: Context) {
         val mediaSource = ProgressiveMediaSource.Factory(factory)
             .createMediaSource(mediaItemBuilder.build())
 
-        hasLoadedMedia = true
-        hasReachedReadyForCurrentMedia = false
-        lastErrorMessage = null
-        lastHttpStatusCode = null
-        lastErrorCode = null
-        lastErrorRecoverable = false
+        suppressStateEmit = true
+        try {
+            if (lastErrorMessage != null || player.playerError != null) {
+                player.stop()
+                player.clearMediaItems()
+            }
+            hasLoadedMedia = true
+            hasReachedReadyForCurrentMedia = false
+            lastKnownPositionMs = startPositionMs
+            lastErrorMessage = null
+            lastHttpStatusCode = null
+            lastErrorCode = null
+            lastErrorRecoverable = false
 
-        player.setMediaSource(mediaSource, startPositionMs)
-        player.prepare()
-        player.playWhenReady = true
+            player.setMediaSource(mediaSource, startPositionMs)
+            player.prepare()
+            player.playWhenReady = autoPlay
+            if (autoPlay) {
+                player.play()
+            }
+        } finally {
+            suppressStateEmit = false
+        }
 
         emitSnapshot(
             status = "loading",
@@ -288,7 +323,11 @@ class FlumusicAudioBridge(private val appContext: Context) {
             isRecoverableSourceError = false,
             hasLoadedMedia = true,
         )
-        startTicker()
+        if (autoPlay) {
+            startTicker()
+        } else {
+            stopTicker()
+        }
         result.success(null)
     }
 
@@ -343,7 +382,11 @@ class FlumusicAudioBridge(private val appContext: Context) {
             else -> "paused"
         }
 
-        val positionMs = (positionOverrideMs ?: player.currentPosition).coerceAtLeast(0L)
+        val currentPlayerPos = player.currentPosition.coerceAtLeast(0L)
+        if (currentPlayerPos > 0L) {
+            lastKnownPositionMs = currentPlayerPos
+        }
+        val positionMs = (positionOverrideMs ?: currentPlayerPos).coerceAtLeast(0L)
         val bufferedMs = player.bufferedPosition.coerceAtLeast(0L)
         val durationMs = resolveDurationMs(player)
         val loaded = hasLoadedMedia && player.playbackState != Player.STATE_IDLE
@@ -362,6 +405,7 @@ class FlumusicAudioBridge(private val appContext: Context) {
     }
 
     private fun emitCurrentState(positionOverrideMs: Long? = null) {
+        if (suppressStateEmit) return
         val payload = buildCurrentStatePayload(positionOverrideMs)
         if (Looper.myLooper() == Looper.getMainLooper()) {
             eventSink?.success(payload)
@@ -428,7 +472,8 @@ class FlumusicAudioBridge(private val appContext: Context) {
 
     private fun isRecoverableSourceError(error: PlaybackException, httpStatusCode: Int?): Boolean {
         if (httpStatusCode != null) {
-            return httpStatusCode == 403 ||
+            return httpStatusCode == 400 ||
+                httpStatusCode == 403 ||
                 httpStatusCode == 404 ||
                 httpStatusCode == 408 ||
                 httpStatusCode == 410 ||
@@ -436,7 +481,11 @@ class FlumusicAudioBridge(private val appContext: Context) {
                 httpStatusCode in 500..599
         }
         val code = error.errorCode
-        return code in 2000..2999 || code in 3000..3004
+        return code in 1000..1004 ||
+            code in 2000..2999 ||
+            code in 3000..3004 ||
+            code in 4000..4006 ||
+            code in 5000..5005
     }
 
     @OptIn(UnstableApi::class)
@@ -487,6 +536,7 @@ class FlumusicAudioBridge(private val appContext: Context) {
         httpDataSourceFactory = null
         hasLoadedMedia = false
         hasReachedReadyForCurrentMedia = false
+        lastKnownPositionMs = 0L
         lastErrorMessage = null
         lastHttpStatusCode = null
         lastErrorCode = null

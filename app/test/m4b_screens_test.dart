@@ -708,7 +708,7 @@ void main() {
         expect(find.byType(SearchScreen, skipOffstage: false), findsOneWidget);
         expect(find.byType(LibraryScreen, skipOffstage: false), findsOneWidget);
 
-        await tester.tap(find.text('Search'));
+        await tester.tap(find.byTooltip('Search'));
         await tester.pump();
         expect(find.byType(SearchScreen), findsOneWidget);
 

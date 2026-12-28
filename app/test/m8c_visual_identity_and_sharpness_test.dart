@@ -182,6 +182,10 @@ void main() {
           'Rust',
           'Android Media3 / ExoPlayer',
           'SQLite',
+          'dickwu/apple-design-skill (MIT)',
+          'Kyant0/AndroidLiquidGlass (Apache-2.0)',
+          'Clash-Projects/LastWave-Native (GPL-3.0)',
+          'ybouane/liquidglass (MIT)',
         ]) {
           expect(find.text(tech), findsOneWidget);
         }
@@ -229,8 +233,8 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Zero BackdropFilter for smooth PowerVR GE8322 rendering.
-        expect(find.byType(BackdropFilter), findsNothing);
+        // Selective native Liquid Glass BackdropFilter on floating chrome only.
+        expect(find.byType(BackdropFilter), findsWidgets);
 
         final Finder inlineLyric =
             find.byKey(const ValueKey<String>('now_playing_inline_lyric'));
@@ -301,7 +305,7 @@ void main() {
     );
 
     testWidgets(
-      'MiniPlayer usa superficie coherente sin BackdropFilter y barra de progreso fina',
+      'MiniPlayer usa superficie Liquid Glass selectiva y barra de progreso fina',
       (WidgetTester tester) async {
         await tester.pumpWidget(
           _wrapApp(
@@ -318,7 +322,7 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(find.byType(BackdropFilter), findsNothing);
+        expect(find.byType(BackdropFilter), findsOneWidget);
         final LinearProgressIndicator bar = tester.widget<LinearProgressIndicator>(
           find.byType(LinearProgressIndicator),
         );

@@ -12,13 +12,15 @@ use flumusic_core::audio::{
 use flumusic_core::domain::{
     AudioCodec, AudioQuality, AudioQueue, LyricsLine, LyricsSource, PlaybackError, PlaybackState,
     PlaybackStatus, Playlist, RepeatMode, SearchResult, StreamSource, Track, TrackId,
+    YouTubeAuthStatus,
 };
 use flumusic_core::logging;
 use flumusic_core::providers::{
-    stream_winning_client, AlbumDetailResolver, AudioSourceProvider, BetterLyricsProvider,
-    CompositeLyricsProvider, HttpClient, KuGouLyricsProvider, LrcRedProvider, LrclibProvider,
-    LyricsPlusProvider, LyricsProvider, MusicGenresResolver, NetEaseLyricsProvider,
-    RadioSessionState, ResolutionLimiter, RustlsHttpClient, YouTubeAudioSourceProvider,
+    signed_out_auth_status, stream_winning_client, AlbumDetailResolver, AudioSourceProvider,
+    BetterLyricsProvider, CompositeLyricsProvider, HomeFeedResolver, HttpClient,
+    KuGouLyricsProvider, LrcRedProvider, LrclibProvider, LyricsPlusProvider, LyricsProvider,
+    MusicGenresResolver, NetEaseLyricsProvider, RadioSessionState, ResolutionLimiter,
+    RustlsHttpClient, YouTubeAudioSourceProvider, YouTubeAuthSession,
     RADIO_EARLY_SKIP_THRESHOLD_MS,
 };
 use flumusic_core::storage::{MetadataSyncProvider, SqliteMetadataStore};
@@ -164,6 +166,13 @@ pub type MusicSearchHandles = (
     Arc<ResolutionLimiter>,
 );
 
+/// Handles returned by [`FfiRuntime::home_feed_handles`] for off-lock Home feed fetching.
+pub type HomeFeedHandles = (
+    Arc<HomeFeedResolver>,
+    Option<Track>,
+    Option<YouTubeAuthSession>,
+);
+
 /// Shared FFI playback runtime owning the [`AudioEngine`], storage/provider handles,
 /// concurrency limiters, producer worker coordination, and throttled state subscribers.
 pub struct FfiRuntime {
@@ -178,6 +187,8 @@ pub struct FfiRuntime {
     lyrics_provider: Option<Arc<dyn LyricsProvider>>,
     album_resolver: Option<Arc<AlbumDetailResolver>>,
     genres_resolver: Option<Arc<MusicGenresResolver>>,
+    home_resolver: Option<Arc<HomeFeedResolver>>,
+    youtube_auth: Option<YouTubeAuthSession>,
     decoder_factory: Arc<dyn DecoderFactory>,
     search_limiter: Arc<ResolutionLimiter>,
     lyrics_limiter: Arc<ResolutionLimiter>,
@@ -225,6 +236,8 @@ impl FfiRuntime {
             lyrics_provider: None,
             album_resolver: None,
             genres_resolver: None,
+            home_resolver: None,
+            youtube_auth: None,
             decoder_factory,
             search_limiter: Arc::new(ResolutionLimiter::new(MAX_CONCURRENT_SEARCHES)),
             lyrics_limiter: Arc::new(ResolutionLimiter::new(MAX_CONCURRENT_LYRICS)),
@@ -256,12 +269,20 @@ impl FfiRuntime {
         let decoder_factory: Arc<dyn DecoderFactory> =
             Arc::new(SymphoniaDecoderFactory::new(http.clone()));
 
+        let loaded_auth = store
+            .load_youtube_auth_cookies()
+            .ok()
+            .flatten()
+            .and_then(|raw| YouTubeAuthSession::parse(&raw).ok());
+
         self.store = Some(store);
         self.http = http;
         self.audio_source = Some(audio_source);
         self.lyrics_provider = Some(lyrics_provider);
         self.album_resolver = None;
         self.genres_resolver = None;
+        self.home_resolver = None;
+        self.youtube_auth = loaded_auth;
         self.decoder_factory = decoder_factory;
         Ok(())
     }
@@ -273,10 +294,17 @@ impl FfiRuntime {
         audio_source: Arc<dyn AudioSourceProvider>,
         lyrics_provider: Arc<dyn LyricsProvider>,
     ) {
+        let loaded_auth = store
+            .load_youtube_auth_cookies()
+            .ok()
+            .flatten()
+            .and_then(|raw| YouTubeAuthSession::parse(&raw).ok());
         self.store = Some(store);
         self.audio_source = Some(audio_source);
         self.lyrics_provider = Some(lyrics_provider);
         self.genres_resolver = None;
+        self.home_resolver = None;
+        self.youtube_auth = loaded_auth;
     }
 
     /// Replaces the active HTTP client used by runtime-managed helpers (used by tests and custom hosts).
@@ -284,6 +312,7 @@ impl FfiRuntime {
         self.http = http;
         self.album_resolver = None;
         self.genres_resolver = None;
+        self.home_resolver = None;
     }
 
     /// Replaces the active [`DecoderFactory`] (used by tests and custom hosts).
@@ -398,6 +427,79 @@ impl FfiRuntime {
         let resolver = Arc::new(AlbumDetailResolver::new(Arc::clone(&self.http)));
         self.album_resolver = Some(Arc::clone(&resolver));
         resolver
+    }
+
+    /// Returns the shared [`AlbumDetailResolver`] alongside any active YouTube Music session.
+    pub fn album_auth_handles(&mut self) -> (Arc<AlbumDetailResolver>, Option<YouTubeAuthSession>) {
+        let resolver = self.ensure_album_resolver();
+        (resolver, self.youtube_auth.clone())
+    }
+
+    /// Returns a shared [`HomeFeedResolver`] retaining its in-memory TTL cache across navigations.
+    pub fn ensure_home_resolver(&mut self) -> Result<Arc<HomeFeedResolver>, PlaybackError> {
+        if let Some(ref resolver) = self.home_resolver {
+            return Ok(Arc::clone(resolver));
+        }
+        let audio_source = self.ensure_audio_source()?;
+        let store = self.ensure_store()?;
+        let resolver = Arc::new(HomeFeedResolver::new(
+            Arc::clone(&self.http),
+            audio_source,
+            Some(store),
+        ));
+        self.home_resolver = Some(Arc::clone(&resolver));
+        Ok(resolver)
+    }
+
+    /// Returns handles needed to fetch Home recommendations outside the runtime lock.
+    pub fn home_feed_handles(&mut self) -> Result<HomeFeedHandles, PlaybackError> {
+        let resolver = self.ensure_home_resolver()?;
+        let store = self.ensure_store()?;
+        let seed_track = store
+            .list_recent_history(1)
+            .ok()
+            .and_then(|mut rows| rows.drain(..).next().map(|(track, _)| track));
+        Ok((resolver, seed_track, self.youtube_auth.clone()))
+    }
+
+    /// Validates, stores, and activates YouTube Music browser cookies without logging raw values.
+    pub fn set_youtube_auth_cookies(
+        &mut self,
+        raw_cookies: &str,
+    ) -> Result<YouTubeAuthStatus, PlaybackError> {
+        let session = YouTubeAuthSession::parse(raw_cookies)?;
+        let store = self.ensure_store()?;
+        store.save_youtube_auth_cookies(session.cookie_header())?;
+        let status = session.status();
+        self.youtube_auth = Some(session);
+        if let Some(ref home) = self.home_resolver {
+            home.invalidate_cache();
+        }
+        if let Some(ref album) = self.album_resolver {
+            album.invalidate_cache();
+        }
+        Ok(status)
+    }
+
+    /// Clears persisted YouTube Music cookies and returns immediately to anonymous mode.
+    pub fn clear_youtube_auth_cookies(&mut self) -> Result<YouTubeAuthStatus, PlaybackError> {
+        let store = self.ensure_store()?;
+        store.clear_youtube_auth_cookies()?;
+        self.youtube_auth = None;
+        if let Some(ref home) = self.home_resolver {
+            home.invalidate_cache();
+        }
+        if let Some(ref album) = self.album_resolver {
+            album.invalidate_cache();
+        }
+        Ok(signed_out_auth_status())
+    }
+
+    /// Returns the current safe, non-secret YouTube Music authentication status.
+    pub fn get_youtube_auth_status(&self) -> YouTubeAuthStatus {
+        self.youtube_auth
+            .as_ref()
+            .map_or_else(signed_out_auth_status, YouTubeAuthSession::status)
     }
 
     /// Returns a shared [`MusicGenresResolver`] retaining its in-memory TTL cache across navigations.

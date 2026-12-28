@@ -275,7 +275,7 @@ void main() {
     );
 
     testWidgets(
-      'MiniPlayer applies subtle palette gradient and tinted progress bar without BackdropFilter',
+      'MiniPlayer applies subtle palette gradient, tinted progress bar, and selective native BackdropFilter',
       (WidgetTester tester) async {
         const AlbumPalette palette = AlbumPalette(
           primary: Color(0xFF1F5DA3),
@@ -315,7 +315,7 @@ void main() {
           ),
         );
 
-        expect(find.byType(BackdropFilter), findsNothing);
+        expect(find.byType(BackdropFilter), findsOneWidget);
         final LinearProgressIndicator bar =
             tester.widget<LinearProgressIndicator>(
           find.byType(LinearProgressIndicator),

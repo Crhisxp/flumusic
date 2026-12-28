@@ -8,6 +8,7 @@ import 'package:flumusic/src/rust/third_party/flumusic_core/domain/error.dart';
 import 'package:flumusic/src/rust/third_party/flumusic_core/domain/types.dart';
 import 'package:flumusic/state/flumusic_controller.dart';
 import 'package:flumusic/state/playback_error_formatter.dart';
+import 'package:flumusic/state/visual_preferences_service.dart';
 import 'package:flumusic/theme/flumusic_theme.dart';
 import 'package:flumusic/widgets/ambient_background.dart';
 import 'package:flumusic/widgets/glass_surface.dart';
@@ -227,7 +228,7 @@ void main() {
     );
 
     testWidgets(
-      'AppShell and NowPlayingScreen omit BackdropFilter for PowerVR GE8322 budget',
+      'AppShell and NowPlayingScreen omit BackdropFilter in Sólido oscuro and keep it selective in Liquid Glass',
       (WidgetTester tester) async {
         final FakeFlumusicGateway gateway = FakeFlumusicGateway();
         final FakePlatformMediaBridge bridge = FakePlatformMediaBridge();
@@ -240,6 +241,7 @@ void main() {
         });
 
         await controller.initialize();
+        await controller.setVisualStyle(FlumusicVisualStyle.darkSolid);
         gateway.emitPlayback(_testState());
 
         await tester.pumpWidget(

@@ -12,6 +12,7 @@ use super::artist::{
     extract_uc_browse_id, extract_year_from_subtitle, has_explicit_badge, is_stats_segment,
     upgrade_if_square,
 };
+use super::auth::{YouTubeAuthSession, YOUTUBE_MUSIC_ORIGIN};
 use super::innertube::{
     build_innertube_request, extract_text, parse_duration_text_ms, InnerTubeClient,
 };
@@ -154,8 +155,25 @@ impl AlbumDetailResolver {
         self
     }
 
+    /// Clears cached album/playlist entries (e.g. when YouTube auth session changes).
+    pub fn invalidate_cache(&self) {
+        if let Ok(mut guard) = self.cache.lock() {
+            guard.clear();
+        }
+    }
+
     /// Fetches [`AlbumDetail`] for `browse_id`, serving valid cached entries before querying `/browse`.
     pub fn fetch_album_detail(&self, browse_id: &str) -> Result<AlbumDetail, PlaybackError> {
+        self.fetch_album_detail_with_auth(browse_id, None)
+    }
+
+    /// Fetches [`AlbumDetail`] for `browse_id` with optional authenticated YouTube Music cookies
+    /// (allowing access to user playlists when signed in).
+    pub fn fetch_album_detail_with_auth(
+        &self,
+        browse_id: &str,
+        auth: Option<&YouTubeAuthSession>,
+    ) -> Result<AlbumDetail, PlaybackError> {
         let normalized = normalize_album_or_playlist_browse_id(browse_id);
         let trimmed = normalized.as_str();
         if trimmed.is_empty() {
@@ -181,13 +199,17 @@ impl AlbumDetailResolver {
         }
 
         let payload = build_album_browse_payload(trimmed);
-        let request = build_innertube_request(
+        let mut request = build_innertube_request(
             &self.music_base_url,
             INNERTUBE_BROWSE_PATH,
             InnerTubeClient::WebRemix,
             payload,
         )
         .with_timeouts(DEFAULT_ALBUM_TIMEOUT_MS, DEFAULT_ALBUM_TIMEOUT_MS);
+
+        if let Some(session) = auth {
+            session.apply_headers(&mut request, YOUTUBE_MUSIC_ORIGIN, now_ms / 1_000);
+        }
 
         let response = self.http.send(&request)?;
         let detail = match response.status {

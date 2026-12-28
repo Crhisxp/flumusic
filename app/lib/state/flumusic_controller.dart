@@ -33,6 +33,7 @@ class FlumusicController extends ChangeNotifier {
     VisualPreferencesService? visualPreferencesService,
     Duration searchDebounce = const Duration(milliseconds: 350),
     Duration metadataDebounce = const Duration(milliseconds: 350),
+    Duration nativeRetryBaseDelay = const Duration(milliseconds: 300),
   })  : _gateway = gateway,
         _bridge = bridge ?? MethodChannelPlatformMediaBridge(),
         _audioPlayer = audioPlayer ?? MethodChannelNativeAudioPlayerBridge(),
@@ -43,10 +44,13 @@ class FlumusicController extends ChangeNotifier {
         _visualPreferencesService =
             visualPreferencesService ?? VisualPreferencesService(),
         _searchDebounce = searchDebounce,
-        _metadataDebounce = metadataDebounce {
+        _metadataDebounce = metadataDebounce,
+        _nativeRetryBaseDelay = nativeRetryBaseDelay {
     _lyricsFontService.addListener(_onLyricsFontServiceChanged);
     _visualPreferencesService.addListener(_onVisualPreferencesChanged);
   }
+
+  static const int kMaxNativeErrorRetries = 2;
 
   final FlumusicGateway _gateway;
   final PlatformMediaBridge _bridge;
@@ -58,6 +62,7 @@ class FlumusicController extends ChangeNotifier {
   final VisualPreferencesService _visualPreferencesService;
   final Duration _searchDebounce;
   final Duration _metadataDebounce;
+  final Duration _nativeRetryBaseDelay;
 
   StreamSubscription<PlaybackState>? _playbackSub;
   StreamSubscription<PlatformMediaEvent>? _bridgeEventsSub;
@@ -70,7 +75,11 @@ class FlumusicController extends ChangeNotifier {
   bool _useNativeAudioPlayer = false;
   int _nativePlaybackGeneration = 0;
   String? _nativeWinningClient;
-  bool _nativeRetriedStreamError = false;
+  int _nativeErrorRetryCount = 0;
+  bool _nativeHotRecoveryInFlight = false;
+  bool _nativeWasPlayingBeforeError = false;
+  int _nativeLastKnownPositionMs = 0;
+  final List<String> _nativeExcludedClientsForTrack = <String>[];
   bool _nativeNeedsReloadOnPlay = false;
   AudioCodec? _nativeActiveCodec;
   AudioQuality? _nativeActiveQuality;
@@ -112,6 +121,15 @@ class FlumusicController extends ChangeNotifier {
   Set<TrackId> _favoriteIds = <TrackId>{};
   List<Playlist> _playlists = <Playlist>[];
   List<Track> _recentHistory = <Track>[];
+  HomeFeed? _homeFeed;
+  bool _isLoadingHomeFeed = false;
+  int _homeFeedGeneration = 0;
+  YouTubeAuthStatus _youtubeAuthStatus = const YouTubeAuthStatus(
+    signedIn: false,
+    hasSapisid: false,
+    cookieCount: 0,
+  );
+  bool _isUpdatingYouTubeAuth = false;
 
   String _searchQuery = '';
   SearchFilter _searchFilter = SearchFilter.all;
@@ -246,6 +264,10 @@ class FlumusicController extends ChangeNotifier {
   List<Track> get favorites => _favorites;
   List<Playlist> get playlists => _playlists;
   List<Track> get recentHistory => _recentHistory;
+  HomeFeed? get homeFeed => _homeFeed;
+  bool get isLoadingHomeFeed => _isLoadingHomeFeed;
+  YouTubeAuthStatus get youtubeAuthStatus => _youtubeAuthStatus;
+  bool get isUpdatingYouTubeAuth => _isUpdatingYouTubeAuth;
 
   Track? get quickResumeTrack =>
       _playbackState.currentTrack ??
@@ -449,12 +471,21 @@ class FlumusicController extends ChangeNotifier {
       },
     );
 
+    try {
+      _youtubeAuthStatus = await _gateway.getYouTubeAuthStatus();
+    } catch (error) {
+      debugPrint(
+        '[Flumusic] getYouTubeAuthStatus failed: ${sanitizeErrorForLog(error)}',
+      );
+    }
+
     await Future.wait<void>(<Future<void>>[
       refreshLibrary(),
       if (_useNativeAudioPlayer) _refreshQueue() else _refreshPlaybackSnapshot(),
     ]);
 
     unawaited(_clearExpiredLyricsInBackground());
+    unawaited(refreshHomeFeed());
 
     _isInitialized = true;
     _safeNotify();
@@ -685,14 +716,20 @@ class FlumusicController extends ChangeNotifier {
     required int startPositionMs,
     List<String> excludeClients = const <String>[],
     bool isRetry = false,
+    bool resetPlayerBeforeLoad = false,
+    bool autoPlay = true,
     bool checkAutoplay = true,
   }) async {
     final int gen = ++_nativePlaybackGeneration;
     final int safeStartMs = startPositionMs < 0 ? 0 : startPositionMs;
 
     if (!isRetry) {
-      _nativeRetriedStreamError = false;
+      _nativeErrorRetryCount = 0;
+      _nativeExcludedClientsForTrack.clear();
+      _nativeHotRecoveryInFlight = false;
       _nativeNeedsReloadOnPlay = false;
+      _nativeWasPlayingBeforeError = autoPlay;
+      _nativeLastKnownPositionMs = safeStartMs;
       _nativeWinningClient = null;
       _nativeActiveCodec = null;
       _nativeActiveQuality = null;
@@ -718,7 +755,24 @@ class FlumusicController extends ChangeNotifier {
       checkAutoplay: checkAutoplay,
     );
 
+    if (resetPlayerBeforeLoad) {
+      _nativeHotRecoveryInFlight = true;
+    }
+
     try {
+      if (resetPlayerBeforeLoad) {
+        try {
+          await _audioPlayer.stop();
+        } catch (error) {
+          debugPrint(
+            '[Flumusic] native stop before reload failed: ${sanitizeErrorForLog(error)}',
+          );
+        }
+        if (_disposed || gen != _nativePlaybackGeneration) {
+          return false;
+        }
+      }
+
       final ResolvedStreamSource resolved = await _gateway.resolveStreamSource(
         trackId: track.id,
         mode: mode,
@@ -739,6 +793,7 @@ class FlumusicController extends ChangeNotifier {
         startPositionMs: safeStartMs,
         metadata: track,
         mimeType: resolved.mimeType,
+        autoPlay: autoPlay,
       );
       return true;
     } catch (error) {
@@ -769,6 +824,10 @@ class FlumusicController extends ChangeNotifier {
         checkAutoplay: false,
       );
       return false;
+    } finally {
+      if (resetPlayerBeforeLoad && gen == _nativePlaybackGeneration) {
+        _nativeHotRecoveryInFlight = false;
+      }
     }
   }
 
@@ -781,7 +840,8 @@ class FlumusicController extends ChangeNotifier {
     }
     final int? httpCode = event.httpStatusCode;
     if (httpCode != null &&
-        (httpCode == 403 ||
+        (httpCode == 400 ||
+            httpCode == 403 ||
             httpCode == 404 ||
             httpCode == 408 ||
             httpCode == 410 ||
@@ -792,51 +852,223 @@ class FlumusicController extends ChangeNotifier {
     final String? code = event.errorCode?.toUpperCase();
     if (code != null &&
         (code.startsWith('ERROR_CODE_IO_') ||
-            code.startsWith('ERROR_CODE_PARSING_'))) {
+            code.startsWith('ERROR_CODE_PARSING_') ||
+            code.startsWith('ERROR_CODE_DECODER_') ||
+            code.startsWith('ERROR_CODE_AUDIO_TRACK_') ||
+            code == 'ERROR_CODE_TIMEOUT' ||
+            code == 'ERROR_CODE_UNSPECIFIED' ||
+            code == 'ERROR_CODE_REMOTE_ERROR')) {
       return true;
     }
     final String? msg = event.errorMessage?.toUpperCase();
     if (msg != null &&
-        (msg.contains('HTTP 403') ||
+        (msg.contains('HTTP 400') ||
+            msg.contains('HTTP 403') ||
             msg.contains('HTTP 410') ||
             msg.contains('ERROR_CODE_IO_') ||
-            msg.contains('ERROR_CODE_PARSING_'))) {
+            msg.contains('ERROR_CODE_PARSING_') ||
+            msg.contains('ERROR_CODE_DECODER_') ||
+            msg.contains('ERROR_CODE_AUDIO_TRACK_') ||
+            msg.contains('AUDIO PLAYBACK ERROR'))) {
       return true;
     }
     return false;
   }
 
-  List<String> _excludeClientsForRetry(NativeAudioPlayerEvent event) {
+  void _recordExcludedClientForError(NativeAudioPlayerEvent event) {
     final int? httpCode = event.httpStatusCode;
-    if ((httpCode == 403 || httpCode == 410) && _nativeWinningClient != null) {
-      return <String>[_nativeWinningClient!];
+    final String? winning = _nativeWinningClient;
+    if ((httpCode == 400 || httpCode == 403 || httpCode == 410) &&
+        winning != null &&
+        !_nativeExcludedClientsForTrack.contains(winning)) {
+      _nativeExcludedClientsForTrack.add(winning);
     }
-    return const <String>[];
+  }
+
+  int _resolveNativeResumePositionMs(NativeAudioPlayerEvent? event) {
+    if (event != null && event.positionMs > 0) {
+      return event.positionMs;
+    }
+    if (_nativeLastKnownPositionMs > 0) {
+      return _nativeLastKnownPositionMs;
+    }
+    return _playbackState.positionMs.toInt();
+  }
+
+  Future<bool> _recoverNativePlaybackHot({
+    required Track track,
+    required NativeAudioPlayerEvent triggerEvent,
+    required int resumePosMs,
+    required bool shouldResumePlaying,
+  }) async {
+    if (_disposed || _nativeHotRecoveryInFlight) {
+      return false;
+    }
+    if (_nativeErrorRetryCount >= kMaxNativeErrorRetries) {
+      return false;
+    }
+
+    _nativeHotRecoveryInFlight = true;
+    _nativeNeedsReloadOnPlay = false;
+    _recordExcludedClientForError(triggerEvent);
+
+    final int gen = ++_nativePlaybackGeneration;
+    final int safeResumePosMs = resumePosMs < 0 ? 0 : resumePosMs;
+    final BigInt initialDurationMs = _playbackState.durationMs > BigInt.zero
+        ? _playbackState.durationMs
+        : track.durationMs;
+
+    _handlePlaybackStateUpdate(
+      _buildNativePlaybackState(
+        status: PlaybackStatus.buffering,
+        currentTrack: track,
+        positionMs: BigInt.from(safeResumePosMs),
+        bufferedMs: BigInt.zero,
+        durationMs: initialDurationMs,
+        activeCodec: _nativeActiveCodec,
+        activeQuality: _nativeActiveQuality,
+      ),
+      checkAutoplay: false,
+    );
+
+    Object? lastFailure;
+    try {
+      while (_nativeErrorRetryCount < kMaxNativeErrorRetries) {
+        _nativeErrorRetryCount++;
+        final int attempt = _nativeErrorRetryCount;
+
+        try {
+          await _audioPlayer.stop();
+        } catch (error) {
+          debugPrint(
+            '[Flumusic] native hot recovery stop() failed (attempt $attempt): '
+            '${sanitizeErrorForLog(error)}',
+          );
+        }
+
+        if (_disposed || gen != _nativePlaybackGeneration) {
+          return false;
+        }
+
+        if (_nativeRetryBaseDelay > Duration.zero) {
+          await Future<void>.delayed(_nativeRetryBaseDelay * attempt);
+        }
+
+        if (_disposed || gen != _nativePlaybackGeneration) {
+          return false;
+        }
+
+        try {
+          final ResolvedStreamSource resolved =
+              await _gateway.resolveStreamSource(
+            trackId: track.id,
+            mode: _activeMediaMode,
+            excludeClients:
+                List<String>.unmodifiable(_nativeExcludedClientsForTrack),
+          );
+          if (_disposed || gen != _nativePlaybackGeneration) {
+            return false;
+          }
+
+          _nativeWinningClient = resolved.winningClient;
+          _nativeActiveCodec = resolved.codec;
+          _nativeActiveQuality = resolved.quality;
+          _nativeErrorMessage = null;
+
+          await _audioPlayer.loadAndPlay(
+            url: resolved.url,
+            headers: _headersToMap(resolved.headers),
+            startPositionMs: safeResumePosMs,
+            metadata: track,
+            mimeType: resolved.mimeType,
+            autoPlay: shouldResumePlaying,
+          );
+          return true;
+        } catch (error) {
+          lastFailure = error;
+          debugPrint(
+            '[Flumusic] native hot recovery attempt $attempt/$kMaxNativeErrorRetries '
+            'failed: ${sanitizeErrorForLog(error)}',
+          );
+          if (_disposed || gen != _nativePlaybackGeneration) {
+            return false;
+          }
+        }
+      }
+
+      if (_disposed || gen != _nativePlaybackGeneration) {
+        return false;
+      }
+
+      _nativeErrorMessage = (triggerEvent.httpStatusCode == 403 ||
+              triggerEvent.httpStatusCode == 410)
+          ? formatPlaybackErrorKind(PlaybackErrorKind.streamExpired)
+          : (lastFailure != null
+              ? formatPlaybackError(
+                  lastFailure,
+                  fallback: triggerEvent.errorMessage ??
+                      defaultPlaybackErrorMessage,
+                )
+              : (triggerEvent.errorMessage ?? defaultPlaybackErrorMessage));
+
+      _handlePlaybackStateUpdate(
+        _buildNativePlaybackState(
+          status: PlaybackStatus.error,
+          currentTrack: track,
+          positionMs: BigInt.from(safeResumePosMs),
+          bufferedMs: BigInt.zero,
+          durationMs: initialDurationMs,
+          activeCodec: _nativeActiveCodec,
+          activeQuality: _nativeActiveQuality,
+        ),
+        checkAutoplay: false,
+      );
+      return false;
+    } finally {
+      if (gen == _nativePlaybackGeneration) {
+        _nativeHotRecoveryInFlight = false;
+      }
+    }
   }
 
   void _handleNativeAudioEvent(NativeAudioPlayerEvent event) {
     if (_disposed) return;
 
+    if (_nativeHotRecoveryInFlight && event.status == PlaybackStatus.idle) {
+      return;
+    }
+
     final Track? currentTrack = _playbackState.currentTrack;
     final PlaybackStatus prevStatus = _playbackState.status;
 
-    if (_isRecoverableNativeStreamError(event) &&
-        !_nativeRetriedStreamError &&
+    if (event.positionMs > 0) {
+      _nativeLastKnownPositionMs = event.positionMs;
+    }
+
+    if (event.status == PlaybackStatus.playing ||
+        event.status == PlaybackStatus.loading ||
+        event.status == PlaybackStatus.buffering) {
+      _nativeWasPlayingBeforeError = true;
+    } else if (event.status == PlaybackStatus.paused) {
+      _nativeWasPlayingBeforeError = false;
+    }
+
+    if (event.status == PlaybackStatus.error &&
+        _isRecoverableNativeStreamError(event) &&
+        !_nativeHotRecoveryInFlight &&
+        _nativeErrorRetryCount < kMaxNativeErrorRetries &&
         currentTrack != null) {
-      _nativeRetriedStreamError = true;
-      _nativeNeedsReloadOnPlay = false;
-      final List<String> exclude = _excludeClientsForRetry(event);
-      final int resumePosMs = event.positionMs > 0
-          ? event.positionMs
-          : _playbackState.positionMs.toInt();
+      final int resumePosMs = _resolveNativeResumePositionMs(event);
+      final bool shouldResumePlaying = _nativeWasPlayingBeforeError ||
+          prevStatus == PlaybackStatus.playing ||
+          prevStatus == PlaybackStatus.loading ||
+          prevStatus == PlaybackStatus.buffering;
       unawaited(
-        _nativeResolveAndLoad(
+        _recoverNativePlaybackHot(
           track: currentTrack,
-          mode: _activeMediaMode,
-          startPositionMs: resumePosMs,
-          excludeClients: exclude,
-          isRetry: true,
-          checkAutoplay: false,
+          triggerEvent: event,
+          resumePosMs: resumePosMs,
+          shouldResumePlaying: shouldResumePlaying,
         ),
       );
       return;
@@ -849,7 +1081,8 @@ class FlumusicController extends ChangeNotifier {
               : (event.errorMessage ?? defaultPlaybackErrorMessage);
     } else if (event.status == PlaybackStatus.playing) {
       _nativeErrorMessage = null;
-      _nativeRetriedStreamError = false;
+      _nativeErrorRetryCount = 0;
+      _nativeExcludedClientsForTrack.clear();
       _nativeNeedsReloadOnPlay = false;
     }
 
@@ -859,10 +1092,16 @@ class FlumusicController extends ChangeNotifier {
             ? _playbackState.durationMs
             : (currentTrack?.durationMs ?? BigInt.zero));
 
+    final int effectivePositionMs = event.status == PlaybackStatus.error &&
+            event.positionMs == 0 &&
+            _nativeLastKnownPositionMs > 0
+        ? _nativeLastKnownPositionMs
+        : event.positionMs;
+
     final PlaybackState nextState = _buildNativePlaybackState(
       status: event.status,
       currentTrack: currentTrack,
-      positionMs: BigInt.from(event.positionMs),
+      positionMs: BigInt.from(effectivePositionMs),
       bufferedMs: BigInt.from(event.bufferedMs),
       durationMs: effectiveDurationMs,
       activeCodec: _nativeActiveCodec,
@@ -886,9 +1125,8 @@ class FlumusicController extends ChangeNotifier {
   /// when the app returns to the foreground (`AppLifecycleState.resumed`).
   ///
   /// If the native bridge lost its loaded media or hit a recoverable/expired-URL
-  /// error while backgrounded, performs a single automatic re-resolution when
-  /// playback was active, or marks the track for clean re-resolution on the
-  /// next `play()` when paused.
+  /// error while backgrounded, runs hot recovery when playback was active, or
+  /// marks the track for clean re-resolution on the next `play()` when paused.
   Future<void> onAppResumed() async {
     if (_disposed || !_useNativeAudioPlayer) {
       return;
@@ -914,19 +1152,15 @@ class FlumusicController extends ChangeNotifier {
             _playbackState.status == PlaybackStatus.loading;
 
     if (lostMedia || recoverableError) {
-      final int resumePosMs = nativeState.positionMs > 0
-          ? nativeState.positionMs
-          : _playbackState.positionMs.toInt();
-      if (wasActive && !_nativeRetriedStreamError) {
-        _nativeRetriedStreamError = true;
-        _nativeNeedsReloadOnPlay = false;
-        await _nativeResolveAndLoad(
+      final int resumePosMs = _resolveNativeResumePositionMs(nativeState);
+      if (wasActive &&
+          !_nativeHotRecoveryInFlight &&
+          _nativeErrorRetryCount < kMaxNativeErrorRetries) {
+        await _recoverNativePlaybackHot(
           track: currentTrack,
-          mode: _activeMediaMode,
-          startPositionMs: resumePosMs,
-          excludeClients: _excludeClientsForRetry(nativeState),
-          isRetry: true,
-          checkAutoplay: false,
+          triggerEvent: nativeState,
+          resumePosMs: resumePosMs,
+          shouldResumePlaying: true,
         );
         return;
       }
@@ -1083,7 +1317,10 @@ class FlumusicController extends ChangeNotifier {
       _libraryState = (_favorites.isEmpty && _playlists.isEmpty)
           ? FlumusicViewState.empty
           : FlumusicViewState.active;
-      _homeState = (_recentHistory.isEmpty && _favorites.isEmpty && _playlists.isEmpty)
+      _homeState = (_recentHistory.isEmpty &&
+              _favorites.isEmpty &&
+              _playlists.isEmpty &&
+              !_hasHomeFeedContent(_homeFeed))
           ? FlumusicViewState.empty
           : FlumusicViewState.active;
     } catch (error) {
@@ -1099,6 +1336,104 @@ class FlumusicController extends ChangeNotifier {
 
     await _refreshQueue();
     _safeNotify();
+  }
+
+  static bool _hasHomeFeedContent(HomeFeed? feed) {
+    if (feed == null) return false;
+    return feed.basedOnTracks.isNotEmpty ||
+        feed.trendingTracks.isNotEmpty ||
+        feed.recommendedCollections.isNotEmpty ||
+        feed.userPlaylists.isNotEmpty;
+  }
+
+  String _detectRegionCountryCode() {
+    try {
+      final String? code = PlatformDispatcher.instance.locale.countryCode;
+      if (code != null && code.trim().length == 2) {
+        return code.trim().toUpperCase();
+      }
+    } catch (_) {}
+    return 'PE';
+  }
+
+  /// Loads YouTube Music Home recommendations in the background with silent
+  /// offline/error handling so `Recently Played` is never blocked.
+  Future<void> refreshHomeFeed({
+    String? countryCode,
+    bool forceRefresh = false,
+  }) async {
+    if (_disposed) return;
+    final int gen = ++_homeFeedGeneration;
+    _isLoadingHomeFeed = true;
+    bool changed = false;
+    try {
+      final String region =
+          (countryCode != null && countryCode.trim().length == 2)
+              ? countryCode.trim().toUpperCase()
+              : _detectRegionCountryCode();
+      final HomeFeed feed = await _gateway.fetchHomeFeed(
+        countryCode: region,
+        forceRefresh: forceRefresh,
+      );
+      if (_disposed || gen != _homeFeedGeneration) {
+        return;
+      }
+      final bool hadContent = _hasHomeFeedContent(_homeFeed);
+      final bool hasContent = _hasHomeFeedContent(feed);
+      if (_homeFeed != feed && (hadContent || hasContent)) {
+        _homeFeed = feed;
+        changed = true;
+      }
+      if (hasContent && _homeState == FlumusicViewState.empty) {
+        _homeState = FlumusicViewState.active;
+        _homeErrorMessage = null;
+        changed = true;
+      }
+    } catch (error) {
+      debugPrint(
+        '[Flumusic] refreshHomeFeed failed silently: ${sanitizeErrorForLog(error)}',
+      );
+    } finally {
+      if (!_disposed && gen == _homeFeedGeneration) {
+        _isLoadingHomeFeed = false;
+        if (changed) {
+          _safeNotify();
+        }
+      }
+    }
+  }
+
+  /// Validates and stores optional YouTube Music session cookies without
+  /// logging raw credentials, then refreshes personalized Home sections.
+  Future<YouTubeAuthStatus> saveYouTubeAuthCookies(String rawCookies) async {
+    _isUpdatingYouTubeAuth = true;
+    _safeNotify();
+    try {
+      final YouTubeAuthStatus status =
+          await _gateway.setYouTubeAuthCookies(rawCookies: rawCookies);
+      _youtubeAuthStatus = status;
+      unawaited(refreshHomeFeed(forceRefresh: true));
+      return status;
+    } finally {
+      _isUpdatingYouTubeAuth = false;
+      _safeNotify();
+    }
+  }
+
+  /// Clears stored YouTube Music session cookies and immediately returns to
+  /// anonymous mode without restarting the app.
+  Future<YouTubeAuthStatus> clearYouTubeAuthCookies() async {
+    _isUpdatingYouTubeAuth = true;
+    _safeNotify();
+    try {
+      final YouTubeAuthStatus status = await _gateway.clearYouTubeAuthCookies();
+      _youtubeAuthStatus = status;
+      unawaited(refreshHomeFeed(forceRefresh: true));
+      return status;
+    } finally {
+      _isUpdatingYouTubeAuth = false;
+      _safeNotify();
+    }
   }
 
   Future<void> _refreshQueue() async {
@@ -1404,7 +1739,9 @@ class FlumusicController extends ChangeNotifier {
         }
 
         _nativeWinningClient = resolved.winningClient;
-        _nativeRetriedStreamError = false;
+        _nativeErrorRetryCount = 0;
+        _nativeExcludedClientsForTrack.clear();
+        _nativeHotRecoveryInFlight = false;
         _nativeNeedsReloadOnPlay = false;
         _nativeActiveCodec = resolved.codec;
         _nativeActiveQuality = resolved.quality;
@@ -1493,13 +1830,18 @@ class FlumusicController extends ChangeNotifier {
     if (_useNativeAudioPlayer) {
       final PlaybackStatus status = _playbackState.status;
       final Track? current = _playbackState.currentTrack;
+      _nativeWasPlayingBeforeError = true;
       if (current != null) {
-        final int startPosMs =
-            status == PlaybackStatus.ended ? 0 : _playbackState.positionMs.toInt();
+        final int startPosMs = status == PlaybackStatus.ended
+            ? 0
+            : (_playbackState.positionMs > BigInt.zero
+                ? _playbackState.positionMs.toInt()
+                : _nativeLastKnownPositionMs);
         bool needsResolve = status == PlaybackStatus.error ||
             status == PlaybackStatus.ended ||
             status == PlaybackStatus.idle ||
             _nativeNeedsReloadOnPlay;
+        bool shouldResetPlayer = status == PlaybackStatus.error;
         if (!needsResolve && status == PlaybackStatus.paused) {
           final NativeAudioPlayerEvent? nativeState =
               await _audioPlayer.getState();
@@ -1511,6 +1853,9 @@ class FlumusicController extends ChangeNotifier {
                   nativeState.status == PlaybackStatus.idle ||
                   nativeState.status == PlaybackStatus.error)) {
             needsResolve = true;
+            if (nativeState.status == PlaybackStatus.error) {
+              shouldResetPlayer = true;
+            }
           }
         }
         if (needsResolve) {
@@ -1519,6 +1864,8 @@ class FlumusicController extends ChangeNotifier {
             track: current,
             mode: _activeMediaMode,
             startPositionMs: startPosMs,
+            resetPlayerBeforeLoad: shouldResetPlayer,
+            autoPlay: true,
             checkAutoplay: false,
           );
           return;
@@ -1533,6 +1880,7 @@ class FlumusicController extends ChangeNotifier {
 
   Future<void> pause() async {
     if (_useNativeAudioPlayer) {
+      _nativeWasPlayingBeforeError = false;
       await _audioPlayer.pause();
       return;
     }
@@ -1610,6 +1958,7 @@ class FlumusicController extends ChangeNotifier {
               ? _playbackState.durationMs
               : positionMs);
       _playbackDiscontinuity++;
+      _nativeLastKnownPositionMs = clamped.toInt();
       _handlePlaybackStateUpdate(
         _buildNativePlaybackState(
           status: _playbackState.status,

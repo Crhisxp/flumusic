@@ -131,6 +131,35 @@ pub trait MetadataSyncProvider: Send + Sync {
     ) -> Result<Option<Option<String>>, PlaybackError> {
         Ok(None)
     }
+
+    // Optional YouTube Music session cookies (app-private storage; never logged)
+    fn save_youtube_auth_cookies(&self, _cookie_header: &str) -> Result<(), PlaybackError> {
+        Ok(())
+    }
+    fn load_youtube_auth_cookies(&self) -> Result<Option<String>, PlaybackError> {
+        Ok(None)
+    }
+    fn clear_youtube_auth_cookies(&self) -> Result<(), PlaybackError> {
+        Ok(())
+    }
+
+    // Home feed offline/TTL cache
+    fn save_home_feed_cache(
+        &self,
+        _cache_key: &str,
+        _payload_json: &str,
+        _cached_at_epoch_ms: u64,
+        _ttl_ms: u64,
+    ) -> Result<(), PlaybackError> {
+        Ok(())
+    }
+    fn load_home_feed_cache(
+        &self,
+        _cache_key: &str,
+        _now_epoch_ms: u64,
+    ) -> Result<Option<String>, PlaybackError> {
+        Ok(None)
+    }
 }
 
 #[cfg(test)]

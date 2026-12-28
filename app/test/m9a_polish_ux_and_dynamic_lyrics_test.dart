@@ -175,6 +175,42 @@ class _FakeGateway implements FlumusicGateway {
       );
 
   @override
+  Future<HomeFeed> fetchHomeFeed({
+    String? countryCode,
+    bool forceRefresh = false,
+  }) async =>
+      const HomeFeed(
+        countryCode: 'PE',
+        personalized: false,
+        basedOnTracks: <Track>[],
+        trendingTracks: <Track>[],
+        recommendedCollections: <HomePlaylistItem>[],
+        userPlaylists: <HomePlaylistItem>[],
+      );
+
+  @override
+  Future<YouTubeAuthStatus> setYouTubeAuthCookies({
+    required String rawCookies,
+  }) async =>
+      const YouTubeAuthStatus(signedIn: true, hasSapisid: true, cookieCount: 1);
+
+  @override
+  Future<YouTubeAuthStatus> clearYouTubeAuthCookies() async =>
+      const YouTubeAuthStatus(
+        signedIn: false,
+        hasSapisid: false,
+        cookieCount: 0,
+      );
+
+  @override
+  Future<YouTubeAuthStatus> getYouTubeAuthStatus() async =>
+      const YouTubeAuthStatus(
+        signedIn: false,
+        hasSapisid: false,
+        cookieCount: 0,
+      );
+
+  @override
   Future<List<MusicGenreCategory>> listMusicGenres() async =>
       const <MusicGenreCategory>[];
 
@@ -719,7 +755,7 @@ void main() {
     );
 
     testWidgets(
-      'SettingsScreen expone toggles de Estilo visual (Liquid Glass / Sólido oscuro) y Fondo de letras (Dinámico / Estático)',
+      'SettingsScreen expone toggles de Estilo visual (Ultra / Estándar / Sólido oscuro) y Fondo de letras (Dinámico / Estático)',
       (WidgetTester tester) async {
         final List<FlumusicVisualStyle> styles = <FlumusicVisualStyle>[];
         final List<bool> dynamicBgValues = <bool>[];
@@ -728,7 +764,7 @@ void main() {
           _wrapApp(
             SettingsScreen(
               state: FlumusicViewState.active,
-              initialVisualStyle: FlumusicVisualStyle.liquidGlass,
+              initialVisualStyle: FlumusicVisualStyle.ultra,
               initialDynamicLyricsBackground: true,
               onVisualStyleChanged: styles.add,
               onDynamicLyricsBackgroundChanged: dynamicBgValues.add,
@@ -745,8 +781,9 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text('Estilo visual'), findsOneWidget);
-        expect(find.text('Liquid Glass'), findsOneWidget);
-        expect(find.text('Sólido oscuro'), findsOneWidget);
+        expect(find.text('Ultra · Liquid Glass'), findsOneWidget);
+        expect(find.text('Estándar · Blur ligero'), findsOneWidget);
+        expect(find.text('Sólido oscuro · Bajo consumo'), findsOneWidget);
 
         await tester.tap(darkSolidFinder);
         await tester.pumpAndSettle();
@@ -785,10 +822,10 @@ void main() {
         storageDirectory: tempDir,
       );
       await service1.initialize();
-      expect(service1.visualStyle, FlumusicVisualStyle.liquidGlass);
+      expect(service1.visualStyle, FlumusicVisualStyle.ultra);
       expect(service1.dynamicLyricsBackground, isTrue);
 
-      await service1.setVisualStyle(FlumusicVisualStyle.darkSolid);
+      await service1.setVisualStyle(FlumusicVisualStyle.standard);
       await service1.setDynamicLyricsBackground(false);
       service1.dispose();
 
@@ -798,37 +835,50 @@ void main() {
       addTearDown(service2.dispose);
       await service2.initialize();
 
-      expect(service2.visualStyle, FlumusicVisualStyle.darkSolid);
+      expect(service2.visualStyle, FlumusicVisualStyle.standard);
       expect(service2.dynamicLyricsBackground, isFalse);
     });
 
     testWidgets(
-      'GlassSurface aplica gradiente especular hairline en Liquid Glass y sólido en Sólido oscuro sin BackdropFilter',
+      'GlassSurface aplica superficie tonal limpia en contenido (none) y bisel óptico en flotantes (regular) sin BackdropFilter en listas',
       (WidgetTester tester) async {
         await tester.pumpWidget(
           _wrapApp(
             const FlumusicVisualStyleScope(
-              style: FlumusicVisualStyle.liquidGlass,
+              style: FlumusicVisualStyle.ultra,
               child: GlassSurface(
                 useBlur: false,
-                child: Text('Glass Card'),
+                variant: GlassSurfaceVariant.none,
+                child: Text('Content Card'),
               ),
             ),
           ),
         );
 
         expect(find.byType(BackdropFilter), findsNothing);
-        Container container = tester.widget<Container>(
-          find
-              .descendant(
-                of: find.byType(GlassSurface),
-                matching: find.byType(Container),
-              )
-              .first,
+        expect(
+          find.byKey(const ValueKey<String>('liquid_glass_optical_rim')),
+          findsNothing,
         );
-        BoxDecoration decoration = container.decoration! as BoxDecoration;
-        expect(decoration.gradient, isA<LinearGradient>());
-        expect((decoration.border! as Border).top.width, 0.75);
+
+        await tester.pumpWidget(
+          _wrapApp(
+            const FlumusicVisualStyleScope(
+              style: FlumusicVisualStyle.ultra,
+              child: GlassSurface(
+                useBlur: false,
+                variant: GlassSurfaceVariant.regular,
+                child: Text('Floating Bar'),
+              ),
+            ),
+          ),
+        );
+
+        expect(find.byType(BackdropFilter), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey<String>('liquid_glass_optical_rim')),
+          findsOneWidget,
+        );
 
         await tester.pumpWidget(
           _wrapApp(
@@ -843,7 +893,11 @@ void main() {
         );
 
         expect(find.byType(BackdropFilter), findsNothing);
-        container = tester.widget<Container>(
+        expect(
+          find.byKey(const ValueKey<String>('liquid_glass_optical_rim')),
+          findsNothing,
+        );
+        final Container container = tester.widget<Container>(
           find
               .descendant(
                 of: find.byType(GlassSurface),
@@ -851,14 +905,14 @@ void main() {
               )
               .first,
         );
-        decoration = container.decoration! as BoxDecoration;
+        final BoxDecoration decoration = container.decoration! as BoxDecoration;
         expect(decoration.gradient, isNull);
         expect(decoration.color, isNotNull);
       },
     );
 
     testWidgets(
-      'NowPlayingScreen, SyncedLyricsScreen y MiniPlayer muestran Play/Pause sin círculo e iconos Cupertino consistentes sin BackdropFilter',
+      'NowPlayingScreen, SyncedLyricsScreen y MiniPlayer muestran Play/Pause sin círculo e iconos Cupertino consistentes',
       (WidgetTester tester) async {
         await tester.pumpWidget(
           _wrapApp(
@@ -882,7 +936,7 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(find.byType(BackdropFilter), findsNothing);
+        expect(find.byType(BackdropFilter), findsWidgets);
         expect(find.byIcon(FlumusicTransportIcons.previous), findsOneWidget);
         expect(find.byIcon(FlumusicTransportIcons.next), findsOneWidget);
         expect(find.byIcon(FlumusicTransportIcons.pause), findsOneWidget);
@@ -916,7 +970,7 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(find.byType(BackdropFilter), findsNothing);
+        expect(find.byType(BackdropFilter), findsOneWidget);
         expect(find.byIcon(FlumusicTransportIcons.pause), findsOneWidget);
         final Finder miniPlayPause = find.byKey(
           const ValueKey<String>('mini_player_play_pause_button'),
@@ -992,7 +1046,7 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(controller.visualStyle, FlumusicVisualStyle.liquidGlass);
+        expect(controller.visualStyle, FlumusicVisualStyle.ultra);
         expect(controller.dynamicLyricsBackground, isTrue);
 
         await tester.tap(find.byIcon(Icons.settings_rounded));

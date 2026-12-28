@@ -3,9 +3,17 @@ import 'dart:io';
 
 import 'package:flutter/widgets.dart';
 
-/// Visual surface style selectable in Settings.
+/// Three-tier visual surface style selectable in Settings:
+/// - [ultra]: Full Liquid Glass (`BackdropFilter` + saturation + 45° `BlendMode.plus`
+///   optical rim + clipped outer shadow on floating `regular` and `clear` chrome).
+/// - [standard]: Light Gaussian blur (`sigma: 6.0`) only on primary floating chrome
+///   (`MiniPlayer` & bottom dock); soft hairline bevel without `BackdropFilter` on
+///   secondary controls in `NowPlayingScreen`.
+/// - [darkSolid]: Zero `BackdropFilter`, zero specular rim `CustomPainter`, opaque
+///   high-contrast dark surfaces for lowest GPU & battery usage.
 enum FlumusicVisualStyle {
-  liquidGlass('liquid_glass', 'Liquid Glass'),
+  ultra('ultra', 'Ultra'),
+  standard('standard', 'Estándar'),
   darkSolid('dark_solid', 'Sólido oscuro');
 
   const FlumusicVisualStyle(this.storageKey, this.label);
@@ -13,20 +21,31 @@ enum FlumusicVisualStyle {
   final String storageKey;
   final String label;
 
+  /// Whether this style enables translucent glass chrome (either [ultra] or [standard]).
+  bool get usesGlass => this != FlumusicVisualStyle.darkSolid;
+
   static FlumusicVisualStyle fromStorageKey(Object? raw) {
-    if (raw is String && raw == FlumusicVisualStyle.darkSolid.storageKey) {
-      return FlumusicVisualStyle.darkSolid;
+    if (raw is String) {
+      switch (raw) {
+        case 'ultra':
+        case 'liquid_glass': // Legacy v0.2/M9-A storage key migration.
+          return FlumusicVisualStyle.ultra;
+        case 'standard':
+          return FlumusicVisualStyle.standard;
+        case 'dark_solid':
+          return FlumusicVisualStyle.darkSolid;
+      }
     }
-    return FlumusicVisualStyle.liquidGlass;
+    return FlumusicVisualStyle.ultra;
   }
 }
 
-/// Manages persisted lightweight visual preferences (`Liquid Glass` vs
-/// `Sólido oscuro`, and dynamic vs static lyrics background).
+/// Manages persisted lightweight visual preferences ([FlumusicVisualStyle] and
+/// dynamic vs static lyrics background).
 class VisualPreferencesService extends ChangeNotifier {
   VisualPreferencesService({
     Directory? storageDirectory,
-    FlumusicVisualStyle initialVisualStyle = FlumusicVisualStyle.liquidGlass,
+    FlumusicVisualStyle initialVisualStyle = FlumusicVisualStyle.ultra,
     bool initialDynamicLyricsBackground = true,
   })  : _baseDirectory = storageDirectory,
         _visualStyle = initialVisualStyle,
@@ -122,8 +141,8 @@ class VisualPreferencesService extends ChangeNotifier {
 }
 
 /// Propagates the active [FlumusicVisualStyle] down the widget tree so all
-/// [GlassSurface] containers and cards switch cleanly between Liquid Glass and
-/// Dark Solid without extra plumbing.
+/// [GlassSurface] containers and floating chrome switch cleanly between
+/// Ultra, Standard, and Dark Solid without extra plumbing.
 class FlumusicVisualStyleScope extends InheritedWidget {
   const FlumusicVisualStyleScope({
     super.key,
@@ -136,7 +155,7 @@ class FlumusicVisualStyleScope extends InheritedWidget {
   static FlumusicVisualStyle of(BuildContext context) {
     final FlumusicVisualStyleScope? scope =
         context.dependOnInheritedWidgetOfExactType<FlumusicVisualStyleScope>();
-    return scope?.style ?? FlumusicVisualStyle.liquidGlass;
+    return scope?.style ?? FlumusicVisualStyle.ultra;
   }
 
   @override

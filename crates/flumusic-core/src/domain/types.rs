@@ -325,6 +325,37 @@ pub struct GenreBrowseResult {
     pub used_fallback_search: bool,
 }
 
+/// Safe, non-secret status of the optional YouTube Music cookie session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct YouTubeAuthStatus {
+    pub signed_in: bool,
+    pub has_sapisid: bool,
+    pub cookie_count: u32,
+}
+
+/// Album or playlist recommendation card displayed in the Home feed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HomePlaylistItem {
+    pub browse_id: String,
+    pub playlist_id: Option<String>,
+    pub title: String,
+    pub subtitle: String,
+    pub artwork_url: Option<String>,
+    pub is_album: bool,
+}
+
+/// Aggregated Home screen recommendation sections resolved from YouTube Music.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HomeFeed {
+    pub country_code: String,
+    pub personalized: bool,
+    pub based_on_seed_title: Option<String>,
+    pub based_on_tracks: Vec<Track>,
+    pub trending_tracks: Vec<Track>,
+    pub recommended_collections: Vec<HomePlaylistItem>,
+    pub user_playlists: Vec<HomePlaylistItem>,
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;

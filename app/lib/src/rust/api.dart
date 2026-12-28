@@ -71,10 +71,32 @@ Future<MusicSearchResult> searchMusic(
         {required String query, required MusicSearchFilter filter}) =>
     RustLib.instance.api.crateApiSearchMusic(query: query, filter: filter);
 
-/// Fetches album metadata and ordered track list via InnerTube `WEB_REMIX` `/browse`
-/// using the runtime's in-memory TTL cache without holding the runtime mutex across network I/O.
+/// Fetches album or playlist metadata and ordered track list via InnerTube `WEB_REMIX` `/browse`
+/// using the runtime's in-memory TTL cache (and active YouTube Music cookies if signed in)
+/// without holding the runtime mutex across network I/O.
 Future<AlbumDetail> fetchAlbumDetail({required String browseId}) =>
     RustLib.instance.api.crateApiFetchAlbumDetail(browseId: browseId);
+
+/// Fetches aggregated YouTube Music Home recommendations (`Basado en lo que escuchas`,
+/// `Top del país`, `Álbumes y Playlists recomendadas`, and optional signed-in `user_playlists`)
+/// without holding the runtime mutex across network I/O.
+Future<HomeFeed> fetchHomeFeed(
+        {String? countryCode, required bool forceRefresh}) =>
+    RustLib.instance.api.crateApiFetchHomeFeed(
+        countryCode: countryCode, forceRefresh: forceRefresh);
+
+/// Validates and stores optional YouTube Music session cookies for personalized Home feeds
+/// and user playlists without logging or returning secret cookie values.
+Future<YouTubeAuthStatus> setYoutubeAuthCookies({required String rawCookies}) =>
+    RustLib.instance.api.crateApiSetYoutubeAuthCookies(rawCookies: rawCookies);
+
+/// Clears stored YouTube Music session cookies and immediately returns to anonymous mode.
+Future<YouTubeAuthStatus> clearYoutubeAuthCookies() =>
+    RustLib.instance.api.crateApiClearYoutubeAuthCookies();
+
+/// Returns the current safe, non-secret YouTube Music authentication status.
+Future<YouTubeAuthStatus> getYoutubeAuthStatus() =>
+    RustLib.instance.api.crateApiGetYoutubeAuthStatus();
 
 /// Lists YouTube Music Moods & Genres hub categories using the runtime's 30-minute TTL cache
 /// without holding the runtime mutex across network I/O.

@@ -39,6 +39,19 @@ abstract class FlumusicGateway {
 
   Future<AlbumDetail> fetchAlbumDetail({required String browseId});
 
+  Future<HomeFeed> fetchHomeFeed({
+    String? countryCode,
+    bool forceRefresh = false,
+  });
+
+  Future<YouTubeAuthStatus> setYouTubeAuthCookies({
+    required String rawCookies,
+  });
+
+  Future<YouTubeAuthStatus> clearYouTubeAuthCookies();
+
+  Future<YouTubeAuthStatus> getYouTubeAuthStatus();
+
   Future<List<MusicGenreCategory>> listMusicGenres();
 
   Future<GenreBrowseResult> browseMusicGenre({
@@ -229,6 +242,30 @@ class RustFlumusicGateway implements FlumusicGateway {
   @override
   Future<AlbumDetail> fetchAlbumDetail({required String browseId}) =>
       rust_api.fetchAlbumDetail(browseId: browseId);
+
+  @override
+  Future<HomeFeed> fetchHomeFeed({
+    String? countryCode,
+    bool forceRefresh = false,
+  }) =>
+      rust_api.fetchHomeFeed(
+        countryCode: countryCode,
+        forceRefresh: forceRefresh,
+      );
+
+  @override
+  Future<YouTubeAuthStatus> setYouTubeAuthCookies({
+    required String rawCookies,
+  }) =>
+      rust_api.setYoutubeAuthCookies(rawCookies: rawCookies);
+
+  @override
+  Future<YouTubeAuthStatus> clearYouTubeAuthCookies() =>
+      rust_api.clearYoutubeAuthCookies();
+
+  @override
+  Future<YouTubeAuthStatus> getYouTubeAuthStatus() =>
+      rust_api.getYoutubeAuthStatus();
 
   @override
   Future<List<MusicGenreCategory>> listMusicGenres() =>
