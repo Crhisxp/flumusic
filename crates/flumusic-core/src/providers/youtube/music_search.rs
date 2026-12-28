@@ -46,6 +46,11 @@ pub const DEFAULT_MUSIC_SEARCH_TIMEOUT_MS: u64 = 4_000;
 /// Maximum duration delta (ms) accepted when matching a Song <-> Video counterpart.
 pub const COUNTERPART_DURATION_TOLERANCE_MS: u64 = 45_000;
 
+const MUSIC_VIDEO_TYPE_ATV: &str = "MUSIC_VIDEO_TYPE_ATV";
+const MUSIC_VIDEO_TYPE_OMV: &str = "MUSIC_VIDEO_TYPE_OMV";
+const MUSIC_VIDEO_TYPE_UGC: &str = "MUSIC_VIDEO_TYPE_UGC";
+const MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC: &str = "MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC";
+
 /// Returns the InnerTube `WEB_REMIX` `/youtubei/v1/search` `params` value for `filter`.
 pub fn music_search_params(filter: MusicSearchFilter) -> Option<&'static str> {
     match filter {
@@ -94,13 +99,23 @@ pub fn parse_music_search_response(
     let mut state = SearchParseState::default();
     collect_music_search_sections(&root, filter, &mut state);
 
+    if matches!(filter, MusicSearchFilter::All | MusicSearchFilter::Songs) {
+        sort_song_candidates_by_studio_priority(&mut state.songs);
+    }
+
+    let songs: Vec<Track> = state
+        .songs
+        .into_iter()
+        .map(|candidate| candidate.track)
+        .collect();
+
     if filter == MusicSearchFilter::All && state.top_result.is_none() {
-        state.top_result = promote_top_result(&state.songs, &state.artists);
+        state.top_result = promote_top_result(&songs, &state.artists);
     }
 
     Ok(MusicSearchResult {
         top_result: state.top_result,
-        songs: state.songs,
+        songs,
         artists: state.artists,
         albums: state.albums,
         videos: state.videos,
@@ -287,7 +302,7 @@ impl MusicSearchResolver {
             }
         };
 
-        let mut songs = Vec::new();
+        let mut song_candidates = Vec::new();
         let mut videos = Vec::new();
         let mut seen_ids = HashSet::new();
 
@@ -300,9 +315,20 @@ impl MusicSearchResolver {
                 videos.push(track);
             } else {
                 track.artwork_url = track.artwork_url.map(upgrade_if_square);
-                songs.push(track);
+                song_candidates.push(SongSearchCandidate {
+                    track,
+                    music_video_type: None,
+                });
             }
         }
+
+        if matches!(filter, MusicSearchFilter::All | MusicSearchFilter::Songs) {
+            sort_song_candidates_by_studio_priority(&mut song_candidates);
+        }
+        let songs: Vec<Track> = song_candidates
+            .into_iter()
+            .map(|candidate| candidate.track)
+            .collect();
 
         let top_result = if filter == MusicSearchFilter::All {
             promote_top_result(&songs, &[])
@@ -320,10 +346,15 @@ impl MusicSearchResolver {
     }
 }
 
+struct SongSearchCandidate {
+    track: Track,
+    music_video_type: Option<String>,
+}
+
 #[derive(Default)]
 struct SearchParseState {
     top_result: Option<TopSearchResult>,
-    songs: Vec<Track>,
+    songs: Vec<SongSearchCandidate>,
     seen_song_ids: HashSet<String>,
     artists: Vec<ArtistSearchItem>,
     seen_artist_keys: HashSet<String>,
@@ -334,10 +365,13 @@ struct SearchParseState {
 }
 
 impl SearchParseState {
-    fn push_song(&mut self, track: Track) {
+    fn push_song(&mut self, track: Track, music_video_type: Option<String>) {
         let vid = track.id.external_id.trim().to_string();
         if !vid.is_empty() && self.seen_song_ids.insert(vid) {
-            self.songs.push(track);
+            self.songs.push(SongSearchCandidate {
+                track,
+                music_video_type,
+            });
         }
     }
 
@@ -737,11 +771,25 @@ fn parse_responsive_search_item(
     }
     if let Some(play_ep) = renderer
         .get("overlay")
+        .or_else(|| renderer.get("thumbnailOverlay"))
         .and_then(|o| {
             o.pointer("/musicItemThumbnailOverlayRenderer/content/musicPlayButtonRenderer/playNavigationEndpoint")
         })
     {
         inspect_endpoint(play_ep, &mut item_meta);
+    }
+    if item_meta.music_video_type.is_none() {
+        if let Some(menu_items) = renderer
+            .get("menu")
+            .and_then(|m| m.pointer("/menuRenderer/items"))
+            .and_then(Value::as_array)
+        {
+            for item in menu_items {
+                if let Some(ep) = item.pointer("/menuNavigationItemRenderer/navigationEndpoint") {
+                    inspect_endpoint(ep, &mut item_meta);
+                }
+            }
+        }
     }
     if item_meta.video_id.is_none() {
         item_meta.video_id = extract_music_item_video_id(renderer);
@@ -808,7 +856,7 @@ fn parse_responsive_search_item(
                 raw_thumb.map(upgrade_if_square),
                 true,
             );
-            state.push_song(track);
+            state.push_song(track, item_meta.music_video_type);
         }
         None => {}
     }
@@ -848,13 +896,23 @@ fn classify_responsive_item_kind(
     }
 
     if meta.video_id.is_some() {
+        if filter == MusicSearchFilter::Songs {
+            return Some(MusicSearchItemKind::Song);
+        }
+
+        if is_videos_section(section_title) || filter == MusicSearchFilter::Videos {
+            return Some(MusicSearchItemKind::Video);
+        }
+
+        if is_songs_section(section_title) {
+            return Some(MusicSearchItemKind::Song);
+        }
+
         let is_video = matches!(
             meta.music_video_type.as_deref(),
-            Some("MUSIC_VIDEO_TYPE_OMV" | "MUSIC_VIDEO_TYPE_UGC")
-        ) || is_videos_section(section_title)
-            || (meta.music_video_type.as_deref() != Some("MUSIC_VIDEO_TYPE_ATV")
-                && !is_songs_section(section_title)
-                && (filter == MusicSearchFilter::Videos || subtitle_indicates_video(col1_text)));
+            Some(MUSIC_VIDEO_TYPE_OMV | MUSIC_VIDEO_TYPE_UGC)
+        ) || (meta.music_video_type.as_deref() != Some(MUSIC_VIDEO_TYPE_ATV)
+            && subtitle_indicates_video(col1_text));
 
         if is_video {
             return Some(MusicSearchItemKind::Video);
@@ -863,6 +921,92 @@ fn classify_responsive_item_kind(
     }
 
     None
+}
+
+fn sort_song_candidates_by_studio_priority(candidates: &mut [SongSearchCandidate]) {
+    candidates.sort_by_key(|candidate| {
+        song_priority_tier(&candidate.track, candidate.music_video_type.as_deref())
+    });
+}
+
+fn song_priority_tier(track: &Track, music_video_type: Option<&str>) -> u8 {
+    match music_video_type {
+        Some(MUSIC_VIDEO_TYPE_ATV) => 1,
+        Some(MUSIC_VIDEO_TYPE_OMV) => 3,
+        Some(MUSIC_VIDEO_TYPE_UGC) => 4,
+        Some(MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC) => {
+            if has_video_or_live_title_tag(&track.title) {
+                3
+            } else {
+                2
+            }
+        }
+        _ => {
+            let has_album = track
+                .album
+                .as_deref()
+                .is_some_and(|album| !album.trim().is_empty());
+            if has_album && !has_video_or_live_title_tag(&track.title) {
+                2
+            } else if has_official_video_title_tag(&track.title) {
+                3
+            } else if has_video_or_live_title_tag(&track.title) {
+                4
+            } else if has_album || is_topic_artist(&track.artist) {
+                2
+            } else {
+                4
+            }
+        }
+    }
+}
+
+fn is_topic_artist(artist: &str) -> bool {
+    let trimmed = artist.trim();
+    trimmed.len() >= 8
+        && trimmed
+            .get(trimmed.len() - 8..)
+            .is_some_and(|suffix| suffix.eq_ignore_ascii_case(" - topic"))
+}
+
+fn has_official_video_title_tag(title: &str) -> bool {
+    let lower = title.to_ascii_lowercase();
+    [
+        "official music video",
+        "official video",
+        "music video",
+        "video oficial",
+        "vídeo oficial",
+        "videoclip",
+    ]
+    .iter()
+    .any(|tag| lower.contains(tag))
+}
+
+fn has_video_or_live_title_tag(title: &str) -> bool {
+    if has_official_video_title_tag(title) {
+        return true;
+    }
+    let lower = title.to_ascii_lowercase();
+    [
+        "lyric video",
+        "lyrics video",
+        "visualizer",
+        "visualiser",
+        "en vivo",
+        "en directo",
+        "concert",
+        "concierto",
+        "live at",
+        "live from",
+        "live session",
+        "live performance",
+        "(live",
+        "[live",
+        "- live",
+    ]
+    .iter()
+    .any(|tag| lower.contains(tag))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1988,5 +2132,176 @@ mod tests {
             .resolve_track_counterpart(&song, PlaybackMediaMode::Video)
             .unwrap()
             .is_none());
+    }
+
+    fn song_item_json(
+        video_id: &str,
+        title: &str,
+        subtitle: &str,
+        music_video_type: Option<&str>,
+    ) -> Value {
+        let mut watch = json!({ "videoId": video_id });
+        if let Some(mvt) = music_video_type {
+            watch["watchEndpointMusicSupportedConfigs"] = json!({
+                "watchEndpointMusicConfig": {
+                    "musicVideoType": mvt
+                }
+            });
+        }
+        json!({
+            "musicResponsiveListItemRenderer": {
+                "playlistItemData": { "videoId": video_id },
+                "overlay": {
+                    "musicItemThumbnailOverlayRenderer": {
+                        "content": {
+                            "musicPlayButtonRenderer": {
+                                "playNavigationEndpoint": {
+                                    "watchEndpoint": watch
+                                }
+                            }
+                        }
+                    }
+                },
+                "flexColumns": [
+                    {
+                        "musicResponsiveListItemFlexColumnRenderer": {
+                            "text": { "simpleText": title }
+                        }
+                    },
+                    {
+                        "musicResponsiveListItemFlexColumnRenderer": {
+                            "text": { "simpleText": subtitle }
+                        }
+                    }
+                ]
+            }
+        })
+    }
+
+    #[test]
+    fn songs_search_stably_prioritizes_atv_over_official_album_omv_and_ugc() {
+        let body = json!({
+            "contents": {
+                "musicShelfRenderer": {
+                    "title": { "simpleText": "Songs" },
+                    "contents": [
+                        song_item_json("ugc-1", "Fan Upload 1", "Uploader • 3:40", Some(MUSIC_VIDEO_TYPE_UGC)),
+                        song_item_json("omv-1", "Hit Song (Official Video)", "Coldplay • 3:45", Some(MUSIC_VIDEO_TYPE_OMV)),
+                        song_item_json("album-1", "Hit Song", "Coldplay • Studio Album • 3:40", None),
+                        song_item_json("atv-1", "Hit Song", "Coldplay • Studio Album • 3:40", Some(MUSIC_VIDEO_TYPE_ATV)),
+                        song_item_json("ugc-2", "Fan Upload 2", "Uploader 2 • 3:41", Some(MUSIC_VIDEO_TYPE_UGC)),
+                        song_item_json("osm-1", "Official Audio Track", "Coldplay • 3:30", Some(MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC)),
+                        song_item_json("omv-2", "Hit Song (Official Music Video 2)", "Coldplay • 3:46", Some(MUSIC_VIDEO_TYPE_OMV)),
+                        song_item_json("atv-2", "Hit Song (Deluxe)", "Coldplay • Deluxe Album • 3:42", Some(MUSIC_VIDEO_TYPE_ATV)),
+                        song_item_json("osm-live", "Hit Song (Live at Arena)", "Coldplay • 4:10", Some(MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC)),
+                        song_item_json("topic-1", "Clean Topic Single", "Coldplay - Topic • 3:20", None),
+                        song_item_json("no-mvt-omv", "Another Song (Official Video)", "Coldplay • 3:50", None),
+                        song_item_json("no-mvt-live", "Another Song (En Vivo)", "Coldplay • 4:00", None),
+                        song_item_json("no-mvt-plain", "Random Upload", "Someone • 3:15", None)
+                    ]
+                }
+            }
+        })
+        .to_string();
+
+        // Filter = Songs: keeps every item and stably orders tiers 1 -> 2 -> 3 -> 4.
+        let songs_res = parse_music_search_response(&body, MusicSearchFilter::Songs).unwrap();
+        let ids: Vec<&str> = songs_res
+            .songs
+            .iter()
+            .map(|t| t.id.external_id.as_str())
+            .collect();
+        assert_eq!(
+            ids,
+            vec![
+                // Tier 1: ATV (original InnerTube order preserved)
+                "atv-1",
+                "atv-2",
+                // Tier 2: album present / OFFICIAL_SOURCE_MUSIC clean / Topic channel
+                "album-1",
+                "osm-1",
+                "topic-1",
+                // Tier 3: OMV / official video / OFFICIAL_SOURCE_MUSIC live-tagged
+                "omv-1",
+                "omv-2",
+                "osm-live",
+                "no-mvt-omv",
+                // Tier 4: UGC and user uploads (original order preserved)
+                "ugc-1",
+                "ugc-2",
+                "no-mvt-live",
+                "no-mvt-plain",
+            ]
+        );
+        assert!(songs_res.videos.is_empty());
+
+        // Filter = All (with Songs shelf): ATV rises to songs[0] AND becomes promoted top_result.
+        let all_res = parse_music_search_response(&body, MusicSearchFilter::All).unwrap();
+        assert_eq!(all_res.songs[0].id.external_id, "atv-1");
+        assert_eq!(all_res.songs[1].id.external_id, "atv-2");
+        assert_eq!(
+            all_res.top_result.unwrap().track.unwrap().id.external_id,
+            "atv-1"
+        );
+    }
+
+    #[test]
+    fn songs_search_keeps_all_ugc_and_omv_when_no_atv_exists_and_reads_menu_video_type() {
+        let body = json!({
+            "contents": {
+                "musicShelfRenderer": {
+                    "title": { "simpleText": "Songs" },
+                    "contents": [
+                        song_item_json("ugc-rare-1", "Rare Remix 1", "Fan Channel • 3:12", Some(MUSIC_VIDEO_TYPE_UGC)),
+                        song_item_json("ugc-rare-2", "Rare Remix 2", "Fan Channel 2 • 3:15", Some(MUSIC_VIDEO_TYPE_UGC)),
+                        {
+                            "musicResponsiveListItemRenderer": {
+                                "playlistItemData": { "videoId": "omv-menu-1" },
+                                "menu": {
+                                    "menuRenderer": {
+                                        "items": [{
+                                            "menuNavigationItemRenderer": {
+                                                "navigationEndpoint": {
+                                                    "watchEndpoint": {
+                                                        "videoId": "omv-menu-1",
+                                                        "watchEndpointMusicSupportedConfigs": {
+                                                            "watchEndpointMusicConfig": {
+                                                                "musicVideoType": MUSIC_VIDEO_TYPE_OMV
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }]
+                                    }
+                                },
+                                "flexColumns": [
+                                    { "musicResponsiveListItemFlexColumnRenderer": { "text": { "simpleText": "Rare Official Clip" } } },
+                                    { "musicResponsiveListItemFlexColumnRenderer": { "text": { "simpleText": "Artist • 3:30" } } }
+                                ]
+                            }
+                        }
+                    ]
+                }
+            }
+        })
+        .to_string();
+
+        let songs_res = parse_music_search_response(&body, MusicSearchFilter::Songs).unwrap();
+        let ids: Vec<&str> = songs_res
+            .songs
+            .iter()
+            .map(|t| t.id.external_id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["omv-menu-1", "ugc-rare-1", "ugc-rare-2"]);
+
+        // Videos filter keeps original order in `videos` without discarding anything.
+        let videos_res = parse_music_search_response(&body, MusicSearchFilter::Videos).unwrap();
+        let video_ids: Vec<&str> = videos_res
+            .videos
+            .iter()
+            .map(|t| t.id.external_id.as_str())
+            .collect();
+        assert_eq!(video_ids, vec!["ugc-rare-1", "ugc-rare-2", "omv-menu-1"]);
     }
 }
