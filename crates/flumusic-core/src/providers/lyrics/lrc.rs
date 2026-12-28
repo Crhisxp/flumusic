@@ -1,9 +1,11 @@
+use std::collections::VecDeque;
+
 use crate::domain::{LyricsKind, LyricsLine, LyricsPayload, LyricsSource, LyricsWord};
 
-struct NormalizedSegment {
-    start_ms: u64,
-    end_ms: Option<u64>,
-    text: String,
+pub(super) struct NormalizedSegment {
+    pub(super) start_ms: u64,
+    pub(super) end_ms: Option<u64>,
+    pub(super) text: String,
 }
 
 struct ParsedLrcEntry {
@@ -59,6 +61,239 @@ pub fn timestamps_fit_duration(lines: &[LyricsLine], track_duration_ms: u64) -> 
     true
 }
 
+const CJK_CREDIT_PREFIXES: &[&str] = &[
+    "作词",
+    "作詞",
+    "作曲",
+    "编曲",
+    "編曲",
+    "制作人",
+    "製作人",
+    "混音",
+    "母带",
+    "母帶",
+    "监制",
+    "監製",
+    "录音",
+    "錄音",
+    "翻译",
+    "翻譯",
+    "歌词",
+    "歌詞",
+    "词曲",
+    "詞曲",
+    "演唱",
+    "原唱",
+    "出品",
+    "统筹",
+    "統籌",
+    "和声",
+    "和聲",
+    "合声",
+    "合聲",
+    "企划",
+    "企劃",
+    "版权",
+    "版權",
+    "发行",
+    "發行",
+    "鸣谢",
+    "鳴謝",
+];
+
+const CJK_COLON_CREDIT_PREFIXES: &[&str] = &["词", "詞", "曲"];
+
+const ENGLISH_BY_CREDIT_PREFIXES: &[&str] = &[
+    "lyrics by",
+    "composed by",
+    "arranged by",
+    "produced by",
+    "written by",
+    "music by",
+    "words by",
+    "mixed by",
+    "mastered by",
+    "recorded by",
+    "performed by",
+    "translated by",
+    "synced by",
+    "lrc by",
+];
+
+const ENGLISH_COLON_CREDIT_PREFIXES: &[&str] =
+    &["composer", "lyricist", "producer", "arranger", "songwriter"];
+
+const INSTRUMENTAL_BANNERS: &[&str] = &[
+    "纯音乐，请欣赏",
+    "纯音乐,请欣赏",
+    "纯音乐 请欣赏",
+    "纯音乐请欣赏",
+    "纯音乐，敬请欣赏",
+    "纯音乐 敬请欣赏",
+    "此歌曲为没有填词的纯音乐",
+];
+
+/// Strips leading and stray trailing credit/metadata lines and instrumental
+/// placeholder banners from parsed lyrics while preserving the exact `start_ms`,
+/// `end_ms`, and `words` of the first real vocal line.
+///
+/// For predominantly non-CJK songs (at least 2 lines containing
+/// Latin/Cyrillic/Greek/Arabic vocal letters and more non-CJK vocal lines than
+/// CJK lines), also strips short leading CJK-only credit fragments (`<= 40`
+/// chars) preceding the first non-CJK vocal line. Genuine CJK verses are never
+/// stripped.
+pub fn strip_leading_metadata_lines(lines: Vec<LyricsLine>) -> Vec<LyricsLine> {
+    if lines.is_empty() {
+        return lines;
+    }
+
+    let mut deque: VecDeque<LyricsLine> = lines.into_iter().collect();
+    while let Some(front) = deque.front() {
+        if is_explicit_credit_or_banner_line(&front.text) {
+            deque.pop_front();
+        } else {
+            break;
+        }
+    }
+    while let Some(back) = deque.back() {
+        if is_explicit_credit_or_banner_line(&back.text) {
+            deque.pop_back();
+        } else {
+            break;
+        }
+    }
+
+    let non_cjk_vocal_lines = deque
+        .iter()
+        .filter(|line| {
+            line.text.chars().any(is_non_cjk_vocal_letter) && !line.text.chars().any(is_cjk_char)
+        })
+        .count();
+    let cjk_vocal_lines = deque
+        .iter()
+        .filter(|line| line.text.chars().any(is_cjk_char))
+        .count();
+
+    if non_cjk_vocal_lines >= 2 && non_cjk_vocal_lines > cjk_vocal_lines {
+        while let Some(front) = deque.front() {
+            let trimmed = front.text.trim();
+            if trimmed.chars().count() <= 40
+                && trimmed.chars().any(is_cjk_char)
+                && !trimmed.chars().any(is_non_cjk_vocal_letter)
+            {
+                deque.pop_front();
+            } else {
+                break;
+            }
+        }
+    }
+
+    deque.into_iter().collect()
+}
+
+fn unwrap_outer_credit_brackets(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    for (open, close) in [('(', ')'), ('[', ']'), ('【', '】')] {
+        if let Some(inner) = trimmed
+            .strip_prefix(open)
+            .and_then(|rest| rest.strip_suffix(close))
+        {
+            return inner.trim();
+        }
+    }
+    trimmed
+}
+
+fn is_explicit_credit_or_banner_line(raw: &str) -> bool {
+    let text = unwrap_outer_credit_brackets(raw);
+    if text.is_empty() {
+        return false;
+    }
+
+    if INSTRUMENTAL_BANNERS
+        .iter()
+        .any(|banner| text.contains(banner))
+    {
+        return true;
+    }
+
+    if CJK_CREDIT_PREFIXES
+        .iter()
+        .any(|prefix| text.starts_with(prefix))
+    {
+        return true;
+    }
+
+    for prefix in CJK_COLON_CREDIT_PREFIXES {
+        if let Some(rest) = text.strip_prefix(prefix) {
+            let rest_trimmed = rest.trim_start();
+            if rest_trimmed.starts_with(':') || rest_trimmed.starts_with('：') {
+                return true;
+            }
+        }
+    }
+
+    let lower = text.to_ascii_lowercase();
+    for prefix in ["op", "sp", "op/sp"] {
+        if let Some(rest) = lower.strip_prefix(prefix) {
+            let rest_trimmed = rest.trim_start();
+            if rest_trimmed.starts_with(':') || rest_trimmed.starts_with('：') {
+                return true;
+            }
+        }
+    }
+
+    for prefix in ENGLISH_BY_CREDIT_PREFIXES {
+        if let Some(rest) = lower.strip_prefix(prefix) {
+            if rest.is_empty()
+                || rest.starts_with(|ch: char| {
+                    ch.is_whitespace() || matches!(ch, ':' | '：' | '-' | '/' | ',')
+                })
+            {
+                return true;
+            }
+        }
+    }
+
+    for prefix in ENGLISH_COLON_CREDIT_PREFIXES {
+        if let Some(rest) = lower.strip_prefix(prefix) {
+            let rest_trimmed = rest.trim_start();
+            if rest_trimmed.starts_with(':') || rest_trimmed.starts_with('：') {
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
+fn is_cjk_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{1100}'..='\u{11FF}'
+            | '\u{3040}'..='\u{309F}'
+            | '\u{30A0}'..='\u{30FF}'
+            | '\u{3100}'..='\u{312F}'
+            | '\u{3400}'..='\u{4DBF}'
+            | '\u{4E00}'..='\u{9FFF}'
+            | '\u{AC00}'..='\u{D7AF}'
+            | '\u{F900}'..='\u{FAFF}'
+    )
+}
+
+fn is_non_cjk_vocal_letter(ch: char) -> bool {
+    ch.is_ascii_alphabetic()
+        || matches!(
+            ch,
+            '\u{00C0}'..='\u{024F}'
+                | '\u{0370}'..='\u{03FF}'
+                | '\u{0400}'..='\u{052F}'
+                | '\u{0600}'..='\u{06FF}'
+                | '\u{0750}'..='\u{077F}'
+                | '\u{1E00}'..='\u{1EFF}'
+        )
+}
+
 /// Parses NetEase YRC word-by-word lyrics (`[line_start,line_dur](word_start,word_dur,0)word...`)
 /// into sorted `LyricsLine` entries with `words: Some(Vec<LyricsWord>)`.
 pub fn parse_yrc_lyrics(input: &str) -> Vec<LyricsLine> {
@@ -100,7 +335,7 @@ fn parse_timed_bracket_lyrics(
     }
 
     lines.sort_by_key(|line| line.start_ms);
-    lines
+    strip_leading_metadata_lines(lines)
 }
 
 fn parse_timed_bracket_header(raw_line: &str) -> Option<(u64, u64, &str)> {
@@ -192,7 +427,7 @@ pub fn parse_ttml_lyrics(input: &str) -> Vec<LyricsLine> {
     }
 
     lines.sort_by_key(|line| line.start_ms);
-    lines
+    strip_leading_metadata_lines(lines)
 }
 
 /// Parses synchronized LRC text into sorted `LyricsLine` entries.
@@ -261,13 +496,13 @@ pub fn parse_lrc(input: &str) -> Vec<LyricsLine> {
         });
     }
 
-    lines
+    strip_leading_metadata_lines(lines)
 }
 
 /// Parses plain (unsynchronized) lyrics text into `LyricsLine` entries,
 /// preserving line order and trimming empty lines.
 pub fn parse_plain_lyrics(input: &str) -> Vec<LyricsLine> {
-    input
+    let lines = input
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
@@ -277,7 +512,8 @@ pub fn parse_plain_lyrics(input: &str) -> Vec<LyricsLine> {
             text: line.to_string(),
             words: None,
         })
-        .collect()
+        .collect();
+    strip_leading_metadata_lines(lines)
 }
 
 /// Parses a 3-tier [`LyricsPayload`] prioritizing synchronized lyrics
@@ -340,7 +576,7 @@ fn transfer_trailing_space_to_last_non_empty(segments: &mut [NormalizedSegment])
     }
 }
 
-fn push_normalized_segment(
+pub(super) fn push_normalized_segment(
     segments: &mut Vec<NormalizedSegment>,
     start_ms: u64,
     end_ms: Option<u64>,
@@ -378,7 +614,7 @@ fn push_normalized_segment(
     });
 }
 
-fn trim_trailing_space_on_last_non_empty(segments: &mut [NormalizedSegment]) {
+pub(super) fn trim_trailing_space_on_last_non_empty(segments: &mut [NormalizedSegment]) {
     if let Some(last) = segments.iter_mut().rev().find(|s| !s.text.is_empty()) {
         while last.text.ends_with(' ') {
             last.text.pop();
@@ -386,7 +622,7 @@ fn trim_trailing_space_on_last_non_empty(segments: &mut [NormalizedSegment]) {
     }
 }
 
-fn build_words_from_segments(
+pub(super) fn build_words_from_segments(
     segments: &[NormalizedSegment],
     line_end_ms: Option<u64>,
 ) -> Vec<LyricsWord> {
@@ -1724,5 +1960,143 @@ no bracket
         // Plain lyrics (max_ts == 0) -> accepted
         let plain = parse_plain_lyrics("a\nb\nc\nd\ne\nf");
         assert!(timestamps_fit_duration(&plain, 200_000));
+    }
+
+    #[test]
+    fn strip_leading_metadata_lines_cleans_cjk_and_english_credits_and_preserves_real_lyrics() {
+        // 1. CJK credits (including colon-required 词：/曲：) and trailing credits in LRC
+        let lrc_with_credits = "\
+[00:00.50]作词 : 方文山
+[00:01.00]作詞：方文山
+[00:01.50]作曲：周杰伦
+[00:02.00]编曲 : 钟兴民
+[00:02.50]制作人：周杰伦
+[00:03.00]混音：杨大纬
+[00:03.50]词：方文山
+[00:04.00]曲：周杰伦
+[00:04.50]OP: Warner Chappell
+[00:15.20]素胚勾勒出青花笔锋浓转淡
+[00:20.10]瓶身描绘的牡丹一如你初妆
+[03:40.00]鸣谢：杰威尔音乐
+[03:45.00]SP：Sony/ATV
+";
+        let cjk_lines = parse_lrc(lrc_with_credits);
+        assert_eq!(cjk_lines.len(), 2);
+        assert_eq!(cjk_lines[0].start_ms, 15_200);
+        assert_eq!(cjk_lines[0].text, "素胚勾勒出青花笔锋浓转淡");
+        assert_eq!(cjk_lines[1].text, "瓶身描绘的牡丹一如你初妆");
+
+        // 2. Genuine CJK vocal lines starting with 词/曲 without colon are NOT stripped!
+        let genuine_cjk = "\
+[00:02.00]词不达意的心事
+[00:06.00]曲终人散的时候
+[00:10.00]依然记得你的微笑
+";
+        let genuine_lines = parse_lrc(genuine_cjk);
+        assert_eq!(genuine_lines.len(), 3);
+        assert_eq!(genuine_lines[0].start_ms, 2_000);
+        assert_eq!(genuine_lines[0].text, "词不达意的心事");
+        assert_eq!(genuine_lines[1].text, "曲终人散的时候");
+
+        // 3. English credits (case-insensitive) + trailing credits + instrumental banner
+        let english_with_credits = "\
+[00:00.50]Lyrics by: John Lennon
+[00:01.00]Composed by Paul McCartney
+[00:01.50]Arranged by George Martin
+[00:02.00]Produced by: George Martin
+[00:02.50]Written by Lennon-McCartney
+[00:03.00]Composer: Lennon
+[00:12.34]Yesterday all my troubles seemed so far away
+[00:18.00]Now it looks as though they're here to stay
+[02:10.00]LRC by: SyncMaster
+";
+        let english_lines = parse_lrc(english_with_credits);
+        assert_eq!(english_lines.len(), 2);
+        assert_eq!(english_lines[0].start_ms, 12_340);
+        assert_eq!(
+            english_lines[0].text,
+            "Yesterday all my troubles seemed so far away"
+        );
+
+        let instrumental =
+            parse_lrc("[00:00.00]纯音乐，请欣赏\n[00:10.00]此歌曲为没有填词的纯音乐");
+        assert!(instrumental.is_empty());
+
+        // 4. Non-CJK song strips short leading CJK-only fragments while preserving first real vocal line's start_ms/end_ms/words
+        let non_cjk_with_cjk_header = vec![
+            LyricsLine {
+                start_ms: 500,
+                end_ms: Some(1_000),
+                text: "迈克尔·杰克逊".to_string(),
+                words: None,
+            },
+            LyricsLine {
+                start_ms: 1_500,
+                end_ms: Some(2_000),
+                text: "经典名曲珍藏版".to_string(),
+                words: None,
+            },
+            LyricsLine {
+                start_ms: 14_500,
+                end_ms: Some(18_000),
+                text: "She was more like a beauty queen".to_string(),
+                words: Some(vec![LyricsWord {
+                    start_ms: 14_500,
+                    end_ms: 15_000,
+                    text: "She ".to_string(),
+                }]),
+            },
+            LyricsLine {
+                start_ms: 18_000,
+                end_ms: Some(22_000),
+                text: "From a movie scene".to_string(),
+                words: None,
+            },
+            LyricsLine {
+                start_ms: 22_000,
+                end_ms: Some(26_000),
+                text: "I said don't mind, but what do you mean".to_string(),
+                words: None,
+            },
+        ];
+        let cleaned = strip_leading_metadata_lines(non_cjk_with_cjk_header);
+        assert_eq!(cleaned.len(), 3);
+        assert_eq!(cleaned[0].start_ms, 14_500);
+        assert_eq!(cleaned[0].end_ms, Some(18_000));
+        assert_eq!(cleaned[0].text, "She was more like a beauty queen");
+        assert_eq!(cleaned[0].words.as_ref().map(Vec::len), Some(1));
+
+        // 4b. Predominantly CJK song with a couple of English ad-libs keeps its CJK lines intact
+        let cjk_dominant = parse_lrc(
+            "[00:05.00]天青色等烟雨\n[00:08.00]而我在等你\n[00:12.00]炊烟袅袅升起\n[00:16.00]Oh yeah\n[00:20.00]Baby",
+        );
+        assert_eq!(cjk_dominant.len(), 5);
+        assert_eq!(cjk_dominant[0].text, "天青色等烟雨");
+
+        // 5. Plain lyrics, YRC, KRC, and TTML also strip leading/trailing credits
+        let plain = parse_plain_lyrics("【作词：林夕】\nHello world\n(Produced by Someone)");
+        assert_eq!(plain.len(), 1);
+        assert_eq!(plain[0].text, "Hello world");
+
+        let yrc = parse_yrc_lyrics(
+            "[0,1000](0,500,0)作词(500,500,0)：林夕\n[5000,2000](5000,500,0)Real (5500,500,0)verse",
+        );
+        assert_eq!(yrc.len(), 1);
+        assert_eq!(yrc[0].start_ms, 5_000);
+        assert_eq!(yrc[0].text, "Real verse");
+
+        let krc = parse_krc_lyrics(
+            "[0,1000]<0,500,0>作曲<500,500,0>：Someone\n[4000,2000]<0,500,0>Sing <500,500,0>now",
+        );
+        assert_eq!(krc.len(), 1);
+        assert_eq!(krc[0].start_ms, 4_000);
+        assert_eq!(krc[0].text, "Sing now");
+
+        let ttml = parse_ttml_lyrics(
+            r#"<tt><body><p begin="0s" end="2s">Lyrics by Someone</p><p begin="5s" end="8s"><span begin="5s" end="6s">First</span> <span begin="6s" end="8s">line</span></p></body></tt>"#,
+        );
+        assert_eq!(ttml.len(), 1);
+        assert_eq!(ttml[0].start_ms, 5_000);
+        assert_eq!(ttml[0].text, "First line");
     }
 }

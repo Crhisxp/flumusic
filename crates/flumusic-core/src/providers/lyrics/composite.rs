@@ -5,7 +5,7 @@ use crate::domain::{LyricsKind, LyricsLine, LyricsPayload, LyricsSource, Playbac
 use crate::logging;
 use crate::storage::MetadataSyncProvider;
 
-use super::lrc::{lyrics_kind_rank, timestamps_fit_duration};
+use super::lrc::{lyrics_kind_rank, strip_leading_metadata_lines, timestamps_fit_duration};
 use super::normalize::canonical_lyrics_cache_key;
 use super::LyricsProvider;
 
@@ -69,14 +69,19 @@ impl LyricsProvider for CompositeLyricsProvider {
         let started = Instant::now();
         let now_ms = (self.clock)();
 
-        if let Some(cached) = self.cache.load_lyrics_cache(&track.id, now_ms)? {
-            logging::info(&format!(
-                "lyrics resolved provider=SQLiteCache kind={:?} lines={} cache_hit=true elapsed_ms={}",
-                LyricsKind::Synced,
-                cached.0.len(),
-                started.elapsed().as_millis()
-            ));
-            return Ok(cached);
+        if let Some((cached_lines, cached_source)) =
+            self.cache.load_lyrics_cache(&track.id, now_ms)?
+        {
+            let cleaned = strip_leading_metadata_lines(cached_lines);
+            if !cleaned.is_empty() {
+                logging::info(&format!(
+                    "lyrics resolved provider=SQLiteCache kind={:?} lines={} cache_hit=true elapsed_ms={}",
+                    LyricsKind::Synced,
+                    cleaned.len(),
+                    started.elapsed().as_millis()
+                ));
+                return Ok((cleaned, cached_source));
+            }
         }
 
         let mut last_reason: Option<String> = None;
@@ -158,10 +163,17 @@ impl LyricsProvider for CompositeLyricsProvider {
         let canonical_key =
             canonical_lyrics_cache_key(&track.title, &track.artist, track.duration_ms);
 
-        if let Some(cached) = self
+        if let Some(mut cached) = self
             .cache
             .load_canonical_lyrics_cache(&canonical_key, now_ms)?
         {
+            if cached.kind != LyricsKind::None {
+                cached.lines = strip_leading_metadata_lines(cached.lines);
+                if cached.lines.is_empty() {
+                    cached.kind = LyricsKind::None;
+                    cached.source = LyricsSource::None;
+                }
+            }
             logging::info(&format!(
                 "lyrics resolved provider=SQLiteCache kind={:?} lines={} cache_hit=true elapsed_ms={}",
                 cached.kind,
@@ -1211,5 +1223,151 @@ mod tests {
             .unwrap();
         assert_eq!(kept.kind, LyricsKind::Enhanced);
         assert_eq!(kept.lines[0].text, "KuGou valid enhanced");
+    }
+
+    #[test]
+    fn three_wave_cascade_prioritizes_wave1_over_wave2_over_wave3_and_cleans_cached_credits() {
+        let cache = Arc::new(SqliteMetadataStore::open_in_memory().unwrap());
+        let track = sample_track();
+        let key = canonical_lyrics_cache_key(&track.title, &track.artist, track.duration_ms);
+
+        // 1. Existing cached payloads (both canonical v2 and v1) with leading credits are cleaned on load
+        let dirty_cached = LyricsPayload {
+            kind: LyricsKind::Synced,
+            source: LyricsSource::Embedded,
+            lines: vec![
+                LyricsLine {
+                    start_ms: 500,
+                    end_ms: Some(1_000),
+                    text: "作词：林夕".to_string(),
+                    words: None,
+                },
+                LyricsLine {
+                    start_ms: 1_000,
+                    end_ms: Some(2_000),
+                    text: "Lyrics by: Someone".to_string(),
+                    words: None,
+                },
+                LyricsLine {
+                    start_ms: 12_000,
+                    end_ms: Some(15_000),
+                    text: "First real line".to_string(),
+                    words: None,
+                },
+            ],
+        };
+        cache
+            .save_canonical_lyrics_cache(&key, &dirty_cached, 1_000)
+            .unwrap();
+        cache
+            .save_lyrics_cache(
+                &track.id,
+                LyricsSource::Embedded,
+                &dirty_cached.lines,
+                1_000,
+            )
+            .unwrap();
+
+        let unused_provider = Arc::new(StubLyricsProvider::named_payload(
+            "LyricsPlus",
+            Ok(LyricsPayload {
+                kind: LyricsKind::None,
+                source: LyricsSource::None,
+                lines: Vec::new(),
+            }),
+        ));
+        let cached_comp = CompositeLyricsProvider::with_clock(
+            vec![unused_provider.clone()],
+            cache.clone(),
+            Arc::new(|| 2_000),
+        );
+        let cleaned_payload = cached_comp.fetch_lyrics_payload(&track).unwrap();
+        assert_eq!(cleaned_payload.kind, LyricsKind::Synced);
+        assert_eq!(cleaned_payload.lines.len(), 1);
+        assert_eq!(cleaned_payload.lines[0].start_ms, 12_000);
+        assert_eq!(cleaned_payload.lines[0].text, "First real line");
+        assert_eq!(unused_provider.call_count(), 0);
+
+        let (cleaned_v1, _) = cached_comp.fetch_lyrics(&track).unwrap();
+        assert_eq!(cleaned_v1.len(), 1);
+        assert_eq!(cleaned_v1[0].start_ms, 12_000);
+        assert_eq!(cleaned_v1[0].text, "First real line");
+
+        // 2. Wave 1 (LyricsPlus Synced) beats Wave 3 (LRCLIB Synced) even when LRCLIB also has Synced
+        let cache_w1 = Arc::new(SqliteMetadataStore::open_in_memory().unwrap());
+        let w1_bl = Arc::new(StubLyricsProvider::named_payload(
+            "BetterLyrics",
+            Ok(LyricsPayload {
+                kind: LyricsKind::None,
+                source: LyricsSource::None,
+                lines: Vec::new(),
+            }),
+        ));
+        let w1_lp = Arc::new(StubLyricsProvider::named_payload(
+            "LyricsPlus",
+            Ok(LyricsPayload {
+                kind: LyricsKind::Synced,
+                source: LyricsSource::Embedded,
+                lines: sample_lines("LyricsPlus synced"),
+            }),
+        ));
+        let w2_ne = Arc::new(StubLyricsProvider::named_payload(
+            "NetEase",
+            Ok(LyricsPayload {
+                kind: LyricsKind::None,
+                source: LyricsSource::None,
+                lines: Vec::new(),
+            }),
+        ));
+        let w3_lrclib = Arc::new(StubLyricsProvider::named_payload(
+            "LRCLIB",
+            Ok(LyricsPayload {
+                kind: LyricsKind::Synced,
+                source: LyricsSource::Lrclib,
+                lines: sample_lines("LRCLIB synced"),
+            }),
+        ));
+        let comp_waves = CompositeLyricsProvider::new_parallel_waves(
+            vec![vec![w1_bl, w1_lp], vec![w2_ne], vec![w3_lrclib]],
+            cache_w1,
+        );
+        let winner = comp_waves.fetch_lyrics_payload(&track).unwrap();
+        assert_eq!(winner.kind, LyricsKind::Synced);
+        assert_eq!(winner.source, LyricsSource::Embedded);
+        assert_eq!(winner.lines[0].text, "LyricsPlus synced");
+
+        // 3. Wave 3 (LRCLIB) runs as last-resort fallback when Waves 1 and 2 return None
+        let cache_w3 = Arc::new(SqliteMetadataStore::open_in_memory().unwrap());
+        let none_provider = |name: &'static str| {
+            Arc::new(StubLyricsProvider::named_payload(
+                name,
+                Ok(LyricsPayload {
+                    kind: LyricsKind::None,
+                    source: LyricsSource::None,
+                    lines: Vec::new(),
+                }),
+            )) as Arc<dyn LyricsProvider>
+        };
+        let lrclib_fallback = Arc::new(StubLyricsProvider::named_payload(
+            "LRCLIB",
+            Ok(LyricsPayload {
+                kind: LyricsKind::Synced,
+                source: LyricsSource::Lrclib,
+                lines: sample_lines("LRCLIB last resort"),
+            }),
+        ));
+        let comp_w3 = CompositeLyricsProvider::new_parallel_waves(
+            vec![
+                vec![none_provider("BetterLyrics"), none_provider("LyricsPlus")],
+                vec![none_provider("NetEase"), none_provider("KuGou")],
+                vec![lrclib_fallback.clone()],
+            ],
+            cache_w3,
+        );
+        let res_w3 = comp_w3.fetch_lyrics_payload(&track).unwrap();
+        assert_eq!(res_w3.kind, LyricsKind::Synced);
+        assert_eq!(res_w3.source, LyricsSource::Lrclib);
+        assert_eq!(res_w3.lines[0].text, "LRCLIB last resort");
+        assert_eq!(lrclib_fallback.call_count(), 1);
     }
 }

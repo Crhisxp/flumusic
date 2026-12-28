@@ -6,9 +6,10 @@ use crate::domain::{LyricsKind, LyricsLine, LyricsPayload, LyricsSource, Playbac
 use crate::providers::http::{HttpClient, HttpRequest, HttpResponse};
 use crate::providers::youtube::resilience::parse_retry_after_ms;
 
-use super::lrc::{parse_lrc, parse_lyrics_payload};
+use super::lrc::{lyrics_kind_rank, parse_lrc, parse_lyrics_payload, timestamps_fit_duration};
 use super::normalize::{
-    is_duration_within_tolerance, normalize_artist_for_lyrics, normalize_title_for_lyrics,
+    extract_version_keywords, is_duration_within_tolerance, is_version_compatible,
+    normalize_artist_for_lyrics, normalize_title_for_lyrics,
 };
 use super::{LyricsProvider, DEFAULT_LYRICS_PROVIDER_TIMEOUT_MS};
 
@@ -20,6 +21,14 @@ pub const LRCLIB_BASE_URL: &str = "https://lrclib.net";
 
 #[derive(Deserialize)]
 struct LrclibEntry {
+    #[serde(rename = "trackName")]
+    track_name: Option<String>,
+    name: Option<String>,
+    #[serde(rename = "albumName")]
+    album_name: Option<String>,
+    #[serde(rename = "artistName")]
+    #[allow(dead_code)]
+    artist_name: Option<String>,
     #[serde(rename = "syncedLyrics")]
     synced_lyrics: Option<String>,
     #[serde(rename = "plainLyrics")]
@@ -130,26 +139,41 @@ impl LrclibProvider {
                         Self::transient_http_error("search", format!("invalid JSON: {err}"))
                     })?;
 
-                let mut first_plain: Option<LyricsPayload> = None;
-                for entry in &entries {
-                    if let Some(payload) = extract_valid_payload(entry, track.duration_ms) {
-                        match payload.kind {
-                            LyricsKind::Enhanced | LyricsKind::Synced => return Ok(payload),
-                            LyricsKind::Plain => {
-                                if first_plain.is_none() {
-                                    first_plain = Some(payload);
-                                }
+                let mut best: Option<(LyricsPayload, bool, u64, usize)> = None;
+                for (idx, entry) in entries.iter().enumerate() {
+                    if let Some(payload) = extract_valid_payload(entry, track) {
+                        let has_dur = entry.duration.is_some();
+                        let diff = candidate_duration_diff_ms(entry.duration, track.duration_ms);
+                        let cand = (payload, has_dur, diff, idx);
+                        let replace = match &best {
+                            None => true,
+                            Some(current) => {
+                                (
+                                    lyrics_kind_rank(cand.0.kind),
+                                    cand.1,
+                                    std::cmp::Reverse(cand.2),
+                                    std::cmp::Reverse(cand.3),
+                                ) > (
+                                    lyrics_kind_rank(current.0.kind),
+                                    current.1,
+                                    std::cmp::Reverse(current.2),
+                                    std::cmp::Reverse(current.3),
+                                )
                             }
-                            LyricsKind::None => {}
+                        };
+                        if replace {
+                            best = Some(cand);
                         }
                     }
                 }
 
-                Ok(first_plain.unwrap_or(LyricsPayload {
-                    kind: LyricsKind::None,
-                    source: LyricsSource::None,
-                    lines: Vec::new(),
-                }))
+                Ok(best
+                    .map(|(payload, _, _, _)| payload)
+                    .unwrap_or(LyricsPayload {
+                        kind: LyricsKind::None,
+                        source: LyricsSource::None,
+                        lines: Vec::new(),
+                    }))
             }
             status => Err(Self::transient_http_error(
                 "search",
@@ -182,10 +206,31 @@ impl LrclibProvider {
                         )
                     })?;
 
-                for entry in &entries {
-                    if let Some(lines) = extract_valid_lines(entry, track.duration_ms) {
-                        return Ok((lines, LyricsSource::Lrclib));
+                let mut best: Option<(Vec<LyricsLine>, bool, u64, usize)> = None;
+                for (idx, entry) in entries.iter().enumerate() {
+                    if let Some(lines) = extract_valid_lines(entry, track) {
+                        let has_dur = entry.duration.is_some();
+                        let diff = candidate_duration_diff_ms(entry.duration, track.duration_ms);
+                        let cand = (lines, has_dur, diff, idx);
+                        let replace = match &best {
+                            None => true,
+                            Some(current) => {
+                                (cand.1, std::cmp::Reverse(cand.2), std::cmp::Reverse(cand.3))
+                                    > (
+                                        current.1,
+                                        std::cmp::Reverse(current.2),
+                                        std::cmp::Reverse(current.3),
+                                    )
+                            }
+                        };
+                        if replace {
+                            best = Some(cand);
+                        }
                     }
+                }
+
+                if let Some((lines, _, _, _)) = best {
+                    return Ok((lines, LyricsSource::Lrclib));
                 }
 
                 Err(Self::unavailable_error(
@@ -226,7 +271,7 @@ impl LyricsProvider for LrclibProvider {
                     )
                 })?;
 
-                if let Some(lines) = extract_valid_lines(&entry, track.duration_ms) {
+                if let Some(lines) = extract_valid_lines(&entry, track) {
                     Ok((lines, LyricsSource::Lrclib))
                 } else {
                     self.search_fallback(track, &title, &artist)
@@ -254,7 +299,7 @@ impl LyricsProvider for LrclibProvider {
                     Self::transient_http_error("get", format!("invalid JSON: {err}"))
                 })?;
 
-                if let Some(payload) = extract_valid_payload(&entry, track.duration_ms) {
+                if let Some(payload) = extract_valid_payload(&entry, track) {
                     Ok(payload)
                 } else {
                     self.search_fallback_payload(track, &title, &artist)
@@ -269,11 +314,65 @@ impl LyricsProvider for LrclibProvider {
     }
 }
 
-fn extract_valid_payload(entry: &LrclibEntry, track_duration_ms: u64) -> Option<LyricsPayload> {
-    if let Some(duration_secs) = entry.duration {
-        if !is_duration_within_tolerance(track_duration_ms, duration_secs) {
-            return None;
+fn entry_matches_version(entry: &LrclibEntry, track: &Track) -> bool {
+    let cand_title = entry
+        .track_name
+        .as_deref()
+        .or(entry.name.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(ct) = cand_title {
+        if !is_version_compatible(&track.title, ct) {
+            return false;
         }
+    }
+
+    if let Some(cand_album) = entry
+        .album_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let album_keywords = extract_version_keywords(cand_album);
+        if !album_keywords.is_empty() {
+            let mut allowed = extract_version_keywords(&track.title);
+            if let Some(track_album) = track.album.as_deref() {
+                allowed.extend(extract_version_keywords(track_album));
+            }
+            if album_keywords.iter().any(|kw| !allowed.contains(kw)) {
+                return false;
+            }
+        }
+    }
+
+    true
+}
+
+fn candidate_duration_diff_ms(duration_secs: Option<f64>, track_duration_ms: u64) -> u64 {
+    let Some(secs) = duration_secs else {
+        return u64::MAX;
+    };
+    if !secs.is_finite() || secs < 0.0 {
+        return u64::MAX;
+    }
+    let ms_f64 = (secs * 1_000.0).round();
+    if !ms_f64.is_finite() || ms_f64 >= u64::MAX as f64 {
+        return u64::MAX;
+    }
+    track_duration_ms.abs_diff(ms_f64 as u64)
+}
+
+fn extract_valid_payload(entry: &LrclibEntry, track: &Track) -> Option<LyricsPayload> {
+    if track.duration_ms > 0 {
+        if let Some(duration_secs) = entry.duration {
+            if !is_duration_within_tolerance(track.duration_ms, duration_secs) {
+                return None;
+            }
+        }
+    }
+
+    if !entry_matches_version(entry, track) {
+        return None;
     }
 
     let payload = parse_lyrics_payload(
@@ -282,22 +381,32 @@ fn extract_valid_payload(entry: &LrclibEntry, track_duration_ms: u64) -> Option<
         LyricsSource::Lrclib,
     );
     if payload.kind == LyricsKind::None {
-        None
-    } else {
-        Some(payload)
+        return None;
     }
+    if matches!(payload.kind, LyricsKind::Enhanced | LyricsKind::Synced)
+        && !timestamps_fit_duration(&payload.lines, track.duration_ms)
+    {
+        return None;
+    }
+    Some(payload)
 }
 
-fn extract_valid_lines(entry: &LrclibEntry, track_duration_ms: u64) -> Option<Vec<LyricsLine>> {
-    if let Some(duration_secs) = entry.duration {
-        if !is_duration_within_tolerance(track_duration_ms, duration_secs) {
-            return None;
+fn extract_valid_lines(entry: &LrclibEntry, track: &Track) -> Option<Vec<LyricsLine>> {
+    if track.duration_ms > 0 {
+        if let Some(duration_secs) = entry.duration {
+            if !is_duration_within_tolerance(track.duration_ms, duration_secs) {
+                return None;
+            }
         }
+    }
+
+    if !entry_matches_version(entry, track) {
+        return None;
     }
 
     let raw_lrc = entry.synced_lyrics.as_deref()?;
     let lines = parse_lrc(raw_lrc);
-    if lines.is_empty() {
+    if lines.is_empty() || !timestamps_fit_duration(&lines, track.duration_ms) {
         None
     } else {
         Some(lines)
@@ -745,5 +854,60 @@ mod tests {
             .unwrap();
         assert_eq!(res.kind, LyricsKind::Synced);
         assert_eq!(res.lines[0].text, "Right");
+    }
+
+    #[test]
+    fn hardens_duration_timestamps_fit_version_mismatch_and_closest_duration_ranking() {
+        let mut studio_track = sample_track();
+        studio_track.title = "Hotel California".to_string();
+        studio_track.artist = "Eagles".to_string();
+        studio_track.album = Some("Hotel California".to_string());
+        studio_track.duration_ms = 390_000;
+
+        // 1. /api/get rejects >3s duration, version mismatch on trackName/name/albumName, and timestamps_fit_duration failure
+        let http_rejects = Arc::new(MockHttpClient::with_responses(vec![
+            // Too long timestamps even with duration: null
+            ok_json(
+                r#"{"trackName":"Hotel California","syncedLyrics":"[07:10.00]Way too late","duration":null}"#,
+            ),
+            ok_json("[]"),
+            // trackName is Live mismatch
+            ok_json(
+                r#"{"trackName":"Hotel California (Live)","syncedLyrics":"[00:10.00]Live","duration":390.0}"#,
+            ),
+            ok_json("[]"),
+            // albumName is Live edition mismatch
+            ok_json(
+                r#"{"name":"Hotel California","albumName":"Hell Freezes Over (Live)","syncedLyrics":"[00:10.00]Live album","duration":390.0}"#,
+            ),
+            ok_json("[]"),
+            // Remix in search + acoustic in search + truncated timestamps rejected; closest duration (390.2 vs 392.8) wins
+            status_response(404, vec![]),
+            ok_json(
+                r#"[
+                    {"trackName":"Hotel California (Remix)","artistName":"Eagles","syncedLyrics":"[00:10.00]Remix","duration":390.0},
+                    {"name":"Hotel California - Acoustic","syncedLyrics":"[00:10.00]Acoustic","duration":390.0},
+                    {"trackName":"Hotel California","syncedLyrics":"[00:10.00]Further","duration":392.8},
+                    {"trackName":"Hotel California","syncedLyrics":"[00:10.00]NoDur","duration":null},
+                    {"trackName":"Hotel California","syncedLyrics":"[00:10.00]Closest","duration":390.2}
+                ]"#,
+            ),
+        ]));
+        let provider = LrclibProvider::new(http_rejects);
+        assert_eq!(
+            provider.fetch_lyrics_payload(&studio_track).unwrap().kind,
+            LyricsKind::None
+        );
+        assert_eq!(
+            provider.fetch_lyrics_payload(&studio_track).unwrap().kind,
+            LyricsKind::None
+        );
+        assert_eq!(
+            provider.fetch_lyrics_payload(&studio_track).unwrap().kind,
+            LyricsKind::None
+        );
+        let ranked = provider.fetch_lyrics_payload(&studio_track).unwrap();
+        assert_eq!(ranked.kind, LyricsKind::Synced);
+        assert_eq!(ranked.lines[0].text, "Closest");
     }
 }

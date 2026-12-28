@@ -1,7 +1,25 @@
+use std::collections::HashSet;
+
 /// Maximum allowed difference between track duration and lyrics candidate duration.
 pub const DURATION_TOLERANCE_MS: u64 = 3_000;
 
 const TOPIC_SUFFIX: &str = " - topic";
+
+const VERSION_KEYWORDS: &[&str] = &[
+    "live",
+    "remix",
+    "acoustic",
+    "unplugged",
+    "instrumental",
+    "karaoke",
+    "slowed",
+    "demo",
+    "dub",
+    "acapella",
+    "cover",
+    "orchestral",
+    "symphonic",
+];
 
 const NOISE_TAGS: &[&str] = &[
     "official video",
@@ -395,6 +413,46 @@ fn strip_unbracketed_collaborators(input: &str) -> String {
     cleaned.to_string()
 }
 
+pub(crate) fn extract_version_keywords(title: &str) -> HashSet<&'static str> {
+    let tokens: Vec<String> = title
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|tok| !tok.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+
+    let mut found = HashSet::new();
+    for tok in &tokens {
+        for &kw in VERSION_KEYWORDS {
+            if tok == kw {
+                found.insert(kw);
+            }
+        }
+    }
+
+    for pair in tokens.windows(2) {
+        if let [first, second] = pair {
+            if first == "sped" && second == "up" {
+                found.insert("sped up");
+            } else if first == "a" && second == "cappella" {
+                found.insert("acapella");
+            }
+        }
+    }
+
+    found
+}
+
+/// Checks whether a candidate title's version qualifiers (`live`, `remix`,
+/// `acoustic`, `unplugged`, `instrumental`, `karaoke`, `sped up`, `slowed`,
+/// `demo`, `dub`, `acapella`/`a cappella`, `cover`, `orchestral`, `symphonic`)
+/// are compatible with `requested_title`.
+pub fn is_version_compatible(requested_title: &str, candidate_title: &str) -> bool {
+    let req_keywords = extract_version_keywords(requested_title);
+    let cand_keywords = extract_version_keywords(candidate_title);
+
+    req_keywords == cand_keywords
+}
+
 pub(crate) fn fallback_non_empty(preferred: &str, fallback: &str) -> String {
     let trimmed = preferred.trim();
     if trimmed.is_empty() {
@@ -628,5 +686,48 @@ mod tests {
             normalize_artist_for_enhanced_search("Artist A x Artist B"),
             "Artist A"
         );
+    }
+
+    #[test]
+    fn is_version_compatible_rejects_mismatched_editions_and_accepts_matching_ones() {
+        assert!(is_version_compatible(
+            "Hotel California",
+            "Hotel California (2013 Remaster)"
+        ));
+        assert!(is_version_compatible(
+            "Hotel California (Live)",
+            "Hotel California (Live at Hell Freezes Over)"
+        ));
+        assert!(is_version_compatible(
+            "Song (A Cappella)",
+            "Song (Acapella)"
+        ));
+
+        for variant in [
+            "Song (Live)",
+            "Song [Remix]",
+            "Song - Acoustic",
+            "Song (Unplugged)",
+            "Song (Instrumental)",
+            "Song (Karaoke)",
+            "Song (Sped Up)",
+            "Song (Slowed)",
+            "Song (Demo)",
+            "Song (Dub)",
+            "Song (Acapella)",
+            "Song (A Cappella)",
+            "Song (Cover)",
+            "Song (Orchestral)",
+            "Song (Symphonic)",
+        ] {
+            assert!(
+                !is_version_compatible("Song", variant),
+                "expected studio track to reject {variant}"
+            );
+            assert!(
+                !is_version_compatible(variant, "Song"),
+                "expected {variant} to reject studio track"
+            );
+        }
     }
 }

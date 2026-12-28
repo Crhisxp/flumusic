@@ -17,8 +17,9 @@ use flumusic_core::logging;
 use flumusic_core::providers::{
     stream_winning_client, AlbumDetailResolver, AudioSourceProvider, BetterLyricsProvider,
     CompositeLyricsProvider, HttpClient, KuGouLyricsProvider, LrcRedProvider, LrclibProvider,
-    LyricsProvider, MusicGenresResolver, NetEaseLyricsProvider, RadioSessionState,
-    ResolutionLimiter, RustlsHttpClient, YouTubeAudioSourceProvider, RADIO_EARLY_SKIP_THRESHOLD_MS,
+    LyricsPlusProvider, LyricsProvider, MusicGenresResolver, NetEaseLyricsProvider,
+    RadioSessionState, ResolutionLimiter, RustlsHttpClient, YouTubeAudioSourceProvider,
+    RADIO_EARLY_SKIP_THRESHOLD_MS,
 };
 use flumusic_core::storage::{MetadataSyncProvider, SqliteMetadataStore};
 
@@ -1024,11 +1025,16 @@ fn build_default_lyrics_provider(
     let better_lyrics: Arc<dyn LyricsProvider> =
         Arc::new(BetterLyricsProvider::new(Arc::clone(http)));
     let lrc_red: Arc<dyn LyricsProvider> = Arc::new(LrcRedProvider::new(Arc::clone(http)));
-    let lrclib: Arc<dyn LyricsProvider> = Arc::new(LrclibProvider::new(Arc::clone(http)));
+    let lyrics_plus: Arc<dyn LyricsProvider> = Arc::new(LyricsPlusProvider::new(Arc::clone(http)));
     let netease: Arc<dyn LyricsProvider> = Arc::new(NetEaseLyricsProvider::new(Arc::clone(http)));
     let kugou: Arc<dyn LyricsProvider> = Arc::new(KuGouLyricsProvider::new(Arc::clone(http)));
+    let lrclib: Arc<dyn LyricsProvider> = Arc::new(LrclibProvider::new(Arc::clone(http)));
     Arc::new(CompositeLyricsProvider::new_parallel_waves(
-        vec![vec![better_lyrics, lrc_red, lrclib], vec![netease, kugou]],
+        vec![
+            vec![better_lyrics, lrc_red, lyrics_plus],
+            vec![netease, kugou],
+            vec![lrclib],
+        ],
         store,
     ))
 }

@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use serde::{Deserialize, Deserializer};
@@ -10,8 +9,8 @@ use crate::providers::youtube::resilience::parse_retry_after_ms;
 use super::lrc::{parse_ttml_lyrics, timestamps_fit_duration};
 use super::lrclib::{percent_encode, LRCLIB_USER_AGENT};
 use super::normalize::{
-    fallback_non_empty, normalize_artist_for_enhanced_search, normalize_artist_for_lyrics,
-    normalize_title_for_lyrics, text_similarity_score,
+    fallback_non_empty, is_version_compatible, normalize_artist_for_enhanced_search,
+    normalize_artist_for_lyrics, normalize_title_for_lyrics, text_similarity_score,
 };
 use super::{LyricsProvider, DEFAULT_LYRICS_PROVIDER_TIMEOUT_MS};
 
@@ -23,25 +22,6 @@ pub const LRC_RED_DURATION_TOLERANCE_MS: u64 = 5_000;
 
 /// Preferred strict duration difference (ms) for lrc.red candidate ranking.
 pub const LRC_RED_STRICT_DURATION_MS: u64 = 3_000;
-
-const SINGLE_VERSION_KEYWORDS: &[&str] = &[
-    "live",
-    "remix",
-    "acoustic",
-    "unplugged",
-    "instrumental",
-    "karaoke",
-    "slowed",
-    "demo",
-    "dub",
-    "acapella",
-    "cover",
-    "orchestral",
-    "symphonic",
-];
-
-const REQUIRED_WHEN_REQUESTED_KEYWORDS: &[&str] =
-    &["live", "remix", "acoustic", "instrumental", "karaoke"];
 
 #[derive(Deserialize)]
 struct LrcRedSearchResponse {
@@ -281,53 +261,6 @@ pub(crate) fn normalize_valid_isrc(raw: &str) -> Option<String> {
     Some(trimmed.to_ascii_uppercase())
 }
 
-fn extract_version_keywords(title: &str) -> HashSet<&'static str> {
-    let tokens: Vec<String> = title
-        .split(|ch: char| !ch.is_alphanumeric())
-        .filter(|tok| !tok.is_empty())
-        .map(str::to_lowercase)
-        .collect();
-
-    let mut found = HashSet::new();
-    for tok in &tokens {
-        for &kw in SINGLE_VERSION_KEYWORDS {
-            if tok == kw {
-                found.insert(kw);
-            }
-        }
-    }
-
-    for pair in tokens.windows(2) {
-        if let [first, second] = pair {
-            if first == "sped" && second == "up" {
-                found.insert("sped up");
-            } else if first == "a" && second == "cappella" {
-                found.insert("a cappella");
-                found.insert("acapella");
-            }
-        }
-    }
-
-    found
-}
-
-fn versions_compatible(requested_title: &str, candidate_title: &str) -> bool {
-    let req_keywords = extract_version_keywords(requested_title);
-    let cand_keywords = extract_version_keywords(candidate_title);
-
-    if cand_keywords.iter().any(|kw| !req_keywords.contains(kw)) {
-        return false;
-    }
-
-    for required in REQUIRED_WHEN_REQUESTED_KEYWORDS {
-        if req_keywords.contains(required) && !cand_keywords.contains(required) {
-            return false;
-        }
-    }
-
-    true
-}
-
 fn select_best_isrc(
     hits: &[LrcRedHit],
     raw_requested_title: &str,
@@ -352,7 +285,7 @@ fn select_best_isrc(
             continue;
         }
 
-        if !versions_compatible(raw_requested_title, raw_cand_title) {
+        if !is_version_compatible(raw_requested_title, raw_cand_title) {
             continue;
         }
 

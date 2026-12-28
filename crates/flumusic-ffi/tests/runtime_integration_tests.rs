@@ -1161,26 +1161,21 @@ fn runtime_default_parallel_wave_cascade_falls_back_to_kugou_enhanced() {
     impl HttpClient for RoutingLyricsHttpClient {
         fn get(&self, request: &HttpRequest) -> Result<HttpResponse, PlaybackError> {
             let url = request.url.as_str();
-            if url.contains("lyrics-api.boidu.dev") || url.contains("lrc.red") {
+            if url.contains("lyrics-api.boidu.dev")
+                || url.contains("lrc.red")
+                || url.contains("lyricsplus.prjktla.my.id")
+                || url.contains("lyricsplus.binimum.org")
+            {
                 return Ok(HttpResponse {
                     status: 404,
                     headers: Vec::new(),
                     body: String::new(),
                 });
             }
-            if url.contains("lrclib.net/api/get") {
-                return Ok(HttpResponse {
-                    status: 404,
-                    headers: Vec::new(),
-                    body: String::new(),
-                });
-            }
-            if url.contains("lrclib.net/api/search") {
-                return Ok(HttpResponse {
-                    status: 200,
-                    headers: Vec::new(),
-                    body: "[]".to_string(),
-                });
+            if url.contains("lrclib.net") {
+                panic!(
+                    "Wave 3 LRCLIB should not be called when Wave 2 KuGou returns Enhanced: {url}"
+                );
             }
             if url.contains("music.163.com/api/search/get") {
                 return Ok(HttpResponse {
@@ -1235,6 +1230,100 @@ fn runtime_default_parallel_wave_cascade_falls_back_to_kugou_enhanced() {
     let words = payload.lines[0].words.as_ref().unwrap();
     assert_eq!(words[0].text, "Hello ");
     assert_eq!(words[1].text, "world");
+}
+
+#[test]
+fn runtime_default_three_wave_cascade_prefers_lyrics_plus_wave1_and_uses_lrclib_wave3_last_resort()
+{
+    struct ThreeWaveHttpClient {
+        mode: &'static str,
+    }
+
+    impl HttpClient for ThreeWaveHttpClient {
+        fn get(&self, request: &HttpRequest) -> Result<HttpResponse, PlaybackError> {
+            let url = request.url.as_str();
+            if url.contains("lyrics-api.boidu.dev") || url.contains("lrc.red") {
+                return Ok(HttpResponse {
+                    status: 404,
+                    headers: Vec::new(),
+                    body: String::new(),
+                });
+            }
+            if url.contains("lyricsplus.") {
+                if self.mode == "wave1_lyrics_plus" {
+                    return Ok(HttpResponse {
+                        status: 200,
+                        headers: Vec::new(),
+                        body:
+                            r#"{"lyrics":[{"time":5000,"duration":2000,"text":"LyricsPlus line"}]}"#
+                                .to_string(),
+                    });
+                }
+                return Ok(HttpResponse {
+                    status: 404,
+                    headers: Vec::new(),
+                    body: String::new(),
+                });
+            }
+            if url.contains("music.163.com") {
+                return Ok(HttpResponse {
+                    status: 200,
+                    headers: Vec::new(),
+                    body: r#"{"result":{"songs":[]}}"#.to_string(),
+                });
+            }
+            if url.contains("lyrics.kugou.com") {
+                return Ok(HttpResponse {
+                    status: 200,
+                    headers: Vec::new(),
+                    body: r#"{"candidates":[]}"#.to_string(),
+                });
+            }
+            if url.contains("lrclib.net/api/get") {
+                return Ok(HttpResponse {
+                    status: 200,
+                    headers: Vec::new(),
+                    body: r#"{"trackName":"Wave Test","syncedLyrics":"[00:05.00]LRCLIB line","duration":180.0}"#.to_string(),
+                });
+            }
+            panic!("unexpected URL in 3-wave test: {url}");
+        }
+    }
+
+    let track = Track {
+        id: TrackId {
+            provider: ProviderId::YouTube,
+            external_id: "dQw4w9WgXcQ".to_string(),
+        },
+        title: "Wave Test".to_string(),
+        artist: "Wave Artist".to_string(),
+        album: None,
+        duration_ms: 180_000,
+        artwork_url: None,
+        explicit: false,
+    };
+
+    // 1. Wave 1 (LyricsPlus Synced) beats Wave 3 (LRCLIB Synced)
+    let mut rt1 = FfiRuntime::new();
+    rt1.set_http_client(Arc::new(ThreeWaveHttpClient {
+        mode: "wave1_lyrics_plus",
+    }));
+    let (p1, _) = rt1.lyrics_handle().unwrap();
+    let res1 = p1.fetch_lyrics_payload(&track).unwrap();
+    assert_eq!(res1.kind, LyricsKind::Synced);
+    assert_eq!(res1.source, LyricsSource::Embedded);
+    assert_eq!(res1.lines[0].text, "LyricsPlus line");
+
+    // 2. When Waves 1 & 2 miss, Wave 3 (LRCLIB) resolves as last resort
+    let mut rt2 = FfiRuntime::new();
+    rt2.set_http_client(Arc::new(ThreeWaveHttpClient {
+        mode: "wave3_lrclib",
+    }));
+    let (p2, _) = rt2.lyrics_handle().unwrap();
+    let res2 = p2.fetch_lyrics_payload(&track).unwrap();
+    assert_eq!(res2.kind, LyricsKind::Synced);
+    assert_eq!(res2.source, LyricsSource::Lrclib);
+    assert_eq!(res2.lines[0].text, "LRCLIB line");
 }
 
 struct MockStreamResolverProvider {

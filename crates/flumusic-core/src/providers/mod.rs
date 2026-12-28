@@ -21,16 +21,17 @@ pub use http_client::{
     filter_ipv4_addrs, redact_sensitive_url, redact_urls_in_text, RustlsHttpClient,
 };
 pub use lyrics::{
-    canonical_lyrics_cache_key, is_duration_within_tolerance, lyrics_kind_rank, normalize_artist,
-    normalize_artist_for_enhanced_search, normalize_artist_for_lyrics, normalize_title,
-    normalize_title_for_enhanced_search, normalize_title_for_lyrics, parse_krc_lyrics, parse_lrc,
-    parse_lyrics_payload, parse_plain_lyrics, parse_ttml_lyrics, parse_yrc_lyrics,
+    canonical_lyrics_cache_key, is_duration_within_tolerance, is_version_compatible,
+    lyrics_kind_rank, normalize_artist, normalize_artist_for_enhanced_search,
+    normalize_artist_for_lyrics, normalize_title, normalize_title_for_enhanced_search,
+    normalize_title_for_lyrics, parse_krc_lyrics, parse_lrc, parse_lyrics_payload,
+    parse_plain_lyrics, parse_ttml_lyrics, parse_yrc_lyrics, strip_leading_metadata_lines,
     timestamps_fit_duration, BetterLyricsProvider, CompositeLyricsProvider, KuGouLyricsProvider,
-    LrcRedProvider, LrclibProvider, LyricsProvider, NetEaseLyricsProvider, BETTER_LYRICS_BASE_URL,
-    DEFAULT_LYRICS_PROVIDER_TIMEOUT_MS, DURATION_TOLERANCE_MS, KUGOU_BASE_URL,
-    KUGOU_DURATION_TOLERANCE_MS, LRCLIB_BASE_URL, LRCLIB_USER_AGENT, LRC_RED_BASE_URL,
-    LRC_RED_DURATION_TOLERANCE_MS, LRC_RED_STRICT_DURATION_MS, NETEASE_BASE_URL,
-    NETEASE_DURATION_TOLERANCE_MS,
+    LrcRedProvider, LrclibProvider, LyricsPlusProvider, LyricsProvider, NetEaseLyricsProvider,
+    BETTER_LYRICS_BASE_URL, DEFAULT_LYRICS_PROVIDER_TIMEOUT_MS, DURATION_TOLERANCE_MS,
+    KUGOU_BASE_URL, KUGOU_DURATION_TOLERANCE_MS, LRCLIB_BASE_URL, LRCLIB_USER_AGENT,
+    LRC_RED_BASE_URL, LRC_RED_DURATION_TOLERANCE_MS, LRC_RED_STRICT_DURATION_MS,
+    LYRICS_PLUS_MIRRORS, NETEASE_BASE_URL, NETEASE_DURATION_TOLERANCE_MS,
 };
 pub use playlist_import::{
     parse_playlist_url, PlaylistUrlSource, PublicPlaylistImporter, INNERTUBE_BROWSE_PATH,

@@ -4,6 +4,7 @@ pub mod kugou;
 pub mod lrc;
 pub mod lrc_red;
 pub mod lrclib;
+pub mod lyrics_plus;
 pub mod netease;
 pub mod normalize;
 
@@ -17,17 +18,19 @@ pub use composite::CompositeLyricsProvider;
 pub use kugou::{KuGouLyricsProvider, KUGOU_BASE_URL, KUGOU_DURATION_TOLERANCE_MS};
 pub use lrc::{
     lyrics_kind_rank, parse_krc_lyrics, parse_lrc, parse_lyrics_payload, parse_plain_lyrics,
-    parse_ttml_lyrics, parse_yrc_lyrics, timestamps_fit_duration,
+    parse_ttml_lyrics, parse_yrc_lyrics, strip_leading_metadata_lines, timestamps_fit_duration,
 };
 pub use lrc_red::{
     LrcRedProvider, LRC_RED_BASE_URL, LRC_RED_DURATION_TOLERANCE_MS, LRC_RED_STRICT_DURATION_MS,
 };
 pub use lrclib::{LrclibProvider, LRCLIB_BASE_URL, LRCLIB_USER_AGENT};
+pub use lyrics_plus::{LyricsPlusProvider, LYRICS_PLUS_MIRRORS};
 pub use netease::{NetEaseLyricsProvider, NETEASE_BASE_URL, NETEASE_DURATION_TOLERANCE_MS};
 pub use normalize::{
-    canonical_lyrics_cache_key, is_duration_within_tolerance, normalize_artist,
-    normalize_artist_for_enhanced_search, normalize_artist_for_lyrics, normalize_title,
-    normalize_title_for_enhanced_search, normalize_title_for_lyrics, DURATION_TOLERANCE_MS,
+    canonical_lyrics_cache_key, is_duration_within_tolerance, is_version_compatible,
+    normalize_artist, normalize_artist_for_enhanced_search, normalize_artist_for_lyrics,
+    normalize_title, normalize_title_for_enhanced_search, normalize_title_for_lyrics,
+    DURATION_TOLERANCE_MS,
 };
 
 /// Contract for fetching synchronized or plain lyrics for a canonical `Track`.
