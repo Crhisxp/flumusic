@@ -80,6 +80,13 @@ class _AppShellState extends State<AppShell> {
     _contentRouteObserver = _ContentRouteObserver(
       onDepthChanged: _onNestedDepthChanged,
     );
+    if (_currentTab == AppTab.search && widget.controller != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && widget.controller != null) {
+          unawaited(widget.controller!.loadMusicGenres());
+        }
+      });
+    }
   }
 
   void _onNestedDepthChanged(int depth) {
@@ -841,6 +848,7 @@ class _AppShellState extends State<AppShell> {
                   });
                 },
                 onOpenSearch: () {
+                  unawaited(controller.loadMusicGenres());
                   setState(() {
                     _currentTab = AppTab.search;
                   });
@@ -877,6 +885,27 @@ class _AppShellState extends State<AppShell> {
                     onRetry: () => unawaited(controller.retrySearch()),
                     onRecentQueryTap: controller.onSearchQueryChanged,
                     onGenreTap: controller.searchGenre,
+                    remoteGenres: controller.musicGenres,
+                    activeGenreLabel: controller.activeGenreLabel,
+                    genreBrowseResult: controller.activeGenreResult,
+                    genreBrowseState: controller.genreBrowseState,
+                    genreBrowseErrorMessage: controller.genreBrowseErrorMessage,
+                    onGenreBrowseTap: (String label, {String? params}) =>
+                        unawaited(
+                      controller.browseGenre(label, params: params),
+                    ),
+                    onCloseGenreBrowse: controller.clearGenreBrowse,
+                    onRetryGenreBrowse: () =>
+                        unawaited(controller.retryGenreBrowse()),
+                    onGenrePlaylistTap: (GenrePlaylistItem playlist) =>
+                        _openWiredAlbum(
+                      context,
+                      controller,
+                      browseId: playlist.browseId,
+                      title: playlist.title,
+                      artist: playlist.subtitle,
+                      artworkUrl: playlist.artworkUrl,
+                    ),
                     onTrackTap: (Track track) =>
                         unawaited(controller.playTrack(track)),
                     onTrackMenuTap: (Track track) =>
@@ -1014,6 +1043,9 @@ class _AppShellState extends State<AppShell> {
                           ?.popUntil((Route<dynamic> route) => route.isFirst);
                     }
                     if (_currentTab != tab) {
+                      if (tab == AppTab.search && controller != null) {
+                        unawaited(controller.loadMusicGenres());
+                      }
                       setState(() {
                         _currentTab = tab;
                       });

@@ -1,8 +1,8 @@
 use flumusic_core::domain::{
-    AlbumDetail, ArtistDetail, AudioQueue, LyricsLine, LyricsPayload, LyricsSource,
-    MusicSearchFilter, MusicSearchResult, PlaybackError, PlaybackMediaMode, PlaybackState,
-    Playlist, PlaylistImportReport, ProviderId, RepeatMode, ResolvedStreamSource, SearchResult,
-    StreamSource, Track, TrackCounterpart, TrackId,
+    AlbumDetail, ArtistDetail, AudioQueue, GenreBrowseResult, LyricsLine, LyricsPayload,
+    LyricsSource, MusicGenreCategory, MusicSearchFilter, MusicSearchResult, PlaybackError,
+    PlaybackMediaMode, PlaybackState, Playlist, PlaylistImportReport, ProviderId, RepeatMode,
+    ResolvedStreamSource, SearchResult, StreamSource, Track, TrackCounterpart, TrackId,
 };
 use flumusic_core::logging;
 use flumusic_core::providers::{
@@ -174,6 +174,34 @@ pub fn fetch_album_detail(browse_id: String) -> Result<AlbumDetail, PlaybackErro
     observe_api(
         "fetch_album_detail",
         resolver.fetch_album_detail(&browse_id),
+    )
+}
+
+/// Lists YouTube Music Moods & Genres hub categories using the runtime's 30-minute TTL cache
+/// without holding the runtime mutex across network I/O.
+pub fn list_music_genres() -> Result<Vec<MusicGenreCategory>, PlaybackError> {
+    crate::logger::ensure_initialized();
+    let resolver = observe_api(
+        "list_music_genres",
+        with_runtime_result(FfiRuntime::ensure_genres_resolver),
+    )?;
+    observe_api("list_music_genres", resolver.list_genres())
+}
+
+/// Browses a YouTube Music Moods & Genres category (falling back to `"{genre_label} hits playlist"`
+/// search when unmapped or unavailable) without holding the runtime mutex across network I/O.
+pub fn browse_music_genre(
+    genre_label: String,
+    params: Option<String>,
+) -> Result<GenreBrowseResult, PlaybackError> {
+    crate::logger::ensure_initialized();
+    let resolver = observe_api(
+        "browse_music_genre",
+        with_runtime_result(FfiRuntime::ensure_genres_resolver),
+    )?;
+    observe_api(
+        "browse_music_genre",
+        resolver.browse_genre(&genre_label, params.as_deref()),
     )
 }
 

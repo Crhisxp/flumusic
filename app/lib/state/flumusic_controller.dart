@@ -111,6 +111,15 @@ class FlumusicController extends ChangeNotifier {
   final Map<String, String> _artistAvatarByName = <String, String>{};
   final List<String> _recentQueries = <String>[];
 
+  List<MusicGenreCategory> _musicGenres = const <MusicGenreCategory>[];
+  String? _activeGenreLabel;
+  String? _activeGenreParams;
+  GenreBrowseResult? _activeGenreResult;
+  FlumusicViewState _genreBrowseState = FlumusicViewState.empty;
+  String? _genreBrowseErrorMessage;
+  int _genreBrowseGeneration = 0;
+  bool _isLoadingMusicGenres = false;
+
   PlaybackMediaMode _activeMediaMode = PlaybackMediaMode.song;
   bool _isSwitchingMediaMode = false;
   bool _inMediaModeSwitch = false;
@@ -239,6 +248,13 @@ class FlumusicController extends ChangeNotifier {
   SearchResult? get searchResult => _searchResult;
   MusicSearchResult? get musicSearchResult => _musicSearchResult;
   List<String> get recentQueries => List<String>.unmodifiable(_recentQueries);
+
+  List<MusicGenreCategory> get musicGenres => _musicGenres;
+  String? get activeGenreLabel => _activeGenreLabel;
+  GenreBrowseResult? get activeGenreResult => _activeGenreResult;
+  FlumusicViewState get genreBrowseState => _genreBrowseState;
+  String? get genreBrowseErrorMessage => _genreBrowseErrorMessage;
+  bool get isBrowsingGenre => _activeGenreLabel != null;
 
   PlaybackMediaMode get activeMediaMode => _activeMediaMode;
   bool get isSwitchingMediaMode => _isSwitchingMediaMode;
@@ -1639,8 +1655,121 @@ class FlumusicController extends ChangeNotifier {
     await playTracks(_queue.items, startIndex: absoluteIndex);
   }
 
+  void _resetGenreBrowseState() {
+    _genreBrowseGeneration++;
+    _activeGenreLabel = null;
+    _activeGenreParams = null;
+    _activeGenreResult = null;
+    _genreBrowseState = FlumusicViewState.empty;
+    _genreBrowseErrorMessage = null;
+  }
+
+  /// Fetches and caches YouTube Music Moods & Genres hub categories.
+  /// Gracefully ignores transient errors so local genre cards stay usable.
+  Future<void> loadMusicGenres() async {
+    if (_disposed || _musicGenres.isNotEmpty || _isLoadingMusicGenres) {
+      return;
+    }
+    _isLoadingMusicGenres = true;
+    try {
+      final List<MusicGenreCategory> loaded =
+          await _gateway.listMusicGenres();
+      if (_disposed) return;
+      if (loaded.isNotEmpty) {
+        _musicGenres = loaded;
+        _safeNotify();
+      }
+    } catch (error) {
+      debugPrint(
+        '[Flumusic] loadMusicGenres failed: ${sanitizeErrorForLog(error)}',
+      );
+    } finally {
+      _isLoadingMusicGenres = false;
+    }
+  }
+
+  String? _matchRemoteGenreParams(String label) {
+    final String normalized = label.trim().toLowerCase();
+    if (normalized.isEmpty || _musicGenres.isEmpty) {
+      return null;
+    }
+    for (final MusicGenreCategory cat in _musicGenres) {
+      if (cat.title.trim().toLowerCase() == normalized) {
+        return cat.params;
+      }
+    }
+    return null;
+  }
+
+  /// Opens a curated YouTube Music genre browse view for [genreLabel].
+  Future<void> browseGenre(String genreLabel, {String? params}) async {
+    final String trimmed = genreLabel.trim();
+    if (trimmed.isEmpty) {
+      clearGenreBrowse();
+      return;
+    }
+
+    _searchDebounceTimer?.cancel();
+    _searchGeneration++;
+    _searchQuery = '';
+    _searchResult = null;
+    _musicSearchResult = null;
+    _searchErrorMessage = null;
+    _searchState = FlumusicViewState.empty;
+
+    final String? resolvedParams = params ?? _matchRemoteGenreParams(trimmed);
+    final int generation = ++_genreBrowseGeneration;
+    _activeGenreLabel = trimmed;
+    _activeGenreParams = resolvedParams;
+    _activeGenreResult = null;
+    _genreBrowseErrorMessage = null;
+    _genreBrowseState = FlumusicViewState.loading;
+    _safeNotify();
+
+    try {
+      final GenreBrowseResult result = await _gateway.browseMusicGenre(
+        genreLabel: trimmed,
+        params: resolvedParams,
+      );
+      if (_disposed || generation != _genreBrowseGeneration) {
+        return;
+      }
+      _activeGenreResult = result;
+      final bool isEmpty = result.playlists.isEmpty &&
+          result.songs.isEmpty &&
+          result.albums.isEmpty;
+      _genreBrowseState =
+          isEmpty ? FlumusicViewState.empty : FlumusicViewState.active;
+      _genreBrowseErrorMessage = null;
+    } catch (error) {
+      if (_disposed || generation != _genreBrowseGeneration) {
+        return;
+      }
+      debugPrint(
+        '[Flumusic] browseGenre failed: ${sanitizeErrorForLog(error)}',
+      );
+      _genreBrowseErrorMessage = formatSearchError(error);
+      _genreBrowseState = FlumusicViewState.error;
+    }
+    _safeNotify();
+  }
+
+  Future<void> retryGenreBrowse() async {
+    final String? label = _activeGenreLabel;
+    if (label == null || label.trim().isEmpty) {
+      return;
+    }
+    await browseGenre(label, params: _activeGenreParams);
+  }
+
+  void clearGenreBrowse() {
+    _resetGenreBrowseState();
+    _safeNotify();
+  }
+
   void onSearchQueryChanged(String query) {
     _searchDebounceTimer?.cancel();
+    _resetGenreBrowseState();
     _searchQuery = query;
 
     final String trimmed = query.trim();
@@ -1667,6 +1796,7 @@ class FlumusicController extends ChangeNotifier {
   /// without debounce delay.
   void searchGenre(String query) {
     _searchDebounceTimer?.cancel();
+    _resetGenreBrowseState();
     _searchQuery = query;
 
     final String trimmed = query.trim();
@@ -1698,6 +1828,7 @@ class FlumusicController extends ChangeNotifier {
 
   void clearSearch() {
     _searchDebounceTimer?.cancel();
+    _resetGenreBrowseState();
     _searchGeneration++;
     _searchQuery = '';
     _searchResult = null;

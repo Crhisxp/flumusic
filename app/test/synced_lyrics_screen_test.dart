@@ -6,7 +6,6 @@ import 'package:flumusic/screens/synced_lyrics_screen.dart';
 import 'package:flumusic/src/rust/third_party/flumusic_core/domain/types.dart';
 import 'package:flumusic/state/album_palette_service.dart';
 import 'package:flumusic/theme/flumusic_theme.dart';
-import 'package:flumusic/theme/flumusic_tokens.dart';
 import 'package:flumusic/widgets/state_views.dart';
 
 Track _sampleTrack() {
@@ -59,7 +58,7 @@ void main() {
       expect(words[2].endMs, 12100);
     });
 
-    test('detectInstrumentalGaps detects intro and mid-song gaps > 5000 ms',
+    test('detectInstrumentalGaps detects intro and mid-song gaps >= 4000 ms',
         () {
       final List<LyricsLine> lines = <LyricsLine>[
         LyricsLine(
@@ -68,14 +67,14 @@ void main() {
           text: 'Opening line after long intro',
         ),
         LyricsLine(
-          startMs: BigInt.from(14000),
+          startMs: BigInt.from(13500),
           endMs: BigInt.from(16000),
-          text: 'Gap before this line is only 4s',
+          text: 'Gap before this line is only 3.5s',
         ),
         LyricsLine(
-          startMs: BigInt.from(24000),
-          endMs: BigInt.from(28000),
-          text: 'After 8s instrumental break',
+          startMs: BigInt.from(20000),
+          endMs: BigInt.from(24000),
+          text: 'After exact 4s instrumental break',
         ),
       ];
 
@@ -86,7 +85,7 @@ void main() {
       expect(gaps[0].endMs, 7000);
       expect(gaps[1].beforeLineIndex, 2);
       expect(gaps[1].startMs, 16000);
-      expect(gaps[1].endMs, 24000);
+      expect(gaps[1].endMs, 20000);
     });
   });
 
@@ -122,7 +121,7 @@ void main() {
     );
 
     testWidgets(
-      'renders 3-dot instrumental indicator for gaps strictly greater than 5 seconds',
+      'renders collapsible 3-dot instrumental indicator for gaps >= 4 seconds',
       (WidgetTester tester) async {
         final List<LyricsLine> lines = <LyricsLine>[
           LyricsLine(
@@ -131,8 +130,8 @@ void main() {
             text: 'First vocal line',
           ),
           LyricsLine(
-            startMs: BigInt.from(17000),
-            endMs: BigInt.from(20000),
+            startMs: BigInt.from(13000),
+            endMs: BigInt.from(16000),
             text: 'Second vocal line',
           ),
         ];
@@ -157,12 +156,25 @@ void main() {
           find.byKey(const ValueKey<String>('instrumental_dots_1')),
           findsOneWidget,
         );
-        expect(find.bySemanticsLabel('Instrumental break'), findsNWidgets(2));
+        // Active intro dots are expanded; inactive mid-song gap is collapsed to 0 height.
+        expect(
+          tester
+              .getSize(find.byKey(const ValueKey<String>('instrumental_dots_0')))
+              .height,
+          greaterThan(0.0),
+        );
+        expect(
+          tester
+              .getSize(find.byKey(const ValueKey<String>('instrumental_dots_1')))
+              .height,
+          0.0,
+        );
+        expect(find.bySemanticsLabel('Instrumental break'), findsOneWidget);
       },
     );
 
     testWidgets(
-      'highlights Enhanced LRC <mm:ss.xx> words progressively on the active line',
+      'highlights Enhanced LRC <mm:ss.xx> words via continuous ShaderMask sweep on the active line',
       (WidgetTester tester) async {
         final ValueNotifier<int> pos = ValueNotifier<int>(1000);
         addTearDown(pos.dispose);
@@ -194,23 +206,46 @@ void main() {
         // Inactive line displays stripped plain text without raw tags.
         expect(find.text('Raw tags hidden'), findsOneWidget);
 
-        // Advance to 2500ms: "Light " completed (white), "through" upcoming (alpha 0.42).
-        pos.value = 2500;
-        await tester.pump();
+        // Active line uses RepaintBoundary + ShaderMask sweep with zero ImageFiltered.
+        expect(find.byType(ImageFiltered), findsNothing);
+        expect(
+          find.byKey(const ValueKey<String>('lyrics_karaoke_repaint_boundary')),
+          findsOneWidget,
+        );
+        final ShaderMask mask = tester.widget<ShaderMask>(
+          find.byKey(const ValueKey<String>('lyrics_karaoke_shader_mask_0')),
+        );
+        expect(mask.blendMode, BlendMode.dstIn);
 
-        final Text richText = tester.widget<Text>(
-          find.byWidgetPredicate(
-            (Widget w) => w is Text && w.textSpan != null,
+        // Zero TextSpans rebuilt per frame on active karaoke sweep.
+        final List<ParsedLyricWord> parsed = resolveEnhancedWords(lines.first)!;
+        final double pStart = computeEnhancedLineProgress(parsed, 1000);
+        final double pMid = computeEnhancedLineProgress(parsed, 2500);
+        final double pEnd = computeEnhancedLineProgress(parsed, 4000);
+        expect(pStart, 0.0);
+        expect(pMid, greaterThan(pStart));
+        expect(pMid, lessThan(pEnd));
+        expect(pEnd, 1.0);
+
+        final Text litTextBefore = tester.widget<Text>(
+          find.descendant(
+            of: find.byKey(
+              const ValueKey<String>('lyrics_karaoke_shader_mask_0'),
+            ),
+            matching: find.byType(Text),
           ),
         );
-        final TextSpan root = richText.textSpan! as TextSpan;
-        final List<TextSpan> wordSpans = root.children!.cast<TextSpan>();
-        expect(wordSpans.length, 3);
-        expect(wordSpans[0].style?.color, FlumusicColors.onSurface);
-        expect(
-          wordSpans[2].style?.color,
-          FlumusicColors.onSurface.withValues(alpha: 0.42),
+        pos.value = 2500;
+        await tester.pump();
+        final Text litTextAfter = tester.widget<Text>(
+          find.descendant(
+            of: find.byKey(
+              const ValueKey<String>('lyrics_karaoke_shader_mask_0'),
+            ),
+            matching: find.byType(Text),
+          ),
         );
+        expect(identical(litTextBefore, litTextAfter), isTrue);
       },
     );
 
@@ -396,20 +431,22 @@ void main() {
         );
         expect(firstVerseOpacity.opacity, closeTo(0.52, 0.01));
 
-        // Exact transition at 12000ms: intro dots deactivate, first verse lights up.
+        // Exact transition at 12000ms: intro dots collapse to 0 height, first verse lights up.
         syncedPos.value = 12000;
         await tester.pump();
+        await tester.pump(const Duration(milliseconds: 280));
 
-        introSemantics = tester.widget<Semantics>(
-          find.descendant(
-            of: find.byKey(const ValueKey<String>('instrumental_dots_0')),
-            matching: find.byWidgetPredicate(
-              (Widget w) =>
-                  w is Semantics && w.properties.label == 'Instrumental break',
-            ),
-          ),
+        expect(
+          tester
+              .getSize(
+                find.byKey(
+                  const ValueKey<String>('instrumental_dots_0'),
+                  skipOffstage: false,
+                ),
+              )
+              .height,
+          0.0,
         );
-        expect(introSemantics.properties.selected, isFalse);
 
         firstVerseOpacity = tester.widget<AnimatedOpacity>(
           find
@@ -466,6 +503,8 @@ void main() {
             ),
           ),
         );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 280));
 
         // During intro (4000 < 12000): intro dots active, karaoke word renderer NOT active on lines[0].
         final Semantics enhancedIntroSemantics = tester.widget<Semantics>(
@@ -493,20 +532,22 @@ void main() {
         );
         expect(karaokeFirstOpacity.opacity, closeTo(0.52, 0.01));
 
-        // Cross exact firstLineStartMs (12000ms): dots deactivate, karaoke activates immediately.
+        // Cross exact firstLineStartMs (12000ms): dots collapse, karaoke activates immediately.
         enhancedPos.value = 12000;
         await tester.pump();
+        await tester.pump(const Duration(milliseconds: 280));
 
-        final Semantics enhancedIntroAfter = tester.widget<Semantics>(
-          find.descendant(
-            of: find.byKey(const ValueKey<String>('instrumental_dots_0')),
-            matching: find.byWidgetPredicate(
-              (Widget w) =>
-                  w is Semantics && w.properties.label == 'Instrumental break',
-            ),
-          ),
+        expect(
+          tester
+              .getSize(
+                find.byKey(
+                  const ValueKey<String>('instrumental_dots_0'),
+                  skipOffstage: false,
+                ),
+              )
+              .height,
+          0.0,
         );
-        expect(enhancedIntroAfter.properties.selected, isFalse);
         expect(
           find.byKey(const ValueKey<String>('lyrics_karaoke_repaint_boundary')),
           findsOneWidget,
@@ -592,52 +633,38 @@ void main() {
           ),
         );
 
-        // Immediately on the same frame: line 2 ("Alpha Beta Gamma") is active via karaoke,
-        // "Alpha " is completed (white), "Gamma" is still upcoming (alpha 0.42),
-        // without any manual tap!
+        // Immediately on the same frame: line 2 ("Alpha Beta Gamma") is active via karaoke
+        // ShaderMask sweep at 15000ms + 500ms offset = 15500ms without any manual tap.
         expect(
           find.byKey(const ValueKey<String>('lyrics_karaoke_repaint_boundary')),
           findsOneWidget,
         );
-        Text richText = tester.widget<Text>(
-          find.descendant(
-            of: find.byKey(
-              const ValueKey<String>('lyrics_karaoke_repaint_boundary'),
-            ),
-            matching: find.byWidgetPredicate(
-              (Widget w) => w is Text && w.textSpan != null,
-            ),
-          ),
-        );
-        List<TextSpan> spans =
-            (richText.textSpan! as TextSpan).children!.cast<TextSpan>();
-        expect(spans[0].text, 'Alpha ');
-        expect(spans[0].style?.color, FlumusicColors.onSurface);
-        expect(spans[2].text, 'Gamma');
         expect(
-          spans[2].style?.color,
-          FlumusicColors.onSurface.withValues(alpha: 0.42),
+          find.byKey(const ValueKey<String>('lyrics_karaoke_shader_mask_0')),
+          findsOneWidget,
         );
+        final List<ParsedLyricWord> arrivedWords =
+            resolveEnhancedWords(arrivedLines[2])!;
+        final double initialProgress =
+            computeEnhancedLineProgress(arrivedWords, 15500);
+        expect(initialProgress, greaterThan(0.0));
+        expect(initialProgress, lessThan(1.0));
 
-        // Continuous ticker progression advances into "Gamma" (> 17500ms completed)
-        // automatically across frames without any manual tap or seek.
+        // Continuous ticker progression advances into line 3 (> 19000ms) automatically
+        // across frames without any manual tap or seek.
         await tester.pump(const Duration(milliseconds: 16));
-        for (int i = 0; i < 22; i++) {
+        for (int i = 0; i < 40; i++) {
           await tester.pump(const Duration(milliseconds: 100));
         }
-
-        richText = tester.widget<Text>(
-          find.descendant(
-            of: find.byKey(
-              const ValueKey<String>('lyrics_karaoke_repaint_boundary'),
-            ),
-            matching: find.byWidgetPredicate(
-              (Widget w) => w is Text && w.textSpan != null,
-            ),
-          ),
+        final AnimatedOpacity line3Opacity = tester.widget<AnimatedOpacity>(
+          find
+              .ancestor(
+                of: find.text('Line three'),
+                matching: find.byType(AnimatedOpacity),
+              )
+              .first,
         );
-        spans = (richText.textSpan! as TextSpan).children!.cast<TextSpan>();
-        expect(spans[2].style?.color, FlumusicColors.onSurface);
+        expect(line3Opacity.opacity, closeTo(1.0, 0.01));
       },
     );
 
@@ -1017,57 +1044,58 @@ void main() {
           );
         }
 
-        Color wordColor(int index) {
-          final Text richText = tester.widget<Text>(
-            find.descendant(
-              of: find.byKey(
-                const ValueKey<String>('lyrics_karaoke_repaint_boundary'),
-              ),
-              matching: find.byWidgetPredicate(
-                (Widget w) => w is Text && w.textSpan != null,
-              ),
-            ),
+        // Active line 1 rendered via karaoke ShaderMask sweep.
+        int activeLineIdx() {
+          final AnimatedOpacity line2Opacity = tester.widget<AnimatedOpacity>(
+            find
+                .ancestor(
+                  of: find.text('Three Four'),
+                  matching: find.byType(AnimatedOpacity),
+                )
+                .first,
           );
-          final List<TextSpan> spans =
-              (richText.textSpan! as TextSpan).children!.cast<TextSpan>();
-          return spans[index].style!.color!;
+          return line2Opacity.opacity >= 0.99 ? 1 : 0;
         }
 
-        // Start at 1000 ms, advance to ~1550 ms so "One " is fully completed (white).
+        Shader maskShader() {
+          final ShaderMask mask = tester.widget<ShaderMask>(
+            find.byKey(const ValueKey<String>('lyrics_karaoke_shader_mask_0')),
+          );
+          return mask.shaderCallback(const Rect.fromLTWH(0, 0, 200, 40));
+        }
+
+        // Start at 1000 ms, advance to ~1550 ms so sweep has progressed significantly.
         await pumpLyrics(discontinuity: 1);
+        expect(activeLineIdx(), 0);
         await tester.pump(const Duration(milliseconds: 16));
         for (int i = 0; i < 6; i++) {
           await tester.pump(const Duration(milliseconds: 90));
         }
-        expect(wordColor(0), FlumusicColors.onSurface);
+        expect(maskShader(), isA<Shader>());
+        expect(activeLineIdx(), 0);
 
-        // Small backward jitter (-120 ms) WITHOUT discontinuity change -> must NOT snap back to dim.
+        // Small backward jitter (-120 ms) WITHOUT discontinuity change -> stays on line 0
+        // without regressing to empty/dim.
         pos.value = 1430;
         await tester.pump();
-        expect(wordColor(0), FlumusicColors.onSurface);
+        expect(activeLineIdx(), 0);
 
-        // Explicit seek backward with discontinuity increment -> re-anchors immediately to 1000 ms.
+        // Explicit seek backward with discontinuity increment -> re-anchors immediately to 1000 ms
+        // (karaoke RepaintBoundary still on line 0).
         pos.value = 1000;
         await pumpLyrics(discontinuity: 2);
         await tester.pump();
+        expect(activeLineIdx(), 0);
         expect(
-          wordColor(1),
-          FlumusicColors.onSurface.withValues(alpha: 0.42),
+          find.byKey(const ValueKey<String>('lyrics_karaoke_shader_mask_0')),
+          findsOneWidget,
         );
 
         // Explicit seek forward (< 2500 ms) with discontinuity increment -> re-anchors immediately to line 2.
         pos.value = 2600;
         await pumpLyrics(discontinuity: 3);
         await tester.pump();
-        final AnimatedOpacity line2Opacity = tester.widget<AnimatedOpacity>(
-          find
-              .ancestor(
-                of: find.text('Three Four'),
-                matching: find.byType(AnimatedOpacity),
-              )
-              .first,
-        );
-        expect(line2Opacity.opacity, closeTo(1.0, 0.01));
+        expect(activeLineIdx(), 1);
       },
     );
   });

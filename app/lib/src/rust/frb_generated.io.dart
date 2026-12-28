@@ -116,10 +116,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   TrackId dco_decode_box_autoadd_track_id(dynamic raw);
 
   @protected
+  int dco_decode_box_autoadd_u_32(dynamic raw);
+
+  @protected
   BigInt dco_decode_box_autoadd_u_64(dynamic raw);
 
   @protected
   BigInt dco_decode_box_autoadd_usize(dynamic raw);
+
+  @protected
+  GenreBrowseResult dco_decode_genre_browse_result(dynamic raw);
+
+  @protected
+  GenrePlaylistItem dco_decode_genre_playlist_item(dynamic raw);
 
   @protected
   int dco_decode_i_32(dynamic raw);
@@ -137,10 +146,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<ArtistSearchItem> dco_decode_list_artist_search_item(dynamic raw);
 
   @protected
+  List<GenrePlaylistItem> dco_decode_list_genre_playlist_item(dynamic raw);
+
+  @protected
   List<LyricsLine> dco_decode_list_lyrics_line(dynamic raw);
 
   @protected
   List<LyricsWord> dco_decode_list_lyrics_word(dynamic raw);
+
+  @protected
+  List<MusicGenreCategory> dco_decode_list_music_genre_category(dynamic raw);
 
   @protected
   List<Playlist> dco_decode_list_playlist(dynamic raw);
@@ -174,6 +189,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   LyricsWord dco_decode_lyrics_word(dynamic raw);
+
+  @protected
+  MusicGenreCategory dco_decode_music_genre_category(dynamic raw);
 
   @protected
   MusicSearchFilter dco_decode_music_search_filter(dynamic raw);
@@ -212,6 +230,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   TrackCounterpart? dco_decode_opt_box_autoadd_track_counterpart(dynamic raw);
+
+  @protected
+  int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
 
   @protected
   BigInt? dco_decode_opt_box_autoadd_u_64(dynamic raw);
@@ -388,10 +409,21 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   TrackId sse_decode_box_autoadd_track_id(SseDeserializer deserializer);
 
   @protected
+  int sse_decode_box_autoadd_u_32(SseDeserializer deserializer);
+
+  @protected
   BigInt sse_decode_box_autoadd_u_64(SseDeserializer deserializer);
 
   @protected
   BigInt sse_decode_box_autoadd_usize(SseDeserializer deserializer);
+
+  @protected
+  GenreBrowseResult sse_decode_genre_browse_result(
+      SseDeserializer deserializer);
+
+  @protected
+  GenrePlaylistItem sse_decode_genre_playlist_item(
+      SseDeserializer deserializer);
 
   @protected
   int sse_decode_i_32(SseDeserializer deserializer);
@@ -411,10 +443,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
       SseDeserializer deserializer);
 
   @protected
+  List<GenrePlaylistItem> sse_decode_list_genre_playlist_item(
+      SseDeserializer deserializer);
+
+  @protected
   List<LyricsLine> sse_decode_list_lyrics_line(SseDeserializer deserializer);
 
   @protected
   List<LyricsWord> sse_decode_list_lyrics_word(SseDeserializer deserializer);
+
+  @protected
+  List<MusicGenreCategory> sse_decode_list_music_genre_category(
+      SseDeserializer deserializer);
 
   @protected
   List<Playlist> sse_decode_list_playlist(SseDeserializer deserializer);
@@ -449,6 +489,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   LyricsWord sse_decode_lyrics_word(SseDeserializer deserializer);
+
+  @protected
+  MusicGenreCategory sse_decode_music_genre_category(
+      SseDeserializer deserializer);
 
   @protected
   MusicSearchFilter sse_decode_music_search_filter(
@@ -496,6 +540,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   TrackCounterpart? sse_decode_opt_box_autoadd_track_counterpart(
       SseDeserializer deserializer);
+
+  @protected
+  int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer);
 
   @protected
   BigInt? sse_decode_opt_box_autoadd_u_64(SseDeserializer deserializer);
@@ -684,10 +731,21 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_box_autoadd_track_id(TrackId self, SseSerializer serializer);
 
   @protected
+  void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer);
+
+  @protected
   void sse_encode_box_autoadd_u_64(BigInt self, SseSerializer serializer);
 
   @protected
   void sse_encode_box_autoadd_usize(BigInt self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_genre_browse_result(
+      GenreBrowseResult self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_genre_playlist_item(
+      GenrePlaylistItem self, SseSerializer serializer);
 
   @protected
   void sse_encode_i_32(int self, SseSerializer serializer);
@@ -708,12 +766,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
       List<ArtistSearchItem> self, SseSerializer serializer);
 
   @protected
+  void sse_encode_list_genre_playlist_item(
+      List<GenrePlaylistItem> self, SseSerializer serializer);
+
+  @protected
   void sse_encode_list_lyrics_line(
       List<LyricsLine> self, SseSerializer serializer);
 
   @protected
   void sse_encode_list_lyrics_word(
       List<LyricsWord> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_music_genre_category(
+      List<MusicGenreCategory> self, SseSerializer serializer);
 
   @protected
   void sse_encode_list_playlist(List<Playlist> self, SseSerializer serializer);
@@ -750,6 +816,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_lyrics_word(LyricsWord self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_music_genre_category(
+      MusicGenreCategory self, SseSerializer serializer);
 
   @protected
   void sse_encode_music_search_filter(
@@ -797,6 +867,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_track_counterpart(
       TrackCounterpart? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer);
 
   @protected
   void sse_encode_opt_box_autoadd_u_64(BigInt? self, SseSerializer serializer);

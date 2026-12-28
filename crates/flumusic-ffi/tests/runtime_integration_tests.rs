@@ -17,11 +17,12 @@ use flumusic_core::providers::{
 };
 use flumusic_core::storage::{MetadataSyncProvider, SqliteMetadataStore, LYRICS_CACHE_TTL_MS};
 use flumusic_ffi::api::{
-    current_playback_state, fetch_album_detail, fetch_artist_detail, fetch_autoplay_suggestions,
-    fetch_lyrics, get_lyrics_offset_ms, import_playlist_from_url, is_autoplay_enabled,
-    list_playlists, record_autoplay_skip, record_track_listen_progress, resolve_stream_source,
-    resolve_track_artwork, resolve_track_counterpart, search_music, select_queue_tracks,
-    set_autoplay_enabled, set_lyrics_offset_ms,
+    browse_music_genre, current_playback_state, fetch_album_detail, fetch_artist_detail,
+    fetch_autoplay_suggestions, fetch_lyrics, get_lyrics_offset_ms, import_playlist_from_url,
+    is_autoplay_enabled, list_music_genres, list_playlists, record_autoplay_skip,
+    record_track_listen_progress, resolve_stream_source, resolve_track_artwork,
+    resolve_track_counterpart, search_music, select_queue_tracks, set_autoplay_enabled,
+    set_lyrics_offset_ms,
 };
 use flumusic_ffi::runtime::{
     with_runtime_result, FfiRuntime, MAX_CONCURRENT_LYRICS, MAX_CONCURRENT_SEARCHES,
@@ -1154,39 +1155,61 @@ fn ffi_api_search_music_album_detail_cache_and_track_counterpart() {
 }
 
 #[test]
-fn runtime_default_three_provider_cascade_falls_back_to_kugou_enhanced() {
-    let mock_http = Arc::new(ScriptedMockHttpClient::new(vec![
-        // 1. LRCLIB /api/get -> 404
-        Ok(HttpResponse {
-            status: 404,
-            headers: Vec::new(),
-            body: String::new(),
-        }),
-        // 2. LRCLIB /api/search -> []
-        Ok(HttpResponse {
-            status: 200,
-            headers: Vec::new(),
-            body: "[]".to_string(),
-        }),
-        // 3. NetEase /api/search/get -> empty songs
-        Ok(HttpResponse {
-            status: 200,
-            headers: Vec::new(),
-            body: r#"{"result":{"songs":[]}}"#.to_string(),
-        }),
-        // 4. KuGou /search -> matching candidate
-        Ok(HttpResponse {
-            status: 200,
-            headers: Vec::new(),
-            body: r#"{"candidates":[{"id":"kg-1","accesskey":"ak-1","song":"Cascade Song","singer":"Cascade Artist","duration":180000,"score":95}]}"#.to_string(),
-        }),
-        // 5. KuGou /download -> Base64 KRC Enhanced lyrics ("[1000,2000]<0,400,0>Hello <400,500,0>world")
-        Ok(HttpResponse {
-            status: 200,
-            headers: Vec::new(),
-            body: r#"{"content":"WzEwMDAsMjAwMF08MCw0MDAsMD5IZWxsbyA8NDAwLDUwMCwwPndvcmxk"}"#.to_string(),
-        }),
-    ]));
+fn runtime_default_parallel_wave_cascade_falls_back_to_kugou_enhanced() {
+    struct RoutingLyricsHttpClient;
+
+    impl HttpClient for RoutingLyricsHttpClient {
+        fn get(&self, request: &HttpRequest) -> Result<HttpResponse, PlaybackError> {
+            let url = request.url.as_str();
+            if url.contains("lyrics-api.boidu.dev") || url.contains("lrc.red") {
+                return Ok(HttpResponse {
+                    status: 404,
+                    headers: Vec::new(),
+                    body: String::new(),
+                });
+            }
+            if url.contains("lrclib.net/api/get") {
+                return Ok(HttpResponse {
+                    status: 404,
+                    headers: Vec::new(),
+                    body: String::new(),
+                });
+            }
+            if url.contains("lrclib.net/api/search") {
+                return Ok(HttpResponse {
+                    status: 200,
+                    headers: Vec::new(),
+                    body: "[]".to_string(),
+                });
+            }
+            if url.contains("music.163.com/api/search/get") {
+                return Ok(HttpResponse {
+                    status: 200,
+                    headers: Vec::new(),
+                    body: r#"{"result":{"songs":[]}}"#.to_string(),
+                });
+            }
+            if url.contains("lyrics.kugou.com/search") {
+                return Ok(HttpResponse {
+                    status: 200,
+                    headers: Vec::new(),
+                    body: r#"{"candidates":[{"id":"kg-1","accesskey":"ak-1","song":"Cascade Song","singer":"Cascade Artist","duration":180000,"score":95}]}"#.to_string(),
+                });
+            }
+            if url.contains("lyrics.kugou.com/download") {
+                return Ok(HttpResponse {
+                    status: 200,
+                    headers: Vec::new(),
+                    body:
+                        r#"{"content":"WzEwMDAsMjAwMF08MCw0MDAsMD5IZWxsbyA8NDAwLDUwMCwwPndvcmxk"}"#
+                            .to_string(),
+                });
+            }
+            panic!("unexpected URL in parallel wave cascade test: {url}");
+        }
+    }
+
+    let mock_http = Arc::new(RoutingLyricsHttpClient);
 
     let mut rt = FfiRuntime::new();
     rt.set_http_client(mock_http);
@@ -1433,5 +1456,130 @@ fn ffi_api_select_queue_tracks_and_resolve_stream_source_do_not_open_audio_backe
     assert_eq!(
         with_runtime_result(|rt| Ok(rt.backend_open_count())).unwrap(),
         0
+    );
+}
+
+#[test]
+fn ffi_api_list_and_browse_music_genres_caches_and_falls_back() {
+    let _guard = GLOBAL_API_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    let db = TempDbPath::new("m8b_genres_ffi");
+    let store: Arc<dyn MetadataSyncProvider> =
+        Arc::new(SqliteMetadataStore::open_file(db.as_str()).unwrap());
+    let audio: Arc<dyn AudioSourceProvider> = Arc::new(StubAudioSource::new(Duration::ZERO));
+    let lyrics: Arc<dyn LyricsProvider> = Arc::new(CountingLyricsProvider::new(Duration::ZERO));
+
+    let mock_http = Arc::new(ScriptedMockHttpClient::new(vec![
+        // 1. list_music_genres -> FEmusic_moods_and_genres
+        Ok(HttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: r#"{
+                "contents": {
+                    "singleColumnBrowseResultsRenderer": {
+                        "tabs": [{
+                            "tabRenderer": {
+                                "content": {
+                                    "sectionListRenderer": {
+                                        "contents": [{
+                                            "gridRenderer": {
+                                                "items": [{
+                                                    "musicNavigationButtonRenderer": {
+                                                        "buttonText": {"runs": [{"text": "Latin"}]},
+                                                        "solid": {"leftStripeColor": 4294927999},
+                                                        "clickCommand": {"browseEndpoint": {"browseId": "FEmusic_moods_and_genres_category", "params": "ggMPOg1uX1lMbVZ"}}
+                                                    }
+                                                }]
+                                            }
+                                        }]
+                                    }
+                                }
+                            }
+                        }]
+                    }
+                }
+            }"#.to_string(),
+        }),
+        // 2. browse_music_genre("Latina / Reggaetón", None) -> FEmusic_moods_and_genres_category
+        Ok(HttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: r#"{
+                "header": {"musicHeaderRenderer": {"title": {"runs": [{"text": "Latin"}]}}},
+                "contents": {
+                    "singleColumnBrowseResultsRenderer": {
+                        "tabs": [{
+                            "tabRenderer": {
+                                "content": {
+                                    "sectionListRenderer": {
+                                        "contents": [{
+                                            "musicCarouselShelfRenderer": {
+                                                "contents": [{
+                                                    "musicTwoRowItemRenderer": {
+                                                        "title": {"runs": [{"text": "Viva Latino"}]},
+                                                        "subtitle": {"runs": [{"text": "YouTube Music"}]},
+                                                        "navigationEndpoint": {"browseEndpoint": {"browseId": "VLRDCLAK5uy_viva"}}
+                                                    }
+                                                }]
+                                            }
+                                        }]
+                                    }
+                                }
+                            }
+                        }]
+                    }
+                }
+            }"#.to_string(),
+        }),
+        // 3. browse_music_genre("Obscure Niche", None) -> unmapped, falls back to /search (empty -> StubAudioSource)
+        Ok(HttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: r#"{"contents":{}}"#.to_string(),
+        }),
+    ]));
+
+    with_runtime_result(|rt| {
+        rt.configure_providers(store, audio, lyrics);
+        rt.set_http_client(mock_http);
+        Ok(())
+    })
+    .unwrap();
+
+    // 1. list_music_genres fetches and caches
+    let genres = list_music_genres().unwrap();
+    assert_eq!(genres.len(), 1);
+    assert_eq!(genres[0].title, "Latin");
+    assert_eq!(genres[0].params, "ggMPOg1uX1lMbVZ");
+    assert_eq!(genres[0].color_argb, Some(4294927999));
+
+    // Second call hits 30m cache (0 extra requests)
+    assert_eq!(list_music_genres().unwrap(), genres);
+
+    // 2. browse_music_genre resolves alias + caches category response
+    let latin = browse_music_genre("Latina / Reggaetón".to_string(), None).unwrap();
+    assert_eq!(latin.title, "Latin");
+    assert!(!latin.used_fallback_search);
+    assert_eq!(latin.playlists.len(), 1);
+    assert_eq!(latin.playlists[0].browse_id, "VLRDCLAK5uy_viva");
+    assert_eq!(
+        browse_music_genre(
+            "Latina / Reggaetón".to_string(),
+            Some("ggMPOg1uX1lMbVZ".to_string())
+        )
+        .unwrap(),
+        latin
+    );
+
+    // 3. Unmapped genre falls back cleanly to "{genre} hits playlist" search
+    let fallback = browse_music_genre("Obscure Niche".to_string(), None).unwrap();
+    assert!(fallback.used_fallback_search);
+    assert_eq!(fallback.title, "Obscure Niche");
+    assert_eq!(fallback.songs.len(), 1);
+    assert_eq!(
+        fallback.songs[0].id.external_id,
+        "Obscure Niche hits playlist"
     );
 }

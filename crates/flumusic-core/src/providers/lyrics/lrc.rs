@@ -22,6 +22,43 @@ pub fn lyrics_kind_rank(kind: LyricsKind) -> u8 {
     }
 }
 
+/// Validates that timed lyrics timestamps fit within `track_duration_ms`.
+///
+/// Returns `true` when `track_duration_ms == 0` or `lines.is_empty()`. Rejects
+/// wildly longer tracks (`max_ts > track_duration_ms + 30_000`) and obviously
+/// truncated matches (`track_duration_ms >= 90_000 && lines.len() >= 5 && max_ts > 0 && max_ts < track_duration_ms / 5`).
+pub fn timestamps_fit_duration(lines: &[LyricsLine], track_duration_ms: u64) -> bool {
+    if track_duration_ms == 0 || lines.is_empty() {
+        return true;
+    }
+
+    let mut max_ts = 0u64;
+    for line in lines {
+        max_ts = max_ts.max(line.start_ms);
+        if let Some(end_ms) = line.end_ms {
+            max_ts = max_ts.max(end_ms);
+        }
+        if let Some(ref words) = line.words {
+            for word in words {
+                max_ts = max_ts.max(word.end_ms);
+            }
+        }
+    }
+
+    if max_ts > track_duration_ms.saturating_add(30_000) {
+        return false;
+    }
+    if track_duration_ms >= 90_000
+        && lines.len() >= 5
+        && max_ts > 0
+        && max_ts < track_duration_ms / 5
+    {
+        return false;
+    }
+
+    true
+}
+
 /// Parses NetEase YRC word-by-word lyrics (`[line_start,line_dur](word_start,word_dur,0)word...`)
 /// into sorted `LyricsLine` entries with `words: Some(Vec<LyricsWord>)`.
 pub fn parse_yrc_lyrics(input: &str) -> Vec<LyricsLine> {
@@ -126,12 +163,26 @@ pub fn parse_ttml_lyrics(input: &str) -> Vec<LyricsLine> {
             .map(|end| end.max(start_ms));
 
         let inner = input.get(content_start..content_end).unwrap_or("");
-        let line_text = extract_ttml_plain_text(inner);
+        let mut line_text = extract_ttml_plain_text(inner);
         if line_text.is_empty() {
             continue;
         }
 
-        let words = parse_ttml_span_words(inner, end_ms);
+        let mut words = parse_ttml_span_words(inner, end_ms);
+        let is_backing_vocal = extract_xml_attr(attrs_raw, "ttm:role")
+            .is_some_and(|role| role.trim().eq_ignore_ascii_case("x-bg"));
+        if is_backing_vocal && !(line_text.starts_with('(') && line_text.ends_with(')')) {
+            line_text = format!("({line_text})");
+            if let Some(ref mut word_list) = words {
+                if let Some(first) = word_list.first_mut() {
+                    first.text.insert(0, '(');
+                }
+                if let Some(last) = word_list.last_mut() {
+                    last.text.push(')');
+                }
+            }
+        }
+
         lines.push(LyricsLine {
             start_ms,
             end_ms,
@@ -693,9 +744,48 @@ fn merge_ttml_gap_text(segments: &mut [NormalizedSegment], gap_raw: &str) {
     }
 }
 
-fn parse_ttml_span_words(inner: &str, line_end_ms: Option<u64>) -> Option<Vec<LyricsWord>> {
+fn find_matching_span_close(lower: &str, content_start: usize) -> Option<(usize, usize)> {
+    let mut depth = 1usize;
+    let mut pos = content_start;
+
+    while let Some(tail) = lower.get(pos..) {
+        let rel_lt = tail.find('<')?;
+        let abs_lt = pos + rel_lt;
+        let after_lt = lower.get(abs_lt..).unwrap_or("");
+
+        if after_lt.starts_with("</span") {
+            let next_byte = after_lt.as_bytes().get(6).copied();
+            if next_byte.is_some_and(|b| b.is_ascii_whitespace() || b == b'>') {
+                let rel_gt = after_lt.find('>')?;
+                depth -= 1;
+                let close_end = abs_lt + rel_gt + 1;
+                if depth == 0 {
+                    return Some((abs_lt, close_end));
+                }
+                pos = close_end;
+                continue;
+            }
+        } else if after_lt.starts_with("<span") {
+            let next_byte = after_lt.as_bytes().get(5).copied();
+            if next_byte.is_some_and(|b| b.is_ascii_whitespace() || b == b'>' || b == b'/') {
+                let after_name = lower.get(abs_lt + 5..)?;
+                let (rel_gt, self_closing) = find_tag_close(after_name)?;
+                if !self_closing {
+                    depth += 1;
+                }
+                pos = abs_lt + 5 + rel_gt + 1;
+                continue;
+            }
+        }
+
+        pos = abs_lt + 1;
+    }
+
+    None
+}
+
+fn collect_ttml_span_segments(inner: &str, segments: &mut Vec<NormalizedSegment>) {
     let lower = inner.to_ascii_lowercase();
-    let mut segments: Vec<NormalizedSegment> = Vec::new();
     let mut cursor = 0usize;
 
     while let Some(tail_lower) = lower.get(cursor..) {
@@ -704,7 +794,7 @@ fn parse_ttml_span_words(inner: &str, line_end_ms: Option<u64>) -> Option<Vec<Ly
         };
         let tag_start = cursor + rel_span;
         if let Some(gap_before) = inner.get(cursor..tag_start) {
-            merge_ttml_gap_text(&mut segments, gap_before);
+            merge_ttml_gap_text(segments, gap_before);
         }
 
         let Some(after_name) = lower.get(tag_start + 5..) else {
@@ -725,17 +815,16 @@ fn parse_ttml_span_words(inner: &str, line_end_ms: Option<u64>) -> Option<Vec<Ly
             continue;
         }
 
-        let Some(close_rel) = lower.get(content_start..).and_then(|s| s.find("</span>")) else {
+        let Some((content_end, close_end)) = find_matching_span_close(&lower, content_start) else {
             cursor = content_start;
             continue;
         };
-        let content_end = content_start + close_rel;
-        cursor = content_end + 7;
+        cursor = close_end;
 
         let span_inner = inner.get(content_start..content_end).unwrap_or("");
         let Some(start_ms) = extract_xml_attr(attrs_raw, "begin").and_then(parse_ttml_timestamp_ms)
         else {
-            merge_ttml_gap_text(&mut segments, span_inner);
+            collect_ttml_span_segments(span_inner, segments);
             continue;
         };
         let end_ms = extract_xml_attr(attrs_raw, "end")
@@ -746,13 +835,24 @@ fn parse_ttml_span_words(inner: &str, line_end_ms: Option<u64>) -> Option<Vec<Ly
                     .map(|dur| start_ms.saturating_add(dur))
             });
 
-        let span_raw = extract_ttml_raw_text(span_inner);
-        push_normalized_segment(&mut segments, start_ms, end_ms, &span_raw, false);
+        let mut nested_segments = Vec::new();
+        collect_ttml_span_segments(span_inner, &mut nested_segments);
+        if nested_segments.is_empty() {
+            let span_raw = extract_ttml_raw_text(span_inner);
+            push_normalized_segment(segments, start_ms, end_ms, &span_raw, false);
+        } else {
+            segments.extend(nested_segments);
+        }
     }
 
     if let Some(trailing) = inner.get(cursor..) {
-        merge_ttml_gap_text(&mut segments, trailing);
+        merge_ttml_gap_text(segments, trailing);
     }
+}
+
+fn parse_ttml_span_words(inner: &str, line_end_ms: Option<u64>) -> Option<Vec<LyricsWord>> {
+    let mut segments: Vec<NormalizedSegment> = Vec::new();
+    collect_ttml_span_segments(inner, &mut segments);
     trim_trailing_space_on_last_non_empty(&mut segments);
 
     let words = build_words_from_segments(&segments, line_end_ms);
@@ -1521,5 +1621,108 @@ no bracket
         );
         assert_eq!(krc[2].start_ms, 20_000);
         assert_eq!(krc[2].text, "月亮");
+    }
+
+    #[test]
+    fn parse_ttml_handles_nested_spans_and_backing_vocals() {
+        let input = r#"<tt xmlns:ttm="http://www.w3.org/ns/ttml#metadata"><body><div>
+            <p begin="1s" end="4s">
+                <span begin="1s" end="1.8s">Main</span>
+                <span ttm:role="x-bg"><span begin="2s" end="2.8s">ooh</span> <span begin="2.8s" end="3.5s">yeah</span></span>
+                <span begin="3.5s" end="4s">now</span>
+            </p>
+            <p begin="5s" end="7s" ttm:role="x-bg"><span begin="5s" end="6s">backing</span> <span begin="6s" end="7s">vocals</span></p>
+            <p begin="8s" end="9s" ttm:role="x-bg">(already wrapped)</p>
+            <p begin="10s" end="11s" ttm:role="x-bg">plain backing</p>
+        </div></body></tt>"#;
+
+        let lines = parse_ttml_lyrics(input);
+        assert_eq!(lines.len(), 4);
+
+        assert_eq!(lines[0].text, "Main ooh yeah now");
+        let w0 = lines[0].words.as_ref().unwrap();
+        let joined0: String = w0.iter().map(|w| w.text.as_str()).collect();
+        assert_eq!(joined0, "Main ooh yeah now");
+        assert_eq!(w0.len(), 4);
+        assert_eq!(w0[1].text, "ooh ");
+        assert_eq!(w0[1].start_ms, 2_000);
+        assert_eq!(w0[2].text, "yeah ");
+        assert_eq!(w0[2].start_ms, 2_800);
+        assert_eq!(w0[3].text, "now");
+
+        assert_eq!(lines[1].text, "(backing vocals)");
+        let w1 = lines[1].words.as_ref().unwrap();
+        assert_eq!(w1.len(), 2);
+        assert_eq!(w1[0].text, "(backing ");
+        assert_eq!(w1[1].text, "vocals)");
+        let joined1: String = w1.iter().map(|w| w.text.as_str()).collect();
+        assert_eq!(joined1, "(backing vocals)");
+
+        assert_eq!(lines[2].text, "(already wrapped)");
+        assert_eq!(lines[2].words, None);
+
+        assert_eq!(lines[3].text, "(plain backing)");
+        assert_eq!(lines[3].words, None);
+    }
+
+    #[test]
+    fn timestamps_fit_duration_validates_bounds_and_truncation() {
+        assert!(timestamps_fit_duration(&[], 180_000));
+
+        let valid_lines = vec![
+            LyricsLine {
+                start_ms: 10_000,
+                end_ms: Some(15_000),
+                text: "Line 1".to_string(),
+                words: Some(vec![LyricsWord {
+                    start_ms: 10_000,
+                    end_ms: 14_500,
+                    text: "Line 1".to_string(),
+                }]),
+            },
+            LyricsLine {
+                start_ms: 170_000,
+                end_ms: Some(179_000),
+                text: "Line 2".to_string(),
+                words: None,
+            },
+        ];
+        // track_duration_ms == 0 always passes
+        assert!(timestamps_fit_duration(&valid_lines, 0));
+        // Within +30s margin passes
+        assert!(timestamps_fit_duration(&valid_lines, 180_000));
+        assert!(timestamps_fit_duration(&valid_lines, 150_000));
+        // Wildly longer track mismatch (> duration + 30_000) fails
+        assert!(!timestamps_fit_duration(&valid_lines, 148_000));
+
+        // Word end_ms exceeding duration + 30_000 also fails
+        let long_word_line = vec![LyricsLine {
+            start_ms: 10_000,
+            end_ms: None,
+            text: "Word".to_string(),
+            words: Some(vec![LyricsWord {
+                start_ms: 10_000,
+                end_ms: 215_000,
+                text: "Word".to_string(),
+            }]),
+        }];
+        assert!(!timestamps_fit_duration(&long_word_line, 180_000));
+
+        // Obviously truncated mismatch: duration >= 90s, >= 5 lines, max_ts < duration / 5
+        let truncated: Vec<LyricsLine> = (0..5)
+            .map(|i| LyricsLine {
+                start_ms: (i + 1) * 5_000,
+                end_ms: Some((i + 1) * 5_000 + 2_000),
+                text: format!("Line {i}"),
+                words: None,
+            })
+            .collect();
+        // max_ts = 27_000, track_duration_ms = 200_000 (200_000 / 5 = 40_000) -> rejected
+        assert!(!timestamps_fit_duration(&truncated, 200_000));
+        // Same lines on a 100s track (100_000 / 5 = 20_000) -> accepted
+        assert!(timestamps_fit_duration(&truncated, 100_000));
+        // Plain lyrics (max_ts == 0) -> accepted
+        let plain = parse_plain_lyrics("a\nb\nc\nd\ne\nf");
+        assert!(timestamps_fit_duration(&plain, 200_000));
     }
 }

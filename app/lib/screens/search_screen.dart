@@ -141,6 +141,15 @@ class SearchScreen extends StatefulWidget {
     this.onVideoTap,
     this.onRecentQueryTap,
     this.onGenreTap,
+    this.remoteGenres = const <MusicGenreCategory>[],
+    this.activeGenreLabel,
+    this.genreBrowseResult,
+    this.genreBrowseState = FlumusicViewState.empty,
+    this.genreBrowseErrorMessage,
+    this.onGenreBrowseTap,
+    this.onCloseGenreBrowse,
+    this.onRetryGenreBrowse,
+    this.onGenrePlaylistTap,
   });
 
   final FlumusicViewState state;
@@ -166,6 +175,15 @@ class SearchScreen extends StatefulWidget {
   final ValueChanged<Track>? onVideoTap;
   final ValueChanged<String>? onRecentQueryTap;
   final ValueChanged<String>? onGenreTap;
+  final List<MusicGenreCategory> remoteGenres;
+  final String? activeGenreLabel;
+  final GenreBrowseResult? genreBrowseResult;
+  final FlumusicViewState genreBrowseState;
+  final String? genreBrowseErrorMessage;
+  final void Function(String label, {String? params})? onGenreBrowseTap;
+  final VoidCallback? onCloseGenreBrowse;
+  final VoidCallback? onRetryGenreBrowse;
+  final ValueChanged<GenrePlaylistItem>? onGenrePlaylistTap;
 
   @override
   State<SearchScreen> createState() => _SearchScreenState();
@@ -217,7 +235,24 @@ class _SearchScreenState extends State<SearchScreen> {
     widget.onFilterChanged?.call(filter);
   }
 
+  String? _matchRemoteParams(String label) {
+    final String normalized = label.trim().toLowerCase();
+    for (final MusicGenreCategory category in widget.remoteGenres) {
+      if (category.title.trim().toLowerCase() == normalized) {
+        return category.params;
+      }
+    }
+    return null;
+  }
+
   void _handleGenreTap(SearchGenreItem genre) {
+    if (widget.onGenreBrowseTap != null) {
+      widget.onGenreBrowseTap!(
+        genre.label,
+        params: _matchRemoteParams(genre.label),
+      );
+      return;
+    }
     _controller.value = TextEditingValue(
       text: genre.query,
       selection: TextSelection.collapsed(offset: genre.query.length),
@@ -230,6 +265,8 @@ class _SearchScreenState extends State<SearchScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final bool showGenreBrowse =
+        widget.activeGenreLabel != null && _controller.text.trim().isEmpty;
     return ListView(
       padding: widget.contentPadding,
       children: <Widget>[
@@ -243,12 +280,154 @@ class _SearchScreenState extends State<SearchScreen> {
           onClear: _handleClear,
         ),
         const SizedBox(height: FlumusicSpacing.md),
-        _SearchFilterRow(
-          selectedFilter: _selectedFilter,
-          onFilterSelected: _handleFilterTap,
+        if (showGenreBrowse)
+          _buildGenreBrowseView()
+        else ...<Widget>[
+          _SearchFilterRow(
+            selectedFilter: _selectedFilter,
+            onFilterSelected: _handleFilterTap,
+          ),
+          const SizedBox(height: FlumusicSpacing.lg),
+          _buildBody(),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildGenreBrowseView() {
+    final GenreBrowseResult? result = widget.genreBrowseResult;
+    final String title = (result != null && result.title.trim().isNotEmpty)
+        ? result.title
+        : (widget.activeGenreLabel ?? '');
+    final bool usedFallback = result?.usedFallbackSearch == true;
+
+    Widget content;
+    switch (widget.genreBrowseState) {
+      case FlumusicViewState.loading:
+        content = FlumusicSkeletonList(
+          isPowerSaveMode: widget.isPowerSaveMode,
+          padding: EdgeInsets.zero,
+        );
+      case FlumusicViewState.error:
+        content = FlumusicErrorCard(
+          title: 'No se pudo cargar el género',
+          message: widget.genreBrowseErrorMessage ??
+              'Comprueba tu conexión e inténtalo de nuevo.',
+          onRetry: widget.onRetryGenreBrowse ?? () {},
+          isPowerSaveMode: widget.isPowerSaveMode,
+        );
+      case FlumusicViewState.empty:
+        content = const FlumusicEmptyState(
+          icon: Icons.music_off_rounded,
+          title: 'Sin contenido para este género',
+          subtitle: 'Prueba con otro género o realiza una búsqueda.',
+        );
+      case FlumusicViewState.active:
+        if (result == null ||
+            (result.playlists.isEmpty &&
+                result.songs.isEmpty &&
+                result.albums.isEmpty)) {
+          content = const FlumusicEmptyState(
+            icon: Icons.music_off_rounded,
+            title: 'Sin contenido para este género',
+            subtitle: 'Prueba con otro género o realiza una búsqueda.',
+          );
+        } else {
+          content = Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              if (result.playlists.isNotEmpty) ...<Widget>[
+                const Text(
+                  'Playlists y mixes',
+                  style: FlumusicTypography.headlineMd,
+                ),
+                const SizedBox(height: FlumusicSpacing.sm),
+                SizedBox(
+                  height: 186.0,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: result.playlists.length,
+                    separatorBuilder: (_, __) =>
+                        const SizedBox(width: FlumusicSpacing.sm + 4.0),
+                    itemBuilder: (BuildContext context, int index) {
+                      final GenrePlaylistItem playlist =
+                          result.playlists[index];
+                      return _GenrePlaylistCard(
+                        playlist: playlist,
+                        onTap: widget.onGenrePlaylistTap != null
+                            ? () => widget.onGenrePlaylistTap!(playlist)
+                            : null,
+                      );
+                    },
+                  ),
+                ),
+                if (result.songs.isNotEmpty || result.albums.isNotEmpty)
+                  const SizedBox(height: FlumusicSpacing.lg),
+              ],
+              if (result.songs.isNotEmpty) ...<Widget>[
+                const Text(
+                  'Canciones destacadas',
+                  style: FlumusicTypography.headlineMd,
+                ),
+                const SizedBox(height: FlumusicSpacing.sm),
+                ...result.songs.map(
+                  (Track track) => _SearchTrackRow(
+                    track: track,
+                    onTap: () => widget.onTrackTap?.call(track),
+                    onMenuTap: () => widget.onTrackMenuTap?.call(track),
+                  ),
+                ),
+                if (result.albums.isNotEmpty)
+                  const SizedBox(height: FlumusicSpacing.lg),
+              ],
+              if (result.albums.isNotEmpty) ...<Widget>[
+                const Text(
+                  'Álbumes',
+                  style: FlumusicTypography.headlineMd,
+                ),
+                const SizedBox(height: FlumusicSpacing.sm),
+                ...result.albums.map(
+                  (AlbumSearchItem album) => _AlbumSearchRow(
+                    album: album,
+                    onTap: widget.onAlbumTap != null
+                        ? () => widget.onAlbumTap!(album)
+                        : null,
+                  ),
+                ),
+              ],
+            ],
+          );
+        }
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Row(
+          children: <Widget>[
+            IconButton(
+              key: const ValueKey<String>('genre_browse_back_button'),
+              icon: const Icon(Icons.arrow_back_rounded),
+              tooltip: 'Volver a géneros',
+              onPressed: widget.onCloseGenreBrowse,
+            ),
+            const SizedBox(width: FlumusicSpacing.xs),
+            Expanded(
+              child: Text(
+                title,
+                style: FlumusicTypography.headlineMd,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            if (usedFallback) ...<Widget>[
+              const SizedBox(width: FlumusicSpacing.sm),
+              const _KindBadge(label: 'Búsqueda'),
+            ],
+          ],
         ),
-        const SizedBox(height: FlumusicSpacing.lg),
-        _buildBody(),
+        const SizedBox(height: FlumusicSpacing.md),
+        content,
       ],
     );
   }
@@ -801,6 +980,58 @@ class _GenreCard extends StatelessWidget {
                   ),
                 ],
               ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _GenrePlaylistCard extends StatelessWidget {
+  const _GenrePlaylistCard({
+    required this.playlist,
+    this.onTap,
+  });
+
+  final GenrePlaylistItem playlist;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      label: playlist.title,
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(FlumusicRadius.base),
+          onTap: onTap,
+          child: SizedBox(
+            width: 132.0,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                _SquareSearchArtwork(
+                  artworkUrl: playlist.artworkUrl,
+                  size: 132.0,
+                  fallbackIcon: Icons.queue_music_rounded,
+                ),
+                const SizedBox(height: FlumusicSpacing.xs + 2.0),
+                Text(
+                  playlist.title,
+                  style: FlumusicTypography.titleMd.copyWith(fontSize: 13.5),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                if (playlist.subtitle.trim().isNotEmpty)
+                  Text(
+                    playlist.subtitle,
+                    style: FlumusicTypography.bodySm,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+              ],
             ),
           ),
         ),

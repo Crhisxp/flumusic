@@ -196,6 +196,23 @@ class _FakeGateway implements FlumusicGateway {
       );
 
   @override
+  Future<List<MusicGenreCategory>> listMusicGenres() async =>
+      const <MusicGenreCategory>[];
+
+  @override
+  Future<GenreBrowseResult> browseMusicGenre({
+    required String genreLabel,
+    String? params,
+  }) async =>
+      GenreBrowseResult(
+        title: genreLabel,
+        playlists: const <GenrePlaylistItem>[],
+        albums: const <AlbumSearchItem>[],
+        songs: const <Track>[],
+        usedFallbackSearch: false,
+      );
+
+  @override
   Future<TrackCounterpart?> resolveTrackCounterpart({
     required Track track,
     required PlaybackMediaMode targetMode,
@@ -1001,26 +1018,28 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final Text richText = tester.widget<Text>(
-        find.byWidgetPredicate(
-          (Widget w) => w is Text && w.textSpan is TextSpan,
-        ),
+      expect(
+        find.byKey(const ValueKey<String>('lyrics_karaoke_repaint_boundary')),
+        findsOneWidget,
       );
-      final TextSpan root = richText.textSpan! as TextSpan;
-      final List<TextSpan> spans = root.children!.cast<TextSpan>();
-      expect(spans.length, 3);
+      final ShaderMask mask = tester.widget<ShaderMask>(
+        find.byKey(const ValueKey<String>('lyrics_karaoke_shader_mask_0')),
+      );
+      expect(mask.blendMode, BlendMode.dstIn);
+      expect(find.byType(ImageFiltered), findsNothing);
 
-      // Sung word ("One "): crisp white (alpha 1.0) with subtle shadow.
-      expect(spans[0].style!.color!.a, closeTo(1.0, 0.01));
-      expect(spans[0].style!.shadows, isNotEmpty);
-
-      // Active word ("Two "): strictly between upcoming (0.42) and full (1.0).
-      expect(spans[1].style!.color!.a, greaterThan(0.42));
-      expect(spans[1].style!.color!.a, lessThanOrEqualTo(1.0));
-
-      // Upcoming word ("Three"): 0.42 alpha without heavy shadow.
-      expect(spans[2].style!.color!.a, closeTo(0.42, 0.02));
-      expect(spans[2].style!.shadows, isNull);
+      final List<ParsedLyricWord> parsedWords = const <ParsedLyricWord>[
+        ParsedLyricWord(startMs: 0, endMs: 400, text: 'One '),
+        ParsedLyricWord(startMs: 400, endMs: 900, text: 'Two '),
+        ParsedLyricWord(startMs: 900, endMs: 1400, text: 'Three'),
+      ];
+      // At 550ms: 'One ' (4) + (150/500)*4 ('Two ') = 5.2 / 13.
+      expect(
+        computeEnhancedLineProgress(parsedWords, 550),
+        closeTo(5.2 / 13.0, 0.001),
+      );
+      expect(computeEnhancedLineProgress(parsedWords, 0), 0.0);
+      expect(computeEnhancedLineProgress(parsedWords, 1400), 1.0);
     });
 
     testWidgets('NowPlayingScreen wraps artwork and scrubber in RepaintBoundary',

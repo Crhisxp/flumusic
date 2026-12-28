@@ -15,10 +15,10 @@ use flumusic_core::domain::{
 };
 use flumusic_core::logging;
 use flumusic_core::providers::{
-    stream_winning_client, AlbumDetailResolver, AudioSourceProvider, CompositeLyricsProvider,
-    HttpClient, KuGouLyricsProvider, LrclibProvider, LyricsProvider, NetEaseLyricsProvider,
-    RadioSessionState, ResolutionLimiter, RustlsHttpClient, YouTubeAudioSourceProvider,
-    RADIO_EARLY_SKIP_THRESHOLD_MS,
+    stream_winning_client, AlbumDetailResolver, AudioSourceProvider, BetterLyricsProvider,
+    CompositeLyricsProvider, HttpClient, KuGouLyricsProvider, LrcRedProvider, LrclibProvider,
+    LyricsProvider, MusicGenresResolver, NetEaseLyricsProvider, RadioSessionState,
+    ResolutionLimiter, RustlsHttpClient, YouTubeAudioSourceProvider, RADIO_EARLY_SKIP_THRESHOLD_MS,
 };
 use flumusic_core::storage::{MetadataSyncProvider, SqliteMetadataStore};
 
@@ -176,6 +176,7 @@ pub struct FfiRuntime {
     audio_source: Option<Arc<dyn AudioSourceProvider>>,
     lyrics_provider: Option<Arc<dyn LyricsProvider>>,
     album_resolver: Option<Arc<AlbumDetailResolver>>,
+    genres_resolver: Option<Arc<MusicGenresResolver>>,
     decoder_factory: Arc<dyn DecoderFactory>,
     search_limiter: Arc<ResolutionLimiter>,
     lyrics_limiter: Arc<ResolutionLimiter>,
@@ -222,6 +223,7 @@ impl FfiRuntime {
             audio_source: None,
             lyrics_provider: None,
             album_resolver: None,
+            genres_resolver: None,
             decoder_factory,
             search_limiter: Arc::new(ResolutionLimiter::new(MAX_CONCURRENT_SEARCHES)),
             lyrics_limiter: Arc::new(ResolutionLimiter::new(MAX_CONCURRENT_LYRICS)),
@@ -258,6 +260,7 @@ impl FfiRuntime {
         self.audio_source = Some(audio_source);
         self.lyrics_provider = Some(lyrics_provider);
         self.album_resolver = None;
+        self.genres_resolver = None;
         self.decoder_factory = decoder_factory;
         Ok(())
     }
@@ -272,12 +275,14 @@ impl FfiRuntime {
         self.store = Some(store);
         self.audio_source = Some(audio_source);
         self.lyrics_provider = Some(lyrics_provider);
+        self.genres_resolver = None;
     }
 
     /// Replaces the active HTTP client used by runtime-managed helpers (used by tests and custom hosts).
     pub fn set_http_client(&mut self, http: Arc<dyn HttpClient>) {
         self.http = http;
         self.album_resolver = None;
+        self.genres_resolver = None;
     }
 
     /// Replaces the active [`DecoderFactory`] (used by tests and custom hosts).
@@ -392,6 +397,20 @@ impl FfiRuntime {
         let resolver = Arc::new(AlbumDetailResolver::new(Arc::clone(&self.http)));
         self.album_resolver = Some(Arc::clone(&resolver));
         resolver
+    }
+
+    /// Returns a shared [`MusicGenresResolver`] retaining its in-memory TTL cache across navigations.
+    pub fn ensure_genres_resolver(&mut self) -> Result<Arc<MusicGenresResolver>, PlaybackError> {
+        if let Some(ref resolver) = self.genres_resolver {
+            return Ok(Arc::clone(resolver));
+        }
+        let audio_source = self.ensure_audio_source()?;
+        let resolver = Arc::new(MusicGenresResolver::new(
+            Arc::clone(&self.http),
+            audio_source,
+        ));
+        self.genres_resolver = Some(Arc::clone(&resolver));
+        Ok(resolver)
     }
 
     /// Searches for tracks using the configured [`AudioSourceProvider`] under the search limiter.
@@ -1002,11 +1021,14 @@ fn build_default_lyrics_provider(
     http: &Arc<dyn HttpClient>,
     store: Arc<dyn MetadataSyncProvider>,
 ) -> Arc<dyn LyricsProvider> {
+    let better_lyrics: Arc<dyn LyricsProvider> =
+        Arc::new(BetterLyricsProvider::new(Arc::clone(http)));
+    let lrc_red: Arc<dyn LyricsProvider> = Arc::new(LrcRedProvider::new(Arc::clone(http)));
     let lrclib: Arc<dyn LyricsProvider> = Arc::new(LrclibProvider::new(Arc::clone(http)));
     let netease: Arc<dyn LyricsProvider> = Arc::new(NetEaseLyricsProvider::new(Arc::clone(http)));
     let kugou: Arc<dyn LyricsProvider> = Arc::new(KuGouLyricsProvider::new(Arc::clone(http)));
-    Arc::new(CompositeLyricsProvider::new(
-        vec![lrclib, netease, kugou],
+    Arc::new(CompositeLyricsProvider::new_parallel_waves(
+        vec![vec![better_lyrics, lrc_red, lrclib], vec![netease, kugou]],
         store,
     ))
 }

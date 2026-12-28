@@ -1,6 +1,7 @@
 pub mod album;
 pub mod artist;
 pub mod client;
+pub mod genres;
 pub mod innertube;
 pub mod music_search;
 pub mod radio;
@@ -20,6 +21,12 @@ pub use artist::{
 
 pub use client::{
     YouTubeAudioSourceProvider, YouTubeSessionConfig, DEFAULT_CLIENT_BLACKLIST_TTL_MS,
+};
+pub use genres::{
+    build_genre_category_payload, build_moods_and_genres_payload, parse_genre_category_response,
+    parse_moods_and_genres_response, resolve_genre_params, MusicGenresResolver,
+    DEFAULT_GENRES_CACHE_TTL_MS, DEFAULT_GENRES_TIMEOUT_MS, MAX_GENRE_CACHE_ENTRIES,
+    MOODS_AND_GENRES_BROWSE_ID, MOODS_AND_GENRES_CATEGORY_BROWSE_ID,
 };
 pub use innertube::{
     build_innertube_request, build_innertube_request_with_options, build_player_payload,

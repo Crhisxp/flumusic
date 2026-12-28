@@ -866,7 +866,7 @@ fn classify_responsive_item_kind(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn build_track_from_responsive(
+pub(crate) fn build_track_from_responsive(
     renderer: &serde_json::Map<String, Value>,
     flex_cols: &[Value],
     video_id: String,
@@ -954,7 +954,7 @@ fn build_track_from_responsive(
     }
 }
 
-fn flex_column_text(flex_cols: &[Value], index: usize) -> Option<String> {
+pub(crate) fn flex_column_text(flex_cols: &[Value], index: usize) -> Option<String> {
     flex_cols
         .get(index)
         .and_then(|col| col.get("musicResponsiveListItemFlexColumnRenderer"))
@@ -982,7 +982,7 @@ fn parse_track_segments(text: &str) -> (Option<String>, Option<String>, u64) {
     (artist, album, duration_ms)
 }
 
-fn parse_album_subtitle_metadata(
+pub(crate) fn parse_album_subtitle_metadata(
     subtitle: &str,
     section_title: &str,
 ) -> (String, Option<String>, bool) {

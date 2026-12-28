@@ -1,6 +1,8 @@
+pub mod better_lyrics;
 pub mod composite;
 pub mod kugou;
 pub mod lrc;
+pub mod lrc_red;
 pub mod lrclib;
 pub mod netease;
 pub mod normalize;
@@ -10,11 +12,15 @@ use crate::domain::{LyricsKind, LyricsLine, LyricsPayload, LyricsSource, Playbac
 /// Default HTTP connect/read timeout (4 seconds) for individual lyrics providers.
 pub const DEFAULT_LYRICS_PROVIDER_TIMEOUT_MS: u64 = 4_000;
 
+pub use better_lyrics::{BetterLyricsProvider, BETTER_LYRICS_BASE_URL};
 pub use composite::CompositeLyricsProvider;
 pub use kugou::{KuGouLyricsProvider, KUGOU_BASE_URL, KUGOU_DURATION_TOLERANCE_MS};
 pub use lrc::{
     lyrics_kind_rank, parse_krc_lyrics, parse_lrc, parse_lyrics_payload, parse_plain_lyrics,
-    parse_ttml_lyrics, parse_yrc_lyrics,
+    parse_ttml_lyrics, parse_yrc_lyrics, timestamps_fit_duration,
+};
+pub use lrc_red::{
+    LrcRedProvider, LRC_RED_BASE_URL, LRC_RED_DURATION_TOLERANCE_MS, LRC_RED_STRICT_DURATION_MS,
 };
 pub use lrclib::{LrclibProvider, LRCLIB_BASE_URL, LRCLIB_USER_AGENT};
 pub use netease::{NetEaseLyricsProvider, NETEASE_BASE_URL, NETEASE_DURATION_TOLERANCE_MS};

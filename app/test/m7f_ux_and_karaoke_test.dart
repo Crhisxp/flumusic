@@ -113,6 +113,7 @@ class _FakeGateway implements FlumusicGateway {
 
   final List<(String, MusicSearchFilter)> searchMusicCalls =
       <(String, MusicSearchFilter)>[];
+  final List<(String, String?)> browseGenreCalls = <(String, String?)>[];
   final List<Track> playTrackCalls = <Track>[];
 
   bool emitPlaybackSynchronously = true;
@@ -123,6 +124,7 @@ class _FakeGateway implements FlumusicGateway {
     albums: <AlbumSearchItem>[],
     videos: <Track>[],
   );
+  GenreBrowseResult? nextGenreBrowseResult;
 
   PlaybackState state = _playback();
   AudioQueue queue = AudioQueue(
@@ -171,6 +173,26 @@ class _FakeGateway implements FlumusicGateway {
         _track(id: 'alb-t2', title: 'Aerodynamic'),
       ],
     );
+  }
+
+  @override
+  Future<List<MusicGenreCategory>> listMusicGenres() async =>
+      const <MusicGenreCategory>[];
+
+  @override
+  Future<GenreBrowseResult> browseMusicGenre({
+    required String genreLabel,
+    String? params,
+  }) async {
+    browseGenreCalls.add((genreLabel, params));
+    return nextGenreBrowseResult ??
+        GenreBrowseResult(
+          title: genreLabel,
+          playlists: const <GenrePlaylistItem>[],
+          albums: const <AlbumSearchItem>[],
+          songs: const <Track>[],
+          usedFallbackSearch: false,
+        );
   }
 
   @override
@@ -701,18 +723,19 @@ void main() {
     });
 
     testWidgets(
-        'estado vacío muestra 12 géneros, toque dispara búsqueda inmediata y limpiar restaura cuadrícula',
+        'estado vacío muestra 12 géneros, toque abre vista de género curada y botón volver restaura cuadrícula',
         (WidgetTester tester) async {
       final _FakeGateway gateway = _FakeGateway();
       final _FakeBridge bridge = _FakeBridge();
-      gateway.nextMusicResult = MusicSearchResult(
-        songs: <Track>[_track(id: 'g-s1', title: 'Pop Anthem')],
-        artists: const <ArtistSearchItem>[],
+      gateway.nextGenreBrowseResult = GenreBrowseResult(
+        title: 'Pop',
+        playlists: const <GenrePlaylistItem>[],
         albums: const <AlbumSearchItem>[],
-        videos: const <Track>[],
+        songs: <Track>[_track(id: 'g-s1', title: 'Pop Anthem')],
+        usedFallbackSearch: false,
       );
 
-      // Non-zero debounce proves searchGenre bypasses debounce delay.
+      // Non-zero debounce proves browseGenre bypasses debounce delay.
       final FlumusicController controller = FlumusicController(
         gateway: gateway,
         bridge: bridge,
@@ -763,20 +786,22 @@ void main() {
         expect(find.text(label), findsOneWidget);
       }
 
-      // Tap Pop -> immediate search without waiting for 5s debounce.
+      // Tap Pop -> immediate browseMusicGenre without waiting for 5s debounce.
       await tester.ensureVisible(find.text('Pop'));
       await tester.tap(find.text('Pop'));
       await tester.pumpAndSettle();
 
-      expect(gateway.searchMusicCalls.last, ('Pop', MusicSearchFilter.all));
+      expect(gateway.browseGenreCalls.last, ('Pop', null));
       expect(find.text('Pop Anthem'), findsOneWidget);
       expect(
         find.byKey(const ValueKey<String>('search_genres_grid')),
         findsNothing,
       );
 
-      // Clear search restores genre grid.
-      await tester.tap(find.byTooltip('Clear search'));
+      // Back button restores genre grid.
+      await tester.tap(
+        find.byKey(const ValueKey<String>('genre_browse_back_button')),
+      );
       await tester.pumpAndSettle();
       expect(
         find.byKey(const ValueKey<String>('search_genres_grid')),
@@ -942,20 +967,18 @@ void main() {
         find.byKey(const ValueKey<String>('lyrics_karaoke_repaint_boundary')),
         findsOneWidget,
       );
-
-      final Text richText = tester.widget<Text>(
-        find.byWidgetPredicate((Widget w) => w is Text && w.textSpan != null),
-      );
-      final List<TextSpan> spans =
-          (richText.textSpan! as TextSpan).children!.cast<TextSpan>();
-      expect(spans.map((TextSpan s) => s.text).toList(),
-          <String>['Hello ', 'world ', 'tonight']);
-      expect(spans[0].style?.color, FlumusicColors.onSurface);
-      expect(spans[1].style?.fontWeight, FontWeight.w700);
       expect(
-        spans[2].style?.color,
-        FlumusicColors.onSurface.withValues(alpha: 0.42),
+        find.byKey(const ValueKey<String>('lyrics_karaoke_shader_mask_0')),
+        findsOneWidget,
       );
+      expect(
+        computeEnhancedLineProgress(
+          resolveEnhancedWords(enhancedLines.first)!,
+          1500 + 600,
+        ),
+        closeTo(6.6 / 19.0, 0.001),
+      );
+      expect(find.text('Hello world tonight'), findsNWidgets(2));
 
       // Synced: automatic line-by-line (no karaoke RepaintBoundary).
       await tester.pumpWidget(

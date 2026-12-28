@@ -183,6 +183,23 @@ class _FakeGateway implements FlumusicGateway {
   }
 
   @override
+  Future<List<MusicGenreCategory>> listMusicGenres() async =>
+      const <MusicGenreCategory>[];
+
+  @override
+  Future<GenreBrowseResult> browseMusicGenre({
+    required String genreLabel,
+    String? params,
+  }) async =>
+      GenreBrowseResult(
+        title: genreLabel,
+        playlists: const <GenrePlaylistItem>[],
+        albums: const <AlbumSearchItem>[],
+        songs: const <Track>[],
+        usedFallbackSearch: false,
+      );
+
+  @override
   Future<TrackCounterpart?> resolveTrackCounterpart({
     required Track track,
     required PlaybackMediaMode targetMode,

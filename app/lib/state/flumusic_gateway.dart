@@ -39,6 +39,13 @@ abstract class FlumusicGateway {
 
   Future<AlbumDetail> fetchAlbumDetail({required String browseId});
 
+  Future<List<MusicGenreCategory>> listMusicGenres();
+
+  Future<GenreBrowseResult> browseMusicGenre({
+    required String genreLabel,
+    String? params,
+  });
+
   Future<TrackCounterpart?> resolveTrackCounterpart({
     required Track track,
     required PlaybackMediaMode targetMode,
@@ -222,6 +229,17 @@ class RustFlumusicGateway implements FlumusicGateway {
   @override
   Future<AlbumDetail> fetchAlbumDetail({required String browseId}) =>
       rust_api.fetchAlbumDetail(browseId: browseId);
+
+  @override
+  Future<List<MusicGenreCategory>> listMusicGenres() =>
+      rust_api.listMusicGenres();
+
+  @override
+  Future<GenreBrowseResult> browseMusicGenre({
+    required String genreLabel,
+    String? params,
+  }) =>
+      rust_api.browseMusicGenre(genreLabel: genreLabel, params: params);
 
   @override
   Future<TrackCounterpart?> resolveTrackCounterpart({

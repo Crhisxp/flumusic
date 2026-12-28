@@ -300,6 +300,31 @@ pub struct TrackCounterpart {
     pub video_thumbnail_url: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MusicGenreCategory {
+    pub title: String,
+    pub params: String,
+    pub color_argb: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GenrePlaylistItem {
+    pub browse_id: String,
+    pub playlist_id: Option<String>,
+    pub title: String,
+    pub subtitle: String,
+    pub artwork_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GenreBrowseResult {
+    pub title: String,
+    pub playlists: Vec<GenrePlaylistItem>,
+    pub albums: Vec<AlbumSearchItem>,
+    pub songs: Vec<Track>,
+    pub used_fallback_search: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
@@ -597,10 +622,35 @@ mod tests {
 
         let counterpart = TrackCounterpart {
             mode: PlaybackMediaMode::Video,
-            track,
+            track: track.clone(),
             video_thumbnail_url: Some("https://i.ytimg.com/vi/s-1/hqdefault.jpg".to_string()),
         };
         assert_eq!(counterpart.mode, PlaybackMediaMode::Video);
         assert_ne!(PlaybackMediaMode::Song, PlaybackMediaMode::Video);
+
+        let category = MusicGenreCategory {
+            title: "Latin".to_string(),
+            params: "ggMPOg1uX1lMbVZ".to_string(),
+            color_argb: Some(0xFFE53935),
+        };
+        assert_eq!(category.title, "Latin");
+        assert_eq!(category.color_argb, Some(0xFFE53935));
+
+        let playlist_item = GenrePlaylistItem {
+            browse_id: "VLRDCLAK5uy_abc".to_string(),
+            playlist_id: Some("RDCLAK5uy_abc".to_string()),
+            title: "Viva Latino".to_string(),
+            subtitle: "YouTube Music".to_string(),
+            artwork_url: Some("https://example.com/pl.jpg".to_string()),
+        };
+        let genre_result = GenreBrowseResult {
+            title: "Latin".to_string(),
+            playlists: vec![playlist_item.clone()],
+            albums: Vec::new(),
+            songs: vec![track],
+            used_fallback_search: false,
+        };
+        assert_eq!(genre_result.playlists, vec![playlist_item]);
+        assert!(!genre_result.used_fallback_search);
     }
 }

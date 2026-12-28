@@ -7,7 +7,7 @@ import '../../../frb_generated.dart';
 import 'error.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `hash`, `hash`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `hash`, `hash`
 
 class AlbumDetail {
   final String browseId;
@@ -252,6 +252,76 @@ class AudioQueue {
               .equals(shuffleOrder, other.shuffleOrder);
 }
 
+class GenreBrowseResult {
+  final String title;
+  final List<GenrePlaylistItem> playlists;
+  final List<AlbumSearchItem> albums;
+  final List<Track> songs;
+  final bool usedFallbackSearch;
+
+  const GenreBrowseResult({
+    required this.title,
+    required this.playlists,
+    required this.albums,
+    required this.songs,
+    required this.usedFallbackSearch,
+  });
+
+  @override
+  int get hashCode =>
+      title.hashCode ^
+      const DeepCollectionEquality().hash(playlists) ^
+      const DeepCollectionEquality().hash(albums) ^
+      const DeepCollectionEquality().hash(songs) ^
+      usedFallbackSearch.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is GenreBrowseResult &&
+          runtimeType == other.runtimeType &&
+          title == other.title &&
+          const DeepCollectionEquality().equals(playlists, other.playlists) &&
+          const DeepCollectionEquality().equals(albums, other.albums) &&
+          const DeepCollectionEquality().equals(songs, other.songs) &&
+          usedFallbackSearch == other.usedFallbackSearch;
+}
+
+class GenrePlaylistItem {
+  final String browseId;
+  final String? playlistId;
+  final String title;
+  final String subtitle;
+  final String? artworkUrl;
+
+  const GenrePlaylistItem({
+    required this.browseId,
+    this.playlistId,
+    required this.title,
+    required this.subtitle,
+    this.artworkUrl,
+  });
+
+  @override
+  int get hashCode =>
+      browseId.hashCode ^
+      playlistId.hashCode ^
+      title.hashCode ^
+      subtitle.hashCode ^
+      artworkUrl.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is GenrePlaylistItem &&
+          runtimeType == other.runtimeType &&
+          browseId == other.browseId &&
+          playlistId == other.playlistId &&
+          title == other.title &&
+          subtitle == other.subtitle &&
+          artworkUrl == other.artworkUrl;
+}
+
 enum LyricsKind {
   enhanced,
   synced,
@@ -347,6 +417,30 @@ class LyricsWord {
           startMs == other.startMs &&
           endMs == other.endMs &&
           text == other.text;
+}
+
+class MusicGenreCategory {
+  final String title;
+  final String params;
+  final int? colorArgb;
+
+  const MusicGenreCategory({
+    required this.title,
+    required this.params,
+    this.colorArgb,
+  });
+
+  @override
+  int get hashCode => title.hashCode ^ params.hashCode ^ colorArgb.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MusicGenreCategory &&
+          runtimeType == other.runtimeType &&
+          title == other.title &&
+          params == other.params &&
+          colorArgb == other.colorArgb;
 }
 
 enum MusicSearchFilter {

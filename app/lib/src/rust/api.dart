@@ -76,6 +76,18 @@ Future<MusicSearchResult> searchMusic(
 Future<AlbumDetail> fetchAlbumDetail({required String browseId}) =>
     RustLib.instance.api.crateApiFetchAlbumDetail(browseId: browseId);
 
+/// Lists YouTube Music Moods & Genres hub categories using the runtime's 30-minute TTL cache
+/// without holding the runtime mutex across network I/O.
+Future<List<MusicGenreCategory>> listMusicGenres() =>
+    RustLib.instance.api.crateApiListMusicGenres();
+
+/// Browses a YouTube Music Moods & Genres category (falling back to `"{genre_label} hits playlist"`
+/// search when unmapped or unavailable) without holding the runtime mutex across network I/O.
+Future<GenreBrowseResult> browseMusicGenre(
+        {required String genreLabel, String? params}) =>
+    RustLib.instance.api
+        .crateApiBrowseMusicGenre(genreLabel: genreLabel, params: params);
+
 /// Resolves a verified `Song` or `Video` counterpart for `track` without holding
 /// the runtime mutex across network I/O.
 Future<TrackCounterpart?> resolveTrackCounterpart(

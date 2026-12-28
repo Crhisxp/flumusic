@@ -5,18 +5,19 @@ use crate::domain::{LyricsKind, LyricsLine, LyricsPayload, LyricsSource, Playbac
 use crate::logging;
 use crate::storage::MetadataSyncProvider;
 
-use super::lrc::lyrics_kind_rank;
+use super::lrc::{lyrics_kind_rank, timestamps_fit_duration};
 use super::normalize::canonical_lyrics_cache_key;
 use super::LyricsProvider;
 
-/// Orchestrates cached lyrics lookup with an ordered fallback chain of providers.
+/// Orchestrates cached lyrics lookup across sequential or parallel-wave fallback providers.
 pub struct CompositeLyricsProvider {
-    providers: Vec<Arc<dyn LyricsProvider>>,
+    waves: Vec<Vec<Arc<dyn LyricsProvider>>>,
     cache: Arc<dyn MetadataSyncProvider>,
     clock: Arc<dyn Fn() -> u64 + Send + Sync>,
 }
 
 impl CompositeLyricsProvider {
+    /// Creates a sequential [`CompositeLyricsProvider`] where each provider runs in its own wave.
     pub fn new(
         providers: Vec<Arc<dyn LyricsProvider>>,
         cache: Arc<dyn MetadataSyncProvider>,
@@ -24,13 +25,32 @@ impl CompositeLyricsProvider {
         Self::with_clock(providers, cache, Arc::new(system_epoch_ms))
     }
 
+    /// Creates a sequential [`CompositeLyricsProvider`] with a custom clock.
     pub fn with_clock(
         providers: Vec<Arc<dyn LyricsProvider>>,
         cache: Arc<dyn MetadataSyncProvider>,
         clock: Arc<dyn Fn() -> u64 + Send + Sync>,
     ) -> Self {
+        let waves = providers.into_iter().map(|p| vec![p]).collect();
+        Self::with_waves_and_clock(waves, cache, clock)
+    }
+
+    /// Creates a [`CompositeLyricsProvider`] executing each wave concurrently via `std::thread::scope`.
+    pub fn new_parallel_waves(
+        waves: Vec<Vec<Arc<dyn LyricsProvider>>>,
+        cache: Arc<dyn MetadataSyncProvider>,
+    ) -> Self {
+        Self::with_waves_and_clock(waves, cache, Arc::new(system_epoch_ms))
+    }
+
+    /// Creates a parallel-wave [`CompositeLyricsProvider`] with a custom clock.
+    pub fn with_waves_and_clock(
+        waves: Vec<Vec<Arc<dyn LyricsProvider>>>,
+        cache: Arc<dyn MetadataSyncProvider>,
+        clock: Arc<dyn Fn() -> u64 + Send + Sync>,
+    ) -> Self {
         Self {
-            providers,
+            waves,
             cache,
             clock,
         }
@@ -61,7 +81,7 @@ impl LyricsProvider for CompositeLyricsProvider {
 
         let mut last_reason: Option<String> = None;
 
-        for provider in &self.providers {
+        for provider in self.waves.iter().flatten() {
             let probe_started = Instant::now();
             let provider_name = provider.provider_name();
             match provider.fetch_lyrics(track) {
@@ -155,72 +175,100 @@ impl LyricsProvider for CompositeLyricsProvider {
         let mut winning_provider: Option<&'static str> = None;
         let mut last_transient_error: Option<PlaybackError> = None;
 
-        for provider in &self.providers {
-            let probe_started = Instant::now();
-            let provider_name = provider.provider_name();
-            match provider.fetch_lyrics_payload(track) {
-                Ok(payload) if payload.kind != LyricsKind::None => {
-                    logging::debug(&format!(
-                        "lyrics probe provider={} kind={:?} lines={} elapsed_ms={}",
-                        provider_name,
-                        payload.kind,
-                        payload.lines.len(),
-                        probe_started.elapsed().as_millis()
-                    ));
-                    let rank = lyrics_kind_rank(payload.kind);
-                    let best_rank = best_payload
-                        .as_ref()
-                        .map_or(0, |existing| lyrics_kind_rank(existing.kind));
-                    if rank > best_rank {
-                        best_payload = Some(payload);
-                        winning_provider = Some(provider_name);
-                    }
-                    if rank == lyrics_kind_rank(LyricsKind::Enhanced) {
-                        break;
-                    }
-                }
-                Ok(payload) => {
-                    logging::debug(&format!(
-                        "lyrics probe provider={} kind={:?} lines={} elapsed_ms={}",
-                        provider_name,
-                        payload.kind,
-                        payload.lines.len(),
-                        probe_started.elapsed().as_millis()
-                    ));
-                }
-                Err(err @ PlaybackError::RateLimited { .. }) => {
-                    logging::debug(&format!(
-                        "lyrics probe provider={} error={} elapsed_ms={}",
-                        provider_name,
-                        logging::playback_error_variant(&err),
-                        probe_started.elapsed().as_millis()
-                    ));
-                    if best_payload.is_none() {
-                        logging::info(&format!(
-                            "lyrics resolved provider=None kind=None lines=0 cache_hit=false error={} elapsed_ms={}",
-                            logging::playback_error_variant(&err),
-                            started.elapsed().as_millis()
+        for wave in &self.waves {
+            if wave.is_empty() {
+                continue;
+            }
+
+            let wave_results = probe_wave(wave, track);
+            let mut wave_rate_limited: Option<PlaybackError> = None;
+
+            for (provider_name, result, elapsed_ms) in wave_results {
+                match result {
+                    Ok(payload) if payload.kind != LyricsKind::None => {
+                        if matches!(payload.kind, LyricsKind::Enhanced | LyricsKind::Synced)
+                            && !timestamps_fit_duration(&payload.lines, track.duration_ms)
+                        {
+                            logging::debug(&format!(
+                                "lyrics probe provider={} kind={:?} lines={} rejected=duration_mismatch elapsed_ms={}",
+                                provider_name,
+                                payload.kind,
+                                payload.lines.len(),
+                                elapsed_ms
+                            ));
+                            continue;
+                        }
+                        logging::debug(&format!(
+                            "lyrics probe provider={} kind={:?} lines={} elapsed_ms={}",
+                            provider_name,
+                            payload.kind,
+                            payload.lines.len(),
+                            elapsed_ms
                         ));
-                        return Err(err);
+                        let rank = lyrics_kind_rank(payload.kind);
+                        let best_rank = best_payload
+                            .as_ref()
+                            .map_or(0, |existing| lyrics_kind_rank(existing.kind));
+                        if rank > best_rank {
+                            best_payload = Some(payload);
+                            winning_provider = Some(provider_name);
+                        }
                     }
-                    last_transient_error = Some(err);
+                    Ok(payload) => {
+                        logging::debug(&format!(
+                            "lyrics probe provider={} kind={:?} lines={} elapsed_ms={}",
+                            provider_name,
+                            payload.kind,
+                            payload.lines.len(),
+                            elapsed_ms
+                        ));
+                    }
+                    Err(err @ PlaybackError::RateLimited { .. }) => {
+                        logging::debug(&format!(
+                            "lyrics probe provider={} error={} elapsed_ms={}",
+                            provider_name,
+                            logging::playback_error_variant(&err),
+                            elapsed_ms
+                        ));
+                        if wave_rate_limited.is_none() {
+                            wave_rate_limited = Some(err.clone());
+                        }
+                        last_transient_error = Some(err);
+                    }
+                    Err(PlaybackError::LyricsUnavailable { .. }) => {
+                        logging::debug(&format!(
+                            "lyrics probe provider={} kind={:?} lines=0 elapsed_ms={}",
+                            provider_name,
+                            LyricsKind::None,
+                            elapsed_ms
+                        ));
+                    }
+                    Err(err) => {
+                        logging::debug(&format!(
+                            "lyrics probe provider={} error={} elapsed_ms={}",
+                            provider_name,
+                            logging::playback_error_variant(&err),
+                            elapsed_ms
+                        ));
+                        last_transient_error = Some(err);
+                    }
                 }
-                Err(PlaybackError::LyricsUnavailable { .. }) => {
-                    logging::debug(&format!(
-                        "lyrics probe provider={} kind={:?} lines=0 elapsed_ms={}",
-                        provider_name,
-                        LyricsKind::None,
-                        probe_started.elapsed().as_millis()
+            }
+
+            if best_payload
+                .as_ref()
+                .is_some_and(|payload| payload.kind == LyricsKind::Enhanced)
+            {
+                break;
+            }
+            if best_payload.is_none() {
+                if let Some(rate_err) = wave_rate_limited {
+                    logging::info(&format!(
+                        "lyrics resolved provider=None kind=None lines=0 cache_hit=false error={} elapsed_ms={}",
+                        logging::playback_error_variant(&rate_err),
+                        started.elapsed().as_millis()
                     ));
-                }
-                Err(err) => {
-                    logging::debug(&format!(
-                        "lyrics probe provider={} error={} elapsed_ms={}",
-                        provider_name,
-                        logging::playback_error_variant(&err),
-                        probe_started.elapsed().as_millis()
-                    ));
-                    last_transient_error = Some(err);
+                    return Err(rate_err);
                 }
             }
         }
@@ -262,6 +310,58 @@ impl LyricsProvider for CompositeLyricsProvider {
         ));
         Ok(empty_payload)
     }
+}
+
+fn probe_wave(
+    wave: &[Arc<dyn LyricsProvider>],
+    track: &Track,
+) -> Vec<(&'static str, Result<LyricsPayload, PlaybackError>, u128)> {
+    if wave.len() <= 1 {
+        return wave
+            .iter()
+            .map(|provider| {
+                let probe_started = Instant::now();
+                let res = provider.fetch_lyrics_payload(track);
+                (
+                    provider.provider_name(),
+                    res,
+                    probe_started.elapsed().as_millis(),
+                )
+            })
+            .collect();
+    }
+
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = wave
+            .iter()
+            .map(|provider| {
+                scope.spawn(move || {
+                    let probe_started = Instant::now();
+                    let res = provider.fetch_lyrics_payload(track);
+                    (
+                        provider.provider_name(),
+                        res,
+                        probe_started.elapsed().as_millis(),
+                    )
+                })
+            })
+            .collect();
+
+        handles
+            .into_iter()
+            .map(|handle| match handle.join() {
+                Ok(entry) => entry,
+                Err(_) => (
+                    "Unknown",
+                    Err(PlaybackError::InternalInvariantViolation {
+                        detail: "lyrics provider thread panicked".to_string(),
+                        recoverable: true,
+                    }),
+                    0,
+                ),
+            })
+            .collect()
+    })
 }
 
 fn system_epoch_ms() -> u64 {
@@ -960,5 +1060,156 @@ mod tests {
             .unwrap();
         assert_eq!(cached.kind, LyricsKind::Enhanced);
         assert_eq!(cached.lines[0].text, "KuGou word");
+    }
+
+    #[test]
+    fn parallel_waves_short_circuit_upgrade_tie_break_and_reject_duration_mismatch() {
+        use std::sync::Barrier;
+
+        use crate::domain::LyricsWord;
+
+        struct BarrierProvider {
+            name: &'static str,
+            barrier: Option<Arc<Barrier>>,
+            payload: Result<LyricsPayload, PlaybackError>,
+            calls: AtomicUsize,
+        }
+
+        impl LyricsProvider for BarrierProvider {
+            fn provider_name(&self) -> &'static str {
+                self.name
+            }
+
+            fn fetch_lyrics(
+                &self,
+                _track: &Track,
+            ) -> Result<(Vec<LyricsLine>, LyricsSource), PlaybackError> {
+                unreachable!("fetch_lyrics_payload is implemented directly")
+            }
+
+            fn fetch_lyrics_payload(&self, _track: &Track) -> Result<LyricsPayload, PlaybackError> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                if let Some(ref barrier) = self.barrier {
+                    barrier.wait();
+                }
+                self.payload.clone()
+            }
+        }
+
+        let track = sample_track();
+        let make_enhanced = |text: &str| LyricsPayload {
+            kind: LyricsKind::Enhanced,
+            source: LyricsSource::Embedded,
+            lines: vec![LyricsLine {
+                start_ms: 1_000,
+                end_ms: Some(2_000),
+                text: text.to_string(),
+                words: Some(vec![LyricsWord {
+                    start_ms: 1_000,
+                    end_ms: 2_000,
+                    text: text.to_string(),
+                }]),
+            }],
+        };
+
+        // 1. Wave 1 runs concurrently (barrier proves 2 threads overlap) and Enhanced tie breaks by wave order,
+        //    while Wave 2 is short-circuited and never called.
+        let barrier = Arc::new(Barrier::new(2));
+        let p1 = Arc::new(BarrierProvider {
+            name: "BetterLyrics",
+            barrier: Some(Arc::clone(&barrier)),
+            payload: Ok(make_enhanced("From BetterLyrics")),
+            calls: AtomicUsize::new(0),
+        });
+        let p2 = Arc::new(BarrierProvider {
+            name: "LrcRed",
+            barrier: Some(Arc::clone(&barrier)),
+            payload: Ok(make_enhanced("From LrcRed")),
+            calls: AtomicUsize::new(0),
+        });
+        let p_wave2 = Arc::new(BarrierProvider {
+            name: "NetEase",
+            barrier: None,
+            payload: Ok(make_enhanced("Should not run")),
+            calls: AtomicUsize::new(0),
+        });
+
+        let cache1 = Arc::new(SqliteMetadataStore::open_in_memory().unwrap());
+        let comp1 = CompositeLyricsProvider::new_parallel_waves(
+            vec![vec![p1.clone(), p2.clone()], vec![p_wave2.clone()]],
+            cache1,
+        );
+        let res1 = comp1.fetch_lyrics_payload(&track).unwrap();
+        assert_eq!(res1.kind, LyricsKind::Enhanced);
+        assert_eq!(res1.lines[0].text, "From BetterLyrics");
+        assert_eq!(p1.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(p2.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(p_wave2.calls.load(Ordering::SeqCst), 0);
+
+        // 2. Wave 1 Synced upgrades to Wave 2 Enhanced; invalid duration-mismatched Enhanced in Wave 1 is rejected.
+        let bad_enhanced = LyricsPayload {
+            kind: LyricsKind::Enhanced,
+            source: LyricsSource::Embedded,
+            lines: vec![LyricsLine {
+                start_ms: 500_000,
+                end_ms: Some(505_000),
+                text: "Way too late".to_string(),
+                words: Some(vec![LyricsWord {
+                    start_ms: 500_000,
+                    end_ms: 505_000,
+                    text: "Way too late".to_string(),
+                }]),
+            }],
+        };
+        let w1_bad = Arc::new(StubLyricsProvider::named_payload(
+            "BetterLyrics",
+            Ok(bad_enhanced),
+        ));
+        let w1_synced = Arc::new(StubLyricsProvider::named_payload(
+            "LRCLIB",
+            Ok(LyricsPayload {
+                kind: LyricsKind::Synced,
+                source: LyricsSource::Lrclib,
+                lines: sample_lines("LRCLIB synced"),
+            }),
+        ));
+        let w2_enh = Arc::new(StubLyricsProvider::named_payload(
+            "KuGou",
+            Ok(make_enhanced("KuGou valid enhanced")),
+        ));
+
+        let cache2 = Arc::new(SqliteMetadataStore::open_in_memory().unwrap());
+        let comp2 = CompositeLyricsProvider::with_waves_and_clock(
+            vec![vec![], vec![w1_bad, w1_synced], vec![w2_enh]],
+            cache2,
+            Arc::new(|| 1_000),
+        );
+        let res2 = comp2.fetch_lyrics_payload(&track).unwrap();
+        assert_eq!(res2.kind, LyricsKind::Enhanced);
+        assert_eq!(res2.lines[0].text, "KuGou valid enhanced");
+
+        // 3. Cache anti-degradation still protects Enhanced even when overwritten with Synced
+        let cache3 = Arc::new(SqliteMetadataStore::open_in_memory().unwrap());
+        let key = canonical_lyrics_cache_key(&track.title, &track.artist, track.duration_ms);
+        cache3
+            .save_canonical_lyrics_cache(&key, &res2, 1_000)
+            .unwrap();
+        cache3
+            .save_canonical_lyrics_cache(
+                &key,
+                &LyricsPayload {
+                    kind: LyricsKind::Synced,
+                    source: LyricsSource::Lrclib,
+                    lines: sample_lines("Downgrade"),
+                },
+                2_000,
+            )
+            .unwrap();
+        let kept = cache3
+            .load_canonical_lyrics_cache(&key, 3_000)
+            .unwrap()
+            .unwrap();
+        assert_eq!(kept.kind, LyricsKind::Enhanced);
+        assert_eq!(kept.lines[0].text, "KuGou valid enhanced");
     }
 }

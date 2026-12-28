@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' as ui show LineMetrics;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
 // ignore: deprecated_member_use
@@ -15,7 +16,7 @@ import '../widgets/state_views.dart';
 
 /// Minimum silence/instrumental duration required to render the 3-dot break
 /// indicator (`• • •`).
-const int kInstrumentalGapThresholdMs = 5000;
+const int kInstrumentalGapThresholdMs = 4000;
 
 /// Auto-scroll pause duration after manual user scrolling.
 const Duration kLyricsManualScrollPauseDuration = Duration(milliseconds: 3500);
@@ -342,9 +343,58 @@ int computeActiveLyricIndex(List<LyricsLine> lines, int effectivePosMs) {
   return activeIndex;
 }
 
-/// Detects instrumental breaks strictly longer than
-/// [kInstrumentalGapThresholdMs] (5 s) before the intro or between consecutive
-/// lyric lines.
+/// Returns `true` when [text] represents a parenthetical backing-vocal line
+/// such as `(Ooh, yeah)` (matching TTML `ttm:role="x-bg"`).
+bool isBackingVocalLine(String text) {
+  final String trimmed = text.trim();
+  return trimmed.length >= 3 && trimmed.startsWith('(') && trimmed.endsWith(')');
+}
+
+/// Computes continuous, monotonically non-decreasing karaoke line progress
+/// (`0.0..1.0`) from [words] and [effectivePosMs] using cumulative character
+/// offsets and linear interpolation within the active word.
+double computeEnhancedLineProgress(
+  List<ParsedLyricWord> words,
+  int effectivePosMs,
+) {
+  if (words.isEmpty) {
+    return 0.0;
+  }
+  int totalChars = 0;
+  for (final ParsedLyricWord word in words) {
+    totalChars += word.text.length;
+  }
+  if (totalChars <= 0) {
+    return 0.0;
+  }
+  if (effectivePosMs <= words.first.startMs) {
+    return 0.0;
+  }
+  if (effectivePosMs >= words.last.endMs) {
+    return 1.0;
+  }
+
+  int charCursor = 0;
+  for (final ParsedLyricWord word in words) {
+    final int wordLen = word.text.length;
+    if (effectivePosMs <= word.startMs) {
+      return (charCursor / totalChars).clamp(0.0, 1.0);
+    }
+    if (effectivePosMs < word.endMs) {
+      final int duration = word.endMs - word.startMs;
+      final double wordFraction = duration > 0
+          ? ((effectivePosMs - word.startMs) / duration).clamp(0.0, 1.0)
+          : 1.0;
+      return ((charCursor + wordLen * wordFraction) / totalChars)
+          .clamp(0.0, 1.0);
+    }
+    charCursor += wordLen;
+  }
+  return 1.0;
+}
+
+/// Detects instrumental breaks of at least [kInstrumentalGapThresholdMs] (4 s)
+/// before the intro or between consecutive lyric lines.
 List<InstrumentalGap> detectInstrumentalGaps(List<LyricsLine> lines) {
   if (lines.isEmpty) {
     return const <InstrumentalGap>[];
@@ -352,7 +402,7 @@ List<InstrumentalGap> detectInstrumentalGaps(List<LyricsLine> lines) {
 
   final List<InstrumentalGap> gaps = <InstrumentalGap>[];
   final int firstStartMs = lines.first.startMs.toInt();
-  if (firstStartMs > kInstrumentalGapThresholdMs) {
+  if (firstStartMs >= kInstrumentalGapThresholdMs) {
     gaps.add(
       InstrumentalGap(
         startMs: 0,
@@ -369,7 +419,7 @@ List<InstrumentalGap> detectInstrumentalGaps(List<LyricsLine> lines) {
     final int currentEnd = current.endMs?.toInt() ?? currentStart;
     final int gapStart = currentEnd > currentStart ? currentEnd : currentStart;
     final int gapEnd = next.startMs.toInt();
-    if (gapEnd - gapStart > kInstrumentalGapThresholdMs) {
+    if (gapEnd - gapStart >= kInstrumentalGapThresholdMs) {
       gaps.add(
         InstrumentalGap(
           startMs: gapStart,
@@ -1525,9 +1575,7 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
                       itemBuilder: (BuildContext context, int index) {
                         final _LyricListItem entry = _entries[index];
                         if (entry is _InstrumentalGapEntry) {
-                          final bool isIntroTarget =
-                              activeIndex < 0 && entry.gap.beforeLineIndex == 0;
-                          final Widget dots = _InstrumentalDotsIndicator(
+                          return _InstrumentalDotsIndicator(
                             key: ValueKey<String>(
                               'instrumental_dots_${entry.gap.beforeLineIndex}',
                             ),
@@ -1535,9 +1583,6 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
                             positionMsListenable: _effectivePositionMsNotifier,
                             reduceEffects: _reduceEffects,
                           );
-                          return isIntroTarget
-                              ? KeyedSubtree(key: _activeLineKey, child: dots)
-                              : dots;
                         }
                         final _LyricLineEntry lineEntry =
                             entry as _LyricLineEntry;
@@ -1665,70 +1710,71 @@ class _InstrumentalDotsIndicator extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(
-        horizontal: FlumusicSpacing.xs,
-        vertical: FlumusicSpacing.md,
-      ),
-      child: ValueListenableBuilder<int>(
-        valueListenable: positionMsListenable,
-        builder: (BuildContext context, int posMs, _) {
-          final bool isInside = posMs >= gap.startMs && posMs < gap.endMs;
-          final bool isPast = posMs >= gap.endMs;
-          final double progress = gap.durationMs > 0
-              ? ((posMs - gap.startMs) / gap.durationMs).clamp(0.0, 1.0)
-              : 0.0;
+    return ValueListenableBuilder<int>(
+      valueListenable: positionMsListenable,
+      builder: (BuildContext context, int posMs, _) {
+        final bool isInside = posMs >= gap.startMs && posMs < gap.endMs;
+        final double progress = gap.durationMs > 0
+            ? ((posMs - gap.startMs) / gap.durationMs).clamp(0.0, 1.0)
+            : 0.0;
 
-          return Semantics(
-            label: 'Instrumental break',
-            selected: isInside,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: List<Widget>.generate(3, (int dotIndex) {
-                final double dotStart = dotIndex / 3.0;
-                final double dotEnd = (dotIndex + 1) / 3.0;
-                final double dotFill;
-                if (isPast) {
-                  dotFill = 1.0;
-                } else if (!isInside) {
-                  dotFill = 0.0;
-                } else if (reduceEffects) {
-                  dotFill = progress >= dotStart ? 1.0 : 0.25;
-                } else {
-                  dotFill =
-                      ((progress - dotStart) / (dotEnd - dotStart)).clamp(
-                    0.0,
-                    1.0,
-                  );
-                }
+        final Widget content = isInside
+            ? Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: FlumusicSpacing.xs,
+                  vertical: FlumusicSpacing.md,
+                ),
+                child: Semantics(
+                  label: 'Instrumental break',
+                  selected: true,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: List<Widget>.generate(3, (int dotIndex) {
+                      final double dotStart = dotIndex / 3.0;
+                      final double dotEnd = (dotIndex + 1) / 3.0;
+                      final double dotFill = reduceEffects
+                          ? (progress >= dotStart ? 1.0 : 0.25)
+                          : ((progress - dotStart) / (dotEnd - dotStart))
+                              .clamp(0.0, 1.0);
 
-                final double opacity =
-                    isInside ? (0.48 + 0.52 * dotFill) : (isPast ? 0.26 : 0.24);
-                final double scale = (!reduceEffects && isInside)
-                    ? (0.94 + 0.20 * dotFill)
-                    : 1.0;
+                      final double opacity = 0.48 + 0.52 * dotFill;
+                      final double scale =
+                          reduceEffects ? 1.0 : (0.94 + 0.20 * dotFill);
 
-                return Padding(
-                  padding: const EdgeInsets.only(right: 10.0),
-                  child: Transform.scale(
-                    scale: scale,
-                    child: Container(
-                      width: 10.0,
-                      height: 10.0,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: FlumusicColors.onSurface.withValues(
-                          alpha: opacity,
+                      return Padding(
+                        padding: const EdgeInsets.only(right: 10.0),
+                        child: Transform.scale(
+                          scale: scale,
+                          child: Container(
+                            width: 10.0,
+                            height: 10.0,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: FlumusicColors.onSurface.withValues(
+                                alpha: opacity,
+                              ),
+                            ),
+                          ),
                         ),
-                      ),
-                    ),
+                      );
+                    }),
                   ),
-                );
-              }),
-            ),
-          );
-        },
-      ),
+                ),
+              )
+            : const SizedBox.shrink();
+
+        if (reduceEffects) {
+          return content;
+        }
+        return ClipRect(
+          child: AnimatedSize(
+            duration: const Duration(milliseconds: 240),
+            curve: Curves.easeOutCubic,
+            alignment: Alignment.topLeft,
+            child: content,
+          ),
+        );
+      },
     );
   }
 }
@@ -1869,6 +1915,278 @@ class _HeaderArtwork extends StatelessWidget {
   }
 }
 
+class _VisualKaraokeLine {
+  const _VisualKaraokeLine({
+    required this.text,
+    required this.startChar,
+    required this.endChar,
+    required this.dimmedText,
+    required this.litText,
+  });
+
+  final String text;
+  final int startChar;
+  final int endChar;
+  final Widget dimmedText;
+  final Widget litText;
+}
+
+class _EnhancedKaraokeSweepLine extends StatefulWidget {
+  const _EnhancedKaraokeSweepLine({
+    required this.words,
+    required this.dimmedStyle,
+    required this.litStyle,
+    required this.positionMsListenable,
+    required this.reduceEffects,
+  });
+
+  final List<ParsedLyricWord> words;
+  final TextStyle dimmedStyle;
+  final TextStyle litStyle;
+  final ValueListenable<int> positionMsListenable;
+  final bool reduceEffects;
+
+  @override
+  State<_EnhancedKaraokeSweepLine> createState() =>
+      _EnhancedKaraokeSweepLineState();
+}
+
+class _EnhancedKaraokeSweepLineState extends State<_EnhancedKaraokeSweepLine> {
+  String _cachedFullText = '';
+  double _cachedMaxWidth = -1.0;
+  TextStyle? _cachedDimmedStyle;
+  TextStyle? _cachedLitStyle;
+  TextDirection? _cachedTextDirection;
+  TextScaler? _cachedTextScaler;
+  int _cachedTotalChars = 0;
+  List<_VisualKaraokeLine> _cachedVisualLines = const <_VisualKaraokeLine>[];
+
+  String _joinWords() => widget.words.map((ParsedLyricWord w) => w.text).join();
+
+  void _ensureLayoutCache({
+    required String fullText,
+    required double maxWidth,
+    required TextDirection textDirection,
+    required TextScaler textScaler,
+  }) {
+    if (_cachedFullText == fullText &&
+        _cachedMaxWidth == maxWidth &&
+        _cachedDimmedStyle == widget.dimmedStyle &&
+        _cachedLitStyle == widget.litStyle &&
+        _cachedTextDirection == textDirection &&
+        _cachedTextScaler == textScaler) {
+      return;
+    }
+
+    _cachedFullText = fullText;
+    _cachedMaxWidth = maxWidth;
+    _cachedDimmedStyle = widget.dimmedStyle;
+    _cachedLitStyle = widget.litStyle;
+    _cachedTextDirection = textDirection;
+    _cachedTextScaler = textScaler;
+    _cachedTotalChars = fullText.length;
+
+    if (fullText.isEmpty) {
+      _cachedVisualLines = const <_VisualKaraokeLine>[];
+      return;
+    }
+
+    final TextPainter painter = TextPainter(
+      text: TextSpan(text: fullText, style: widget.litStyle),
+      textDirection: textDirection,
+      textScaler: textScaler,
+    )..layout(maxWidth: maxWidth);
+
+    final List<ui.LineMetrics> metrics = painter.computeLineMetrics();
+    final List<_VisualKaraokeLine> lines = <_VisualKaraokeLine>[];
+    int searchStart = 0;
+    for (final ui.LineMetrics m in metrics) {
+      if (searchStart >= fullText.length) {
+        break;
+      }
+      final TextRange range = painter.getLineBoundary(
+        TextPosition(offset: searchStart),
+      );
+      int start = range.start;
+      int end = range.end;
+      if (end <= start) {
+        final double midY = m.baseline - m.ascent * 0.4;
+        final int a = painter.getPositionForOffset(Offset(0.0, midY)).offset;
+        final int b =
+            painter.getPositionForOffset(Offset(m.width, midY)).offset;
+        start = a < b ? a : b;
+        end = a < b ? b : a;
+      }
+      if (end <= start) {
+        start = searchStart;
+        end = fullText.length;
+      }
+
+      final String rawSlice = fullText.substring(start, end);
+      final String displaySlice = rawSlice.trimRight();
+      final int sliceEnd = start + displaySlice.length;
+      if (displaySlice.isNotEmpty) {
+        lines.add(
+          _VisualKaraokeLine(
+            text: displaySlice,
+            startChar: start,
+            endChar: sliceEnd,
+            dimmedText: Text(
+              displaySlice,
+              style: widget.dimmedStyle,
+              softWrap: false,
+              maxLines: 1,
+            ),
+            litText: Text(
+              displaySlice,
+              style: widget.litStyle,
+              softWrap: false,
+              maxLines: 1,
+            ),
+          ),
+        );
+      }
+
+      searchStart = end;
+      while (searchStart < fullText.length &&
+          fullText.codeUnitAt(searchStart) == 0x0A) {
+        searchStart++;
+      }
+    }
+    painter.dispose();
+
+    if (lines.isEmpty) {
+      final String fallback = fullText.trimRight();
+      _cachedVisualLines = <_VisualKaraokeLine>[
+        _VisualKaraokeLine(
+          text: fallback,
+          startChar: 0,
+          endChar: fallback.length,
+          dimmedText: Text(
+            fallback,
+            style: widget.dimmedStyle,
+            softWrap: false,
+            maxLines: 1,
+          ),
+          litText: Text(
+            fallback,
+            style: widget.litStyle,
+            softWrap: false,
+            maxLines: 1,
+          ),
+        ),
+      ];
+    } else {
+      _cachedVisualLines = lines;
+    }
+  }
+
+  Shader _buildSweepShader(Rect bounds, double lineProgress) {
+    if (lineProgress <= 0.0) {
+      return const LinearGradient(
+        colors: <Color>[Color(0x00FFFFFF), Color(0x00FFFFFF)],
+      ).createShader(bounds);
+    }
+    if (lineProgress >= 1.0) {
+      return const LinearGradient(
+        colors: <Color>[Color(0xFFFFFFFF), Color(0xFFFFFFFF)],
+      ).createShader(bounds);
+    }
+
+    final double feather = widget.reduceEffects ? 0.001 : 0.08;
+    final double start = lineProgress * (1.0 + feather) - feather;
+    final double end = start + feather;
+    return LinearGradient(
+      begin: Alignment(start * 2.0 - 1.0, 0.0),
+      end: Alignment(end * 2.0 - 1.0, 0.0),
+      colors: const <Color>[
+        Color(0xFFFFFFFF),
+        Color(0x00FFFFFF),
+      ],
+      stops: const <double>[0.0, 1.0],
+    ).createShader(bounds);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final String fullText = _joinWords();
+    final TextDirection textDirection = Directionality.of(context);
+    final TextScaler textScaler = MediaQuery.textScalerOf(context);
+
+    return RepaintBoundary(
+      key: const ValueKey<String>('lyrics_karaoke_repaint_boundary'),
+      child: LayoutBuilder(
+        builder: (BuildContext context, BoxConstraints constraints) {
+          final double maxWidth =
+              constraints.hasBoundedWidth && constraints.maxWidth > 0.0
+                  ? constraints.maxWidth
+                  : 10000.0;
+          _ensureLayoutCache(
+            fullText: fullText,
+            maxWidth: maxWidth,
+            textDirection: textDirection,
+            textScaler: textScaler,
+          );
+
+          final List<_VisualKaraokeLine> lines = _cachedVisualLines;
+          if (lines.isEmpty) {
+            return const SizedBox.shrink();
+          }
+
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: List<Widget>.generate(lines.length, (int lineIdx) {
+              final _VisualKaraokeLine line = lines[lineIdx];
+              final int span = line.endChar - line.startChar;
+              return Stack(
+                alignment: Alignment.centerLeft,
+                children: <Widget>[
+                  line.dimmedText,
+                  ValueListenableBuilder<int>(
+                    valueListenable: widget.positionMsListenable,
+                    child: line.litText,
+                    builder: (
+                      BuildContext context,
+                      int effectivePosMs,
+                      Widget? litTextChild,
+                    ) {
+                      final double globalProgress = computeEnhancedLineProgress(
+                        widget.words,
+                        effectivePosMs,
+                      );
+                      final double charCursor =
+                          globalProgress * _cachedTotalChars;
+                      final double lineProgress;
+                      if (charCursor <= line.startChar || span <= 0) {
+                        lineProgress = 0.0;
+                      } else if (charCursor >= line.endChar) {
+                        lineProgress = 1.0;
+                      } else {
+                        lineProgress = (charCursor - line.startChar) / span;
+                      }
+
+                      return ShaderMask(
+                        key: ValueKey<String>(
+                          'lyrics_karaoke_shader_mask_$lineIdx',
+                        ),
+                        blendMode: BlendMode.dstIn,
+                        shaderCallback: (Rect bounds) =>
+                            _buildSweepShader(bounds, lineProgress),
+                        child: litTextChild,
+                      );
+                    },
+                  ),
+                ],
+              );
+            }),
+          );
+        },
+      ),
+    );
+  }
+}
+
 class _LyricLineTile extends StatelessWidget {
   const _LyricLineTile({
     super.key,
@@ -1893,90 +2211,56 @@ class _LyricLineTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final double targetOpacity = isActive
-        ? 1.0
-        : (distanceFromActive == 1 ? 0.52 : 0.30);
+    final bool isBackingVocal = isBackingVocalLine(entry.plainText);
+    final double targetOpacity = isBackingVocal
+        ? (isActive ? 0.86 : (distanceFromActive == 1 ? 0.42 : 0.26))
+        : (isActive ? 1.0 : (distanceFromActive == 1 ? 0.52 : 0.30));
     final double targetScale = isActive ? 1.0 : 0.94;
     final TextStyle baseStyle = isActive
         ? FlumusicTypography.displayLgMobile
         : FlumusicTypography.headlineLg;
+    final double effectiveFontScale =
+        isBackingVocal ? fontScale * 0.84 : fontScale;
     final TextStyle textStyle = baseStyle.copyWith(
       color: FlumusicColors.onSurface,
       fontFamily: fontFamily,
-      fontSize: baseStyle.fontSize != null ? baseStyle.fontSize! * fontScale : null,
+      fontSize: baseStyle.fontSize != null
+          ? baseStyle.fontSize! * effectiveFontScale
+          : null,
+      fontStyle: isBackingVocal ? FontStyle.italic : null,
+      fontWeight: isBackingVocal
+          ? (isActive ? FontWeight.w600 : FontWeight.w500)
+          : baseStyle.fontWeight,
     );
 
     final List<ParsedLyricWord>? enhancedWords = entry.enhancedWords;
     final Widget contentWidget;
     if (isActive && enhancedWords != null && enhancedWords.isNotEmpty) {
-      final Color upcomingColor =
-          FlumusicColors.onSurface.withValues(alpha: 0.42);
-      contentWidget = RepaintBoundary(
-        key: const ValueKey<String>('lyrics_karaoke_repaint_boundary'),
-        child: ValueListenableBuilder<int>(
-          valueListenable: positionMsListenable,
-          builder: (BuildContext context, int effectivePosMs, _) {
-            return Text.rich(
-              TextSpan(
-                style: textStyle,
-                children: enhancedWords.map((ParsedLyricWord word) {
-                  final Color wordColor;
-                  final FontWeight wordWeight;
-                  final List<Shadow>? shadows;
-                  if (effectivePosMs >= word.endMs) {
-                    wordColor = FlumusicColors.onSurface;
-                    wordWeight = FontWeight.w700;
-                    shadows = <Shadow>[
-                      Shadow(
-                        color: Colors.black.withValues(alpha: 0.42),
-                        blurRadius: 8.0,
-                        offset: const Offset(0.0, 1.0),
-                      ),
-                    ];
-                  } else if (effectivePosMs >= word.startMs) {
-                    final int duration = word.endMs - word.startMs;
-                    final double rawT = duration > 0
-                        ? ((effectivePosMs - word.startMs) / duration)
-                            .clamp(0.0, 1.0)
-                        : 1.0;
-                    final double t =
-                        reduceEffects ? 1.0 : Curves.easeOut.transform(rawT);
-                    wordColor = Color.lerp(
-                      upcomingColor,
-                      FlumusicColors.onSurface,
-                      t,
-                    )!;
-                    wordWeight = FontWeight.w700;
-                    shadows = <Shadow>[
-                      Shadow(
-                        color: Colors.black.withValues(alpha: 0.25 + 0.20 * t),
-                        blurRadius: 6.0 + 4.0 * t,
-                        offset: const Offset(0.0, 1.0),
-                      ),
-                      if (!reduceEffects)
-                        Shadow(
-                          color: Colors.white.withValues(alpha: 0.24 * t),
-                          blurRadius: 10.0,
-                        ),
-                    ];
-                  } else {
-                    wordColor = upcomingColor;
-                    wordWeight = FontWeight.w600;
-                    shadows = null;
-                  }
-                  return TextSpan(
-                    text: word.text,
-                    style: textStyle.copyWith(
-                      color: wordColor,
-                      fontWeight: wordWeight,
-                      shadows: shadows,
-                    ),
-                  );
-                }).toList(growable: false),
-              ),
-            );
-          },
-        ),
+      final FontWeight sweepWeight =
+          isBackingVocal ? FontWeight.w600 : FontWeight.w700;
+      final TextStyle dimmedStyle = textStyle.copyWith(
+        color: FlumusicColors.onSurface.withValues(alpha: 0.42),
+        fontWeight: sweepWeight,
+      );
+      final TextStyle litStyle = textStyle.copyWith(
+        color: FlumusicColors.onSurface,
+        fontWeight: sweepWeight,
+        shadows: reduceEffects
+            ? null
+            : <Shadow>[
+                Shadow(
+                  color: Colors.black.withValues(alpha: 0.42),
+                  blurRadius: 8.0,
+                  offset: const Offset(0.0, 1.0),
+                ),
+              ],
+      );
+      contentWidget = _EnhancedKaraokeSweepLine(
+        words: enhancedWords,
+        dimmedStyle: dimmedStyle,
+        litStyle: litStyle,
+        positionMsListenable: positionMsListenable,
+        reduceEffects: reduceEffects,
       );
     } else {
       contentWidget = Text(

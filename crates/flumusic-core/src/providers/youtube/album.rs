@@ -27,11 +27,25 @@ pub const MAX_ALBUM_CACHE_ENTRIES: usize = 32;
 /// Short connect/read timeout (4 seconds) for album InnerTube `/browse` requests.
 pub const DEFAULT_ALBUM_TIMEOUT_MS: u64 = 4_000;
 
-/// Builds an InnerTube `WEB_REMIX` `/youtubei/v1/browse` JSON payload for an album (`MPREb_...` / `OLAK...`).
+/// Normalizes album/playlist browse IDs for YouTube Music `/youtubei/v1/browse`.
+///
+/// Bare playlist IDs (`RDCLAK...` or `PL...`) are prefixed with `VL`.
+pub(crate) fn normalize_album_or_playlist_browse_id(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.starts_with("RDCLAK") || trimmed.starts_with("PL") {
+        format!("VL{trimmed}")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Builds an InnerTube `WEB_REMIX` `/youtubei/v1/browse` JSON payload for an album (`MPREb_...` / `OLAK...`)
+/// or curated playlist (`VL...` / `RDCLAK...` / `PL...`).
 pub fn build_album_browse_payload(browse_id: &str) -> String {
     let client = InnerTubeClient::WebRemix;
+    let normalized_id = normalize_album_or_playlist_browse_id(browse_id);
     json!({
-        "browseId": browse_id.trim(),
+        "browseId": normalized_id,
         "context": {
             "client": {
                 "clientName": client.client_name(),
@@ -142,7 +156,8 @@ impl AlbumDetailResolver {
 
     /// Fetches [`AlbumDetail`] for `browse_id`, serving valid cached entries before querying `/browse`.
     pub fn fetch_album_detail(&self, browse_id: &str) -> Result<AlbumDetail, PlaybackError> {
-        let trimmed = browse_id.trim();
+        let normalized = normalize_album_or_playlist_browse_id(browse_id);
+        let trimmed = normalized.as_str();
         if trimmed.is_empty() {
             return Err(PlaybackError::SourceResolutionFailed {
                 provider: ProviderId::YouTube,
@@ -243,8 +258,18 @@ fn extract_album_header_from_value(value: &Value, header: &mut AlbumHeaderInfo) 
                 apply_album_header(r, header);
                 return;
             }
+            if let Some(editable_header) = map
+                .get("musicEditablePlaylistDetailHeaderRenderer")
+                .and_then(|e| e.get("header"))
+            {
+                extract_album_header_from_value(editable_header, header);
+                if header.title.is_some() && header.artist.is_some() && header.artwork_url.is_some()
+                {
+                    return;
+                }
+            }
             for (key, child) in map {
-                if key == "musicShelfRenderer" {
+                if key == "musicShelfRenderer" || key == "musicPlaylistShelfRenderer" {
                     continue;
                 }
                 extract_album_header_from_value(child, header);
@@ -377,7 +402,11 @@ fn collect_album_tracks(
 ) {
     match value {
         Value::Object(map) => {
-            if let Some(shelf) = map.get("musicShelfRenderer").and_then(Value::as_object) {
+            if let Some(shelf) = map
+                .get("musicShelfRenderer")
+                .or_else(|| map.get("musicPlaylistShelfRenderer"))
+                .and_then(Value::as_object)
+            {
                 if let Some(contents) = shelf.get("contents").and_then(Value::as_array) {
                     for item in contents {
                         if let Some(renderer) = item
@@ -870,5 +899,69 @@ mod tests {
         }
         let cache_len = resolver.cache.lock().unwrap().len();
         assert_eq!(cache_len, MAX_ALBUM_CACHE_ENTRIES);
+    }
+
+    #[test]
+    fn normalizes_playlist_browse_ids_and_parses_editable_playlist_header() {
+        let p1: Value = serde_json::from_str(&build_album_browse_payload("RDCLAK5uy_abc")).unwrap();
+        assert_eq!(p1["browseId"], "VLRDCLAK5uy_abc");
+
+        let p2: Value = serde_json::from_str(&build_album_browse_payload("PL12345")).unwrap();
+        assert_eq!(p2["browseId"], "VLPL12345");
+
+        let p3: Value =
+            serde_json::from_str(&build_album_browse_payload("VLRDCLAK5uy_abc")).unwrap();
+        assert_eq!(p3["browseId"], "VLRDCLAK5uy_abc");
+
+        let playlist_json = r#"{
+            "header": {
+                "musicEditablePlaylistDetailHeaderRenderer": {
+                    "header": {
+                        "musicResponsiveHeaderRenderer": {
+                            "title": {"runs": [{"text": "Viva Latino"}]},
+                            "subtitle": {"runs": [{"text": "YouTube Music"}]},
+                            "thumbnail": {
+                                "musicThumbnailRenderer": {
+                                    "thumbnail": {
+                                        "thumbnails": [{"url": "https://lh3.googleusercontent.com/pl=w120-h120-l90-rj"}]
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "contents": {
+                "twoColumnBrowseResultsRenderer": {
+                    "secondaryContents": {
+                        "sectionListRenderer": {
+                            "contents": [{
+                                "musicPlaylistShelfRenderer": {
+                                    "contents": [{
+                                        "musicResponsiveListItemRenderer": {
+                                            "playlistItemData": {"videoId": "pl-trk-1"},
+                                            "flexColumns": [
+                                                {"musicResponsiveListItemFlexColumnRenderer": {"text": {"simpleText": "Latina Hit"}}},
+                                                {"musicResponsiveListItemFlexColumnRenderer": {"text": {"simpleText": "Artist X • 3:20"}}}
+                                            ]
+                                        }
+                                    }]
+                                }
+                            }]
+                        }
+                    }
+                }
+            }
+        }"#;
+        let detail = parse_album_browse_response(playlist_json, "VLRDCLAK5uy_abc").unwrap();
+        assert_eq!(detail.title, "Viva Latino");
+        assert_eq!(detail.artist, "YouTube Music");
+        assert_eq!(
+            detail.artwork_url.as_deref(),
+            Some("https://lh3.googleusercontent.com/pl=w600-h600-l90-rj")
+        );
+        assert_eq!(detail.tracks.len(), 1);
+        assert_eq!(detail.tracks[0].id.external_id, "pl-trk-1");
+        assert_eq!(detail.tracks[0].duration_ms, 200_000);
     }
 }

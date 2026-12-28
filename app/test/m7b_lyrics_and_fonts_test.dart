@@ -16,7 +16,6 @@ import 'package:flumusic/state/flumusic_gateway.dart';
 import 'package:flumusic/state/lyrics_font_service.dart';
 import 'package:flumusic/state/platform_media_bridge.dart';
 import 'package:flumusic/theme/flumusic_theme.dart';
-import 'package:flumusic/theme/flumusic_tokens.dart';
 import 'package:flumusic/widgets/lyrics_appearance_sheet.dart';
 import 'package:flumusic/widgets/state_views.dart';
 
@@ -173,6 +172,23 @@ class _FakeGateway implements FlumusicGateway {
         title: 'Album $browseId',
         artist: 'Artist',
         tracks: const <Track>[],
+      );
+
+  @override
+  Future<List<MusicGenreCategory>> listMusicGenres() async =>
+      const <MusicGenreCategory>[];
+
+  @override
+  Future<GenreBrowseResult> browseMusicGenre({
+    required String genreLabel,
+    String? params,
+  }) async =>
+      GenreBrowseResult(
+        title: genreLabel,
+        playlists: const <GenrePlaylistItem>[],
+        albums: const <AlbumSearchItem>[],
+        songs: const <Track>[],
+        usedFallbackSearch: false,
       );
 
   @override
@@ -648,15 +664,25 @@ void main() {
             ),
           ),
         );
-        final Text richText = tester.widget<Text>(
-          find.byWidgetPredicate((Widget w) => w is Text && w.textSpan != null),
-        );
-        final List<TextSpan> spans =
-            (richText.textSpan! as TextSpan).children!.cast<TextSpan>();
-        expect(spans[0].style?.color, FlumusicColors.onSurface);
         expect(
-          spans[2].style?.color,
-          FlumusicColors.onSurface.withValues(alpha: 0.42),
+          find.byKey(const ValueKey<String>('lyrics_karaoke_repaint_boundary')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('lyrics_karaoke_shader_mask_0')),
+          findsOneWidget,
+        );
+        final List<ParsedLyricWord> parsedEnhanced =
+            resolveEnhancedWords(enhanced.first)!;
+        // 'Luz ' (4) + 'nueva ' (6) + 'hoy' (3) = 13 chars.
+        // At 1800ms + 300ms offset = 2100ms -> 4 + 0.1 * 6 = 4.6 / 13.
+        expect(
+          computeEnhancedLineProgress(parsedEnhanced, 1800 + 300),
+          closeTo(4.6 / 13.0, 0.001),
+        );
+        expect(
+          computeEnhancedLineProgress(parsedEnhanced, 1800 - 300),
+          closeTo(2.0 / 13.0, 0.001),
         );
       },
     );
