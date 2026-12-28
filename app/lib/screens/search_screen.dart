@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../src/rust/third_party/flumusic_core/domain/types.dart';
 import '../theme/flumusic_theme.dart';
 import '../theme/flumusic_tokens.dart';
+import '../widgets/artwork_image.dart';
 import '../widgets/glass_surface.dart';
 import '../widgets/state_views.dart';
 
@@ -1181,8 +1182,10 @@ class _TrackArtwork extends StatelessWidget {
         height: 48.0,
         child: url == null || url.isEmpty
             ? const _ArtworkPlaceholder()
-            : Image.network(
-                url,
+            : FlumusicNetworkImage(
+                url: url,
+                logicalCacheWidth: 48.0,
+                logicalCacheHeight: 48.0,
                 fit: BoxFit.cover,
                 errorBuilder: (
                   BuildContext context,
@@ -1566,8 +1569,10 @@ class _CircularArtistAvatar extends StatelessWidget {
         width: size,
         height: size,
         child: hasUrl
-            ? Image.network(
-                url,
+            ? FlumusicNetworkImage(
+                url: url,
+                logicalCacheWidth: size,
+                logicalCacheHeight: size,
                 fit: BoxFit.cover,
                 errorBuilder: (_, __, ___) => _placeholder(),
               )
@@ -1611,8 +1616,10 @@ class _SquareSearchArtwork extends StatelessWidget {
         width: size,
         height: size,
         child: hasUrl
-            ? Image.network(
-                url,
+            ? FlumusicNetworkImage(
+                url: url,
+                logicalCacheWidth: size,
+                logicalCacheHeight: size,
                 fit: BoxFit.cover,
                 errorBuilder: (_, __, ___) => _placeholder(),
               )
@@ -1656,8 +1663,10 @@ class _VideoThumbnail extends StatelessWidget {
         width: width,
         height: height,
         child: hasUrl
-            ? Image.network(
-                url,
+            ? FlumusicNetworkImage(
+                url: url,
+                logicalCacheWidth: width,
+                logicalCacheHeight: height,
                 fit: BoxFit.cover,
                 errorBuilder: (_, __, ___) => const _VideoPlaceholder(),
               )

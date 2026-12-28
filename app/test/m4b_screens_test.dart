@@ -638,7 +638,7 @@ void main() {
           find.text('GPL-3.0 Open Source License'),
           200,
         );
-        expect(find.text('0.1.0'), findsOneWidget);
+        expect(find.text('v0.2.0'), findsOneWidget);
         expect(find.text('1.4.2'), findsNothing);
         expect(find.text('GPL-3.0 Open Source License'), findsOneWidget);
       },

@@ -8,6 +8,7 @@ import '../state/album_palette_service.dart';
 import '../theme/flumusic_theme.dart';
 import '../theme/flumusic_tokens.dart';
 import '../widgets/ambient_background.dart';
+import '../widgets/artwork_image.dart';
 import '../widgets/state_views.dart';
 
 /// Callback used to fetch an [ArtistDetail] profile.
@@ -359,8 +360,10 @@ class _ArtistHeader extends StatelessWidget {
               fit: StackFit.expand,
               children: <Widget>[
                 if (hasBanner)
-                  Image.network(
-                    banner,
+                  FlumusicNetworkImage(
+                    url: banner,
+                    logicalCacheWidth: MediaQuery.sizeOf(context).width,
+                    logicalCacheHeight: 240.0,
                     fit: BoxFit.cover,
                     errorBuilder: (_, __, ___) => const _BannerFallback(),
                   )
@@ -500,8 +503,10 @@ class _ArtistAvatar extends StatelessWidget {
       ),
       clipBehavior: Clip.antiAlias,
       child: hasUrl
-          ? Image.network(
-              url,
+          ? FlumusicNetworkImage(
+              url: url,
+              logicalCacheWidth: 72.0,
+              logicalCacheHeight: 72.0,
               fit: BoxFit.cover,
               errorBuilder: (_, __, ___) => const _AvatarFallback(),
             )
@@ -732,8 +737,10 @@ class _ArtistVideoRow extends StatelessWidget {
                   width: 96.0,
                   height: 54.0,
                   child: hasUrl
-                      ? Image.network(
-                          url,
+                      ? FlumusicNetworkImage(
+                          url: url,
+                          logicalCacheWidth: 96.0,
+                          logicalCacheHeight: 54.0,
                           fit: BoxFit.cover,
                           errorBuilder: (_, __, ___) => const _VideoFallback(),
                         )
@@ -814,8 +821,10 @@ class _SquareArtwork extends StatelessWidget {
         width: size,
         height: size,
         child: hasUrl
-            ? Image.network(
-                trimmed,
+            ? FlumusicNetworkImage(
+                url: trimmed,
+                logicalCacheWidth: size,
+                logicalCacheHeight: size,
                 fit: BoxFit.cover,
                 errorBuilder: (_, __, ___) => _placeholder(),
               )

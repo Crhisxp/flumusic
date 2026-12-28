@@ -4,6 +4,7 @@ import 'package:flutter/material.dart' hide RepeatMode;
 import '../src/rust/third_party/flumusic_core/domain/types.dart';
 import '../theme/flumusic_theme.dart';
 import '../theme/flumusic_tokens.dart';
+import '../widgets/artwork_image.dart';
 import '../widgets/glass_surface.dart';
 import '../widgets/state_views.dart';
 
@@ -636,8 +637,8 @@ class _QueueArtwork extends StatelessWidget {
 
     return ClipRRect(
       borderRadius: radius,
-      child: Image.network(
-        artworkUrl!,
+      child: FlumusicNetworkImage(
+        url: artworkUrl!,
         width: size,
         height: size,
         fit: BoxFit.cover,

@@ -7,7 +7,7 @@ import '../state/album_palette_service.dart';
 import '../theme/flumusic_theme.dart';
 import '../theme/flumusic_tokens.dart';
 import '../widgets/ambient_background.dart';
-import '../widgets/glass_surface.dart';
+import '../widgets/artwork_image.dart';
 import '../widgets/state_views.dart';
 import '../widgets/track_actions_sheet.dart';
 import 'synced_lyrics_screen.dart';
@@ -274,18 +274,44 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
     return '$minutes:$paddedSeconds';
   }
 
+  bool get _hasSyncedLyrics {
+    if (widget.lyricsState != FlumusicViewState.active ||
+        widget.lyrics.isEmpty) {
+      return false;
+    }
+    final LyricsKind? kind = widget.lyricsKind;
+    if (kind == LyricsKind.plain || kind == LyricsKind.none) {
+      return false;
+    }
+    return true;
+  }
+
   @override
   Widget build(BuildContext context) {
+    final bool showTopMediaToggle = widget.state == FlumusicViewState.active &&
+        widget.playbackState?.currentTrack != null &&
+        widget.onSwitchMediaMode != null;
+
     return Scaffold(
       backgroundColor: FlumusicColors.obsidian,
       body: AmbientBackground(
         accentColor: widget.ambientColor,
         palette: widget.ambientPalette,
         isPowerSaveMode: widget.isPowerSaveMode,
+        tonalWash: true,
         child: SafeArea(
           child: Column(
             children: <Widget>[
-              _TopBar(onClose: () => _handleClose(context)),
+              _TopBar(
+                onClose: () => _handleClose(context),
+                mediaModeToggle: showTopMediaToggle
+                    ? _MediaModeToggle(
+                        mediaMode: widget.mediaMode,
+                        isSwitching: widget.isSwitchingMediaMode,
+                        onSwitch: widget.onSwitchMediaMode!,
+                      )
+                    : null,
+              ),
               Expanded(child: _buildBody(context)),
             ],
           ),
@@ -353,6 +379,10 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
         : track.durationMs.toDouble();
     final double maxDurationMs = rawDurationMs > 0.0 ? rawDurationMs : 1.0;
     final String? qualityBadge = _resolveQualityBadge(playback);
+    final bool showInlineLyrics = _hasSyncedLyrics;
+    final Color tonalAccent = widget.ambientPalette != null
+        ? Color.lerp(widget.ambientPalette!.primary, Colors.white, 0.42)!
+        : FlumusicColors.onSurface;
 
     Widget buildScrubber(int livePositionMs) {
       final double displayedPositionMs =
@@ -366,6 +396,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
         maxDurationMs: maxDurationMs,
         elapsedLabel: _formatDuration(displayedPositionMs.round()),
         remainingLabel: '-${_formatDuration(remainingMs)}',
+        accentColor: tonalAccent,
         onChanged: (double value) {
           setState(() {
             _dragPositionMs = value;
@@ -383,19 +414,23 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
         final bool isCompactHeight = constraints.maxHeight < 620.0;
+        final double reservedVertical = showInlineLyrics ? 326.0 : 300.0;
+        final double availableWidth =
+            constraints.maxWidth - FlumusicSpacing.pageMargin * 2;
         final double artworkSize = isCompactHeight
-            ? (constraints.maxHeight - 330.0).clamp(120.0, 210.0)
-            : (constraints.maxWidth - FlumusicSpacing.pageMargin * 2)
-                .clamp(150.0, 290.0);
+            ? (constraints.maxHeight - reservedVertical).clamp(132.0, 236.0)
+            : availableWidth
+                .clamp(180.0, 336.0)
+                .clamp(180.0, (constraints.maxHeight - reservedVertical).clamp(180.0, 336.0));
         final double sectionGap =
-            isCompactHeight ? FlumusicSpacing.sm + 4.0 : FlumusicSpacing.md;
+            isCompactHeight ? FlumusicSpacing.sm + 4.0 : FlumusicSpacing.lg - 4.0;
         final double tightGap =
             isCompactHeight ? FlumusicSpacing.xs + 2.0 : FlumusicSpacing.sm + 2.0;
 
         return SingleChildScrollView(
           padding: EdgeInsets.fromLTRB(
             FlumusicSpacing.pageMargin,
-            isCompactHeight ? FlumusicSpacing.xs : FlumusicSpacing.sm,
+            isCompactHeight ? FlumusicSpacing.xs : FlumusicSpacing.sm + 2.0,
             FlumusicSpacing.pageMargin,
             isCompactHeight ? FlumusicSpacing.sm : FlumusicSpacing.md,
           ),
@@ -407,24 +442,15 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
-                  if (widget.onSwitchMediaMode != null) ...<Widget>[
+                  if (widget.onSwitchMediaMode != null &&
+                      widget.mediaModeNotice != null &&
+                      widget.mediaModeNotice!.trim().isNotEmpty) ...<Widget>[
                     Center(
-                      child: _MediaModeToggle(
-                        mediaMode: widget.mediaMode,
-                        isSwitching: widget.isSwitchingMediaMode,
-                        onSwitch: widget.onSwitchMediaMode!,
+                      child: _MediaModeNotice(
+                        message: widget.mediaModeNotice!,
                       ),
                     ),
-                    if (widget.mediaModeNotice != null &&
-                        widget.mediaModeNotice!.trim().isNotEmpty) ...<Widget>[
-                      const SizedBox(height: FlumusicSpacing.xs),
-                      Center(
-                        child: _MediaModeNotice(
-                          message: widget.mediaModeNotice!,
-                        ),
-                      ),
-                    ],
-                    SizedBox(height: tightGap + 2.0),
+                    SizedBox(height: tightGap),
                   ],
                   Center(
                     child: RepaintBoundary(
@@ -457,6 +483,20 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                       );
                     },
                   ),
+                  if (showInlineLyrics) ...<Widget>[
+                    SizedBox(height: tightGap),
+                    RepaintBoundary(
+                      child: _InlineSyncedLyricBar(
+                        lines: widget.lyrics,
+                        positionMs: playback.positionMs.toInt(),
+                        positionMsListenable: widget.positionMsListenable,
+                        outputLatencyMs: playback.outputLatencyMs,
+                        lyricsOffsetMs: widget.lyricsOffsetMs,
+                        isPowerSaveMode: widget.isPowerSaveMode,
+                        onTap: () => _handleOpenLyrics(context),
+                      ),
+                    ),
+                  ],
                   SizedBox(height: tightGap),
                   RepaintBoundary(
                     child: widget.positionMsListenable != null
@@ -471,19 +511,14 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                           )
                         : buildScrubber(playback.positionMs.toInt()),
                   ),
-                  if (qualityBadge != null) ...<Widget>[
-                    SizedBox(height: tightGap),
-                    Center(
-                      child: _QualityBadge(label: qualityBadge),
-                    ),
-                  ],
-                  SizedBox(height: sectionGap),
+                  SizedBox(height: isCompactHeight ? tightGap + 2.0 : sectionGap),
                   Center(
                     child: _TransportBar(
                       isPlaying: isPlaying,
                       shuffleEnabled: playback.shuffleEnabled,
                       repeatMode: playback.repeatMode,
-                      isPowerSaveMode: widget.isPowerSaveMode,
+                      isCompact: isCompactHeight,
+                      accentColor: tonalAccent,
                       onToggleShuffle: widget.onToggleShuffle,
                       onPreviousTrack: widget.onPreviousTrack,
                       onPlayPause: widget.onPlayPause,
@@ -491,8 +526,10 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                       onCycleRepeat: widget.onCycleRepeat,
                     ),
                   ),
-                  SizedBox(height: tightGap),
+                  SizedBox(height: isCompactHeight ? tightGap : tightGap + 6.0),
                   _UtilityRow(
+                    qualityBadge: qualityBadge,
+                    hasLyrics: showInlineLyrics,
                     onOpenLyrics: () => _handleOpenLyrics(context),
                     onOpenQueue: () => _handleOpenQueue(context),
                   ),
@@ -507,9 +544,13 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
 }
 
 class _TopBar extends StatelessWidget {
-  const _TopBar({required this.onClose});
+  const _TopBar({
+    required this.onClose,
+    this.mediaModeToggle,
+  });
 
   final VoidCallback onClose;
+  final Widget? mediaModeToggle;
 
   @override
   Widget build(BuildContext context) {
@@ -523,14 +564,17 @@ class _TopBar extends StatelessWidget {
         child: Stack(
           alignment: Alignment.center,
           children: <Widget>[
-            Container(
-              width: 36.0,
-              height: 4.0,
-              decoration: BoxDecoration(
-                color: FlumusicColors.onSurface.withValues(alpha: 0.24),
-                borderRadius: BorderRadius.circular(FlumusicRadius.full),
+            if (mediaModeToggle != null)
+              mediaModeToggle!
+            else
+              Container(
+                width: 36.0,
+                height: 4.0,
+                decoration: BoxDecoration(
+                  color: FlumusicColors.onSurface.withValues(alpha: 0.22),
+                  borderRadius: BorderRadius.circular(FlumusicRadius.full),
+                ),
               ),
-            ),
             Align(
               alignment: Alignment.centerLeft,
               child: IconButton(
@@ -565,11 +609,13 @@ class _MediaModeToggle extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       key: const ValueKey<String>('now_playing_media_mode_toggle'),
-      padding: const EdgeInsets.all(3.0),
+      padding: const EdgeInsets.all(2.5),
       decoration: BoxDecoration(
-        color: FlumusicColors.surfaceContainerLow,
+        color: FlumusicColors.obsidian.withValues(alpha: 0.42),
         borderRadius: BorderRadius.circular(FlumusicRadius.full),
-        border: Border.all(color: FlumusicColors.glassBorder),
+        border: Border.all(
+          color: FlumusicColors.onSurface.withValues(alpha: 0.10),
+        ),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -586,13 +632,13 @@ class _MediaModeToggle extends StatelessWidget {
           ),
           if (isSwitching)
             const Padding(
-              padding: EdgeInsets.only(left: 6.0, right: 6.0),
+              padding: EdgeInsets.only(left: 5.0, right: 6.0),
               child: SizedBox(
-                width: 14.0,
-                height: 14.0,
+                width: 12.0,
+                height: 12.0,
                 child: CircularProgressIndicator(
-                  strokeWidth: 2.0,
-                  color: FlumusicColors.accent,
+                  strokeWidth: 1.8,
+                  color: FlumusicColors.onSurface,
                 ),
               ),
             ),
@@ -628,19 +674,23 @@ class _MediaModeSegment extends StatelessWidget {
             duration: FlumusicMotion.stateChange,
             curve: FlumusicMotion.stateChangeCurve,
             padding: const EdgeInsets.symmetric(
-              horizontal: 14.0,
-              vertical: 6.0,
+              horizontal: 13.0,
+              vertical: 5.0,
             ),
             decoration: BoxDecoration(
-              color: selected ? FlumusicColors.primary : Colors.transparent,
+              color: selected
+                  ? FlumusicColors.onSurface.withValues(alpha: 0.18)
+                  : Colors.transparent,
               borderRadius: BorderRadius.circular(FlumusicRadius.full),
             ),
             child: Text(
               label,
               style: FlumusicTypography.labelSm.copyWith(
+                fontSize: 11.5,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
                 color: selected
-                    ? FlumusicColors.onPrimary
-                    : FlumusicColors.onSurfaceVariant,
+                    ? FlumusicColors.onSurface
+                    : FlumusicColors.onSurface.withValues(alpha: 0.62),
               ),
             ),
           ),
@@ -664,7 +714,7 @@ class _MediaModeNotice extends StatelessWidget {
         vertical: FlumusicSpacing.xs,
       ),
       decoration: BoxDecoration(
-        color: FlumusicColors.surfaceContainer.withValues(alpha: 0.9),
+        color: FlumusicColors.surfaceContainer.withValues(alpha: 0.85),
         borderRadius: BorderRadius.circular(FlumusicRadius.full),
         border: Border.all(color: FlumusicColors.glassBorder),
       ),
@@ -698,10 +748,11 @@ class _ArtworkFrame extends StatelessWidget {
     final String? url = artworkUrl;
     final bool hasUrl = url != null && url.trim().isNotEmpty;
     final double aspectRatio = isVideoMode ? (16.0 / 9.0) : 1.0;
+    final double targetWidth = isVideoMode ? size * 1.15 : size;
 
     return ConstrainedBox(
       constraints: BoxConstraints(
-        maxWidth: isVideoMode ? size * 1.15 : size,
+        maxWidth: targetWidth,
         maxHeight: size,
       ),
       child: AspectRatio(
@@ -711,9 +762,10 @@ class _ArtworkFrame extends StatelessWidget {
             borderRadius: radius,
             boxShadow: <BoxShadow>[
               BoxShadow(
-                color: Colors.black.withValues(alpha: 0.48),
-                blurRadius: 32.0,
-                offset: const Offset(0.0, 16.0),
+                color: Colors.black.withValues(alpha: 0.44),
+                blurRadius: 28.0,
+                spreadRadius: -2.0,
+                offset: const Offset(0.0, 14.0),
               ),
             ],
           ),
@@ -723,8 +775,10 @@ class _ArtworkFrame extends StatelessWidget {
               fit: StackFit.expand,
               children: <Widget>[
                 hasUrl
-                    ? Image.network(
-                        url,
+                    ? FlumusicNetworkImage(
+                        url: url,
+                        logicalCacheWidth: targetWidth,
+                        logicalCacheHeight: size,
                         fit: BoxFit.cover,
                         errorBuilder: (
                           BuildContext context,
@@ -735,6 +789,17 @@ class _ArtworkFrame extends StatelessWidget {
                         },
                       )
                     : const _ArtworkPlaceholder(),
+                IgnorePointer(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      borderRadius: radius,
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.08),
+                        width: 1.0,
+                      ),
+                    ),
+                  ),
+                ),
                 if (isVideoMode)
                   Positioned(
                     right: FlumusicSpacing.sm,
@@ -775,6 +840,107 @@ class _ArtworkFrame extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+class _InlineSyncedLyricBar extends StatelessWidget {
+  const _InlineSyncedLyricBar({
+    required this.lines,
+    required this.positionMs,
+    required this.positionMsListenable,
+    required this.outputLatencyMs,
+    required this.lyricsOffsetMs,
+    required this.isPowerSaveMode,
+    required this.onTap,
+  });
+
+  final List<LyricsLine> lines;
+  final int positionMs;
+  final ValueListenable<int>? positionMsListenable;
+  final int outputLatencyMs;
+  final int lyricsOffsetMs;
+  final bool isPowerSaveMode;
+  final VoidCallback onTap;
+
+  ({String text, bool isIntro}) _resolveLine(int rawPosMs) {
+    final int effective = rawPosMs - outputLatencyMs + lyricsOffsetMs;
+    final int clamped = effective > 0 ? effective : 0;
+    final int idx = computeActiveLyricIndex(lines, clamped);
+    if (idx < 0) {
+      final String first = stripEnhancedLrcTags(lines.first.text);
+      return (text: first.isNotEmpty ? first : '• • •', isIntro: true);
+    }
+    final String active = stripEnhancedLrcTags(lines[idx].text);
+    return (text: active.isNotEmpty ? active : '• • •', isIntro: false);
+  }
+
+  Widget _buildTile(BuildContext context, int rawPosMs) {
+    final ({String text, bool isIntro}) resolved = _resolveLine(rawPosMs);
+    final bool disableAnimations =
+        isPowerSaveMode || (MediaQuery.maybeDisableAnimationsOf(context) ?? false);
+
+    final Widget lyricText = Text(
+      resolved.text,
+      key: ValueKey<String>('${resolved.isIntro}:${resolved.text}'),
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: FlumusicTypography.bodyMd.copyWith(
+        fontSize: 14.0,
+        height: 1.35,
+        fontWeight: resolved.isIntro ? FontWeight.w400 : FontWeight.w500,
+        color: resolved.isIntro
+            ? FlumusicColors.onSurface.withValues(alpha: 0.54)
+            : FlumusicColors.onSurface.withValues(alpha: 0.90),
+      ),
+    );
+
+    return Semantics(
+      button: true,
+      label: 'Abrir letras sincronizadas: ${resolved.text}',
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          key: const ValueKey<String>('now_playing_inline_lyric'),
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(FlumusicRadius.sm),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6.0),
+            child: disableAnimations
+                ? lyricText
+                : AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 180),
+                    switchInCurve: Curves.easeOut,
+                    switchOutCurve: Curves.easeIn,
+                    layoutBuilder: (
+                      Widget? currentChild,
+                      List<Widget> previousChildren,
+                    ) {
+                      return Stack(
+                        alignment: Alignment.centerLeft,
+                        children: <Widget>[
+                          ...previousChildren,
+                          if (currentChild != null) currentChild,
+                        ],
+                      );
+                    },
+                    child: lyricText,
+                  ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (positionMsListenable != null) {
+      return ValueListenableBuilder<int>(
+        valueListenable: positionMsListenable!,
+        builder: (BuildContext context, int liveMs, _) =>
+            _buildTile(context, liveMs),
+      );
+    }
+    return _buildTile(context, positionMs);
   }
 }
 
@@ -820,7 +986,8 @@ class _MetadataRow extends StatelessWidget {
     final Widget artistText = Text(
       track.artist,
       style: FlumusicTypography.bodyMd.copyWith(
-        color: FlumusicColors.onSurfaceVariant,
+        fontSize: 15.0,
+        color: FlumusicColors.onSurface.withValues(alpha: 0.70),
       ),
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
@@ -836,11 +1003,15 @@ class _MetadataRow extends StatelessWidget {
             children: <Widget>[
               Text(
                 track.title,
-                style: FlumusicTypography.headlineLg,
+                style: FlumusicTypography.headlineLg.copyWith(
+                  fontSize: 22.0,
+                  height: 1.24,
+                  letterSpacing: -0.35,
+                ),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
-              const SizedBox(height: FlumusicSpacing.xs),
+              const SizedBox(height: 3.0),
               if (onArtistTap != null)
                 Semantics(
                   button: true,
@@ -867,19 +1038,25 @@ class _MetadataRow extends StatelessWidget {
         IconButton(
           onPressed: onToggleFavorite,
           tooltip: 'Favorite',
+          visualDensity: VisualDensity.compact,
           icon: Icon(
             isFavorite
                 ? Icons.favorite_rounded
                 : Icons.favorite_border_rounded,
-            color: FlumusicColors.accent,
+            size: 23.0,
+            color: isFavorite
+                ? FlumusicColors.accent
+                : FlumusicColors.onSurface.withValues(alpha: 0.72),
           ),
         ),
         IconButton(
           onPressed: onOpenActions,
           tooltip: 'Track actions',
-          icon: const Icon(
+          visualDensity: VisualDensity.compact,
+          icon: Icon(
             Icons.more_horiz_rounded,
-            color: FlumusicColors.onSurface,
+            size: 24.0,
+            color: FlumusicColors.onSurface.withValues(alpha: 0.85),
           ),
         ),
       ],
@@ -894,6 +1071,7 @@ class _ProgressScrubber extends StatelessWidget {
     required this.maxDurationMs,
     required this.elapsedLabel,
     required this.remainingLabel,
+    required this.accentColor,
     required this.onChanged,
     required this.onChangeEnd,
   });
@@ -903,42 +1081,46 @@ class _ProgressScrubber extends StatelessWidget {
   final double maxDurationMs;
   final String elapsedLabel;
   final String remainingLabel;
+  final Color accentColor;
   final ValueChanged<double> onChanged;
   final ValueChanged<double> onChangeEnd;
 
   @override
   Widget build(BuildContext context) {
-    final TextStyle timeStyle =
-        FlumusicTypography.tabular(FlumusicTypography.labelSm);
+    final TextStyle timeStyle = FlumusicTypography.tabular(
+      FlumusicTypography.labelSm.copyWith(
+        fontSize: 11.5,
+        color: FlumusicColors.onSurface.withValues(alpha: 0.62),
+      ),
+    );
 
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
         SizedBox(
-          height: 28.0,
+          height: 26.0,
           child: Center(
             child: isBuffering
                 ? ClipRRect(
                     borderRadius: BorderRadius.circular(FlumusicRadius.full),
                     child: LinearProgressIndicator(
                       value: null,
-                      minHeight: 4.0,
-                      color: FlumusicColors.accent,
+                      minHeight: 3.0,
+                      color: accentColor,
                       backgroundColor:
                           FlumusicColors.onSurface.withValues(alpha: 0.14),
                     ),
                   )
                 : SliderTheme(
                     data: SliderTheme.of(context).copyWith(
-                      trackHeight: 3.5,
-                      activeTrackColor: FlumusicColors.onSurface,
+                      trackHeight: 3.0,
+                      activeTrackColor: accentColor,
                       inactiveTrackColor:
-                          FlumusicColors.onSurface.withValues(alpha: 0.18),
+                          FlumusicColors.onSurface.withValues(alpha: 0.16),
                       thumbColor: FlumusicColors.onSurface,
-                      overlayColor:
-                          FlumusicColors.onSurface.withValues(alpha: 0.12),
+                      overlayColor: accentColor.withValues(alpha: 0.16),
                       thumbShape: const RoundSliderThumbShape(
-                        enabledThumbRadius: 6.0,
+                        enabledThumbRadius: 5.5,
                       ),
                       overlayShape: const RoundSliderOverlayShape(
                         overlayRadius: 14.0,
@@ -954,7 +1136,7 @@ class _ProgressScrubber extends StatelessWidget {
                   ),
           ),
         ),
-        const SizedBox(height: FlumusicSpacing.xs),
+        const SizedBox(height: 2.0),
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: <Widget>[
@@ -975,17 +1157,19 @@ class _QualityBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 320.0),
+      constraints: const BoxConstraints(maxWidth: 240.0),
       child: DecoratedBox(
         decoration: BoxDecoration(
-          color: FlumusicColors.surfaceContainerLow,
+          color: FlumusicColors.onSurface.withValues(alpha: 0.07),
           borderRadius: BorderRadius.circular(FlumusicRadius.full),
-          border: Border.all(color: FlumusicColors.glassBorder),
+          border: Border.all(
+            color: FlumusicColors.onSurface.withValues(alpha: 0.09),
+          ),
         ),
         child: Padding(
           padding: const EdgeInsets.symmetric(
-            horizontal: 12.0,
-            vertical: 6.0,
+            horizontal: 11.0,
+            vertical: 4.5,
           ),
           child: FittedBox(
             fit: BoxFit.scaleDown,
@@ -995,7 +1179,10 @@ class _QualityBadge extends StatelessWidget {
               softWrap: false,
               style: FlumusicTypography.tabular(
                 FlumusicTypography.labelSm,
-              ).copyWith(color: FlumusicColors.onSurfaceVariant),
+              ).copyWith(
+                fontSize: 11.0,
+                color: FlumusicColors.onSurface.withValues(alpha: 0.72),
+              ),
             ),
           ),
         ),
@@ -1009,7 +1196,8 @@ class _TransportBar extends StatelessWidget {
     required this.isPlaying,
     required this.shuffleEnabled,
     required this.repeatMode,
-    required this.isPowerSaveMode,
+    required this.isCompact,
+    required this.accentColor,
     required this.onToggleShuffle,
     required this.onPreviousTrack,
     required this.onPlayPause,
@@ -1020,7 +1208,8 @@ class _TransportBar extends StatelessWidget {
   final bool isPlaying;
   final bool shuffleEnabled;
   final RepeatMode repeatMode;
-  final bool isPowerSaveMode;
+  final bool isCompact;
+  final Color accentColor;
   final VoidCallback? onToggleShuffle;
   final VoidCallback? onPreviousTrack;
   final VoidCallback? onPlayPause;
@@ -1033,84 +1222,129 @@ class _TransportBar extends StatelessWidget {
     final IconData repeatIcon = repeatMode == RepeatMode.one
         ? Icons.repeat_one_rounded
         : Icons.repeat_rounded;
+    final double playButtonSize = isCompact ? 60.0 : 66.0;
 
-    return GlassSurface(
-      borderRadius: FlumusicRadius.full,
-      blurSigma: 6.0,
-      isPowerSaveMode: isPowerSaveMode,
-      padding: const EdgeInsets.symmetric(
-        horizontal: FlumusicSpacing.sm + 4.0,
-        vertical: FlumusicSpacing.sm,
-      ),
-      child: FittedBox(
-        fit: BoxFit.scaleDown,
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            IconButton(
-              onPressed: onToggleShuffle,
-              tooltip: 'Shuffle',
-              icon: Icon(
-                Icons.shuffle_rounded,
-                color: shuffleEnabled
-                    ? FlumusicColors.accent
-                    : FlumusicColors.onSurfaceVariant,
-              ),
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          _ModeControlButton(
+            tooltip: 'Shuffle',
+            icon: Icons.shuffle_rounded,
+            active: shuffleEnabled,
+            accentColor: accentColor,
+            onPressed: onToggleShuffle,
+          ),
+          const SizedBox(width: FlumusicSpacing.sm),
+          IconButton(
+            onPressed: onPreviousTrack,
+            tooltip: 'Previous',
+            iconSize: 34.0,
+            constraints: const BoxConstraints(minWidth: 50.0, minHeight: 50.0),
+            icon: const Icon(
+              Icons.skip_previous_rounded,
+              color: FlumusicColors.onSurface,
             ),
-            const SizedBox(width: FlumusicSpacing.xs),
-            IconButton(
-              onPressed: onPreviousTrack,
-              tooltip: 'Previous',
-              iconSize: 32.0,
-              icon: const Icon(
-                Icons.skip_previous_rounded,
-                color: FlumusicColors.onSurface,
-              ),
+          ),
+          const SizedBox(width: FlumusicSpacing.md),
+          Container(
+            width: playButtonSize,
+            height: playButtonSize,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              boxShadow: <BoxShadow>[
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.34),
+                  blurRadius: 16.0,
+                  offset: const Offset(0.0, 6.0),
+                ),
+              ],
             ),
-            const SizedBox(width: FlumusicSpacing.sm),
-            SizedBox(
-              width: 60.0,
-              height: 60.0,
-              child: Material(
-                color: FlumusicColors.primary,
-                shape: const CircleBorder(),
-                child: IconButton(
-                  onPressed: onPlayPause,
-                  tooltip: isPlaying ? 'Pause' : 'Play',
-                  iconSize: 34.0,
-                  icon: Icon(
-                    isPlaying
-                        ? Icons.pause_rounded
-                        : Icons.play_arrow_rounded,
-                    color: FlumusicColors.onPrimary,
-                  ),
+            child: Material(
+              color: FlumusicColors.primary,
+              shape: const CircleBorder(),
+              child: IconButton(
+                onPressed: onPlayPause,
+                tooltip: isPlaying ? 'Pause' : 'Play',
+                iconSize: 36.0,
+                icon: Icon(
+                  isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                  color: FlumusicColors.onPrimary,
                 ),
               ),
             ),
-            const SizedBox(width: FlumusicSpacing.sm),
-            IconButton(
-              onPressed: onNextTrack,
-              tooltip: 'Next',
-              iconSize: 32.0,
-              icon: const Icon(
-                Icons.skip_next_rounded,
-                color: FlumusicColors.onSurface,
-              ),
+          ),
+          const SizedBox(width: FlumusicSpacing.md),
+          IconButton(
+            onPressed: onNextTrack,
+            tooltip: 'Next',
+            iconSize: 34.0,
+            constraints: const BoxConstraints(minWidth: 50.0, minHeight: 50.0),
+            icon: const Icon(
+              Icons.skip_next_rounded,
+              color: FlumusicColors.onSurface,
             ),
-            const SizedBox(width: FlumusicSpacing.xs),
-            IconButton(
-              onPressed: onCycleRepeat,
-              tooltip: 'Repeat',
-              icon: Icon(
-                repeatIcon,
-                color: repeatActive
-                    ? FlumusicColors.accent
-                    : FlumusicColors.onSurfaceVariant,
-              ),
-            ),
-          ],
-        ),
+          ),
+          const SizedBox(width: FlumusicSpacing.sm),
+          _ModeControlButton(
+            tooltip: 'Repeat',
+            icon: repeatIcon,
+            active: repeatActive,
+            accentColor: accentColor,
+            onPressed: onCycleRepeat,
+          ),
+        ],
       ),
+    );
+  }
+}
+
+class _ModeControlButton extends StatelessWidget {
+  const _ModeControlButton({
+    required this.tooltip,
+    required this.icon,
+    required this.active,
+    required this.accentColor,
+    required this.onPressed,
+  });
+
+  final String tooltip;
+  final IconData icon;
+  final bool active;
+  final Color accentColor;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      alignment: Alignment.bottomCenter,
+      children: <Widget>[
+        IconButton(
+          onPressed: onPressed,
+          tooltip: tooltip,
+          constraints: const BoxConstraints(minWidth: 48.0, minHeight: 48.0),
+          icon: Icon(
+            icon,
+            size: 22.0,
+            color: active
+                ? accentColor
+                : FlumusicColors.onSurface.withValues(alpha: 0.58),
+          ),
+        ),
+        if (active)
+          Positioned(
+            bottom: 4.0,
+            child: Container(
+              width: 4.0,
+              height: 4.0,
+              decoration: BoxDecoration(
+                color: accentColor,
+                shape: BoxShape.circle,
+              ),
+            ),
+          ),
+      ],
     );
   }
 }
@@ -1119,32 +1353,49 @@ class _UtilityRow extends StatelessWidget {
   const _UtilityRow({
     required this.onOpenLyrics,
     required this.onOpenQueue,
+    this.qualityBadge,
+    this.hasLyrics = false,
   });
 
   final VoidCallback onOpenLyrics;
   final VoidCallback onOpenQueue;
+  final String? qualityBadge;
+  final bool hasLyrics;
 
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: FlumusicSpacing.lg),
+      padding: const EdgeInsets.symmetric(horizontal: FlumusicSpacing.xs),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: <Widget>[
           IconButton(
             onPressed: onOpenLyrics,
             tooltip: 'Synced Lyrics',
-            icon: const Icon(
+            icon: Icon(
               Icons.lyrics_rounded,
-              color: FlumusicColors.onSurfaceVariant,
+              size: 22.0,
+              color: hasLyrics
+                  ? FlumusicColors.onSurface
+                  : FlumusicColors.onSurface.withValues(alpha: 0.62),
             ),
           ),
+          if (qualityBadge != null)
+            Flexible(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: FlumusicSpacing.sm),
+                child: _QualityBadge(label: qualityBadge!),
+              ),
+            )
+          else
+            const Spacer(),
           IconButton(
             onPressed: onOpenQueue,
             tooltip: 'Up Next Queue',
-            icon: const Icon(
+            icon: Icon(
               Icons.queue_music_rounded,
-              color: FlumusicColors.onSurfaceVariant,
+              size: 23.0,
+              color: FlumusicColors.onSurface.withValues(alpha: 0.72),
             ),
           ),
         ],

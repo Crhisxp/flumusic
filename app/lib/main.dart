@@ -25,13 +25,15 @@ class FlumusicApp extends StatefulWidget {
   State<FlumusicApp> createState() => _FlumusicAppState();
 }
 
-class _FlumusicAppState extends State<FlumusicApp> {
+class _FlumusicAppState extends State<FlumusicApp>
+    with WidgetsBindingObserver {
   late FlumusicController _controller;
   late bool _ownsController;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     final FlumusicController? injected = widget.controller;
     if (injected != null) {
       _controller = injected;
@@ -69,7 +71,15 @@ class _FlumusicAppState extends State<FlumusicApp> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_controller.onAppResumed());
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     if (_ownsController) {
       _controller.dispose();
     }

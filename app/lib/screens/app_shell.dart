@@ -197,6 +197,14 @@ class _AppShellState extends State<AppShell> {
                     ? null
                     : () => unawaited(controller.toggleFavorite(currentTrack)),
                 onOpenLyrics: () => _openWiredLyrics(sheetContext, controller),
+                onOpenLyricsAppearance: () => _openWiredLyricsAppearance(
+                  sheetContext,
+                  controller,
+                  lyricsSourceLabel: formatLyricsSourceName(
+                    controller.lyricsSource,
+                    kind: controller.lyricsKind,
+                  ),
+                ),
                 onOpenQueue: () => _openWiredQueue(sheetContext, controller),
                 onPlayNext: currentTrack == null
                     ? null
@@ -404,6 +412,14 @@ class _AppShellState extends State<AppShell> {
               ),
               onLineTap: (LyricsLine line) =>
                   unawaited(controller.seekTo(line.startMs)),
+              onOpenAppearance: () => _openWiredLyricsAppearance(
+                lyricsContext,
+                controller,
+                lyricsSourceLabel: formatLyricsSourceName(
+                  controller.lyricsSource,
+                  kind: controller.lyricsKind,
+                ),
+              ),
             );
           },
         ),
@@ -413,8 +429,9 @@ class _AppShellState extends State<AppShell> {
 
   void _openWiredLyricsAppearance(
     BuildContext context,
-    FlumusicController controller,
-  ) {
+    FlumusicController controller, {
+    String? lyricsSourceLabel,
+  }) {
     unawaited(
       showLyricsAppearanceSheet(
         context,
@@ -427,6 +444,7 @@ class _AppShellState extends State<AppShell> {
         onResetOffset: () => unawaited(controller.resetLyricsOffsetMs()),
         onImportFont: () => controller.importLyricsFontFromDevice(),
         isPowerSaveMode: controller.isPowerSaveMode,
+        lyricsSourceLabel: lyricsSourceLabel,
       ),
     );
   }

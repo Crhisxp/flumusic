@@ -795,7 +795,7 @@ void main() {
         final Text headerTitle = tester.widget<Text>(find.text('Título UI'));
         expect(headerTitle.style?.fontFamily, FlumusicTypography.bodyFontFamily);
         final Text attribution =
-            tester.widget<Text>(find.text('Lyrics by LRCLIB'));
+            tester.widget<Text>(find.text('Letras · LRCLIB'));
         expect(attribution.style?.fontFamily, FlumusicTypography.bodyFontFamily);
 
         await tester.tap(find.byTooltip('Apariencia de letras'));

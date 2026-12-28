@@ -61,7 +61,8 @@ class FlumusicController extends ChangeNotifier {
   bool _useNativeAudioPlayer = false;
   int _nativePlaybackGeneration = 0;
   String? _nativeWinningClient;
-  bool _nativeRetried403 = false;
+  bool _nativeRetriedStreamError = false;
+  bool _nativeNeedsReloadOnPlay = false;
   AudioCodec? _nativeActiveCodec;
   AudioQuality? _nativeActiveQuality;
   String? _nativeErrorMessage;
@@ -665,7 +666,8 @@ class FlumusicController extends ChangeNotifier {
     final int safeStartMs = startPositionMs < 0 ? 0 : startPositionMs;
 
     if (!isRetry) {
-      _nativeRetried403 = false;
+      _nativeRetriedStreamError = false;
+      _nativeNeedsReloadOnPlay = false;
       _nativeWinningClient = null;
       _nativeActiveCodec = null;
       _nativeActiveQuality = null;
@@ -745,20 +747,60 @@ class FlumusicController extends ChangeNotifier {
     }
   }
 
+  static bool _isRecoverableNativeStreamError(NativeAudioPlayerEvent event) {
+    if (event.status != PlaybackStatus.error) {
+      return false;
+    }
+    if (event.isRecoverableSourceError) {
+      return true;
+    }
+    final int? httpCode = event.httpStatusCode;
+    if (httpCode != null &&
+        (httpCode == 403 ||
+            httpCode == 404 ||
+            httpCode == 408 ||
+            httpCode == 410 ||
+            httpCode == 429 ||
+            (httpCode >= 500 && httpCode <= 599))) {
+      return true;
+    }
+    final String? code = event.errorCode?.toUpperCase();
+    if (code != null &&
+        (code.startsWith('ERROR_CODE_IO_') ||
+            code.startsWith('ERROR_CODE_PARSING_'))) {
+      return true;
+    }
+    final String? msg = event.errorMessage?.toUpperCase();
+    if (msg != null &&
+        (msg.contains('HTTP 403') ||
+            msg.contains('HTTP 410') ||
+            msg.contains('ERROR_CODE_IO_') ||
+            msg.contains('ERROR_CODE_PARSING_'))) {
+      return true;
+    }
+    return false;
+  }
+
+  List<String> _excludeClientsForRetry(NativeAudioPlayerEvent event) {
+    final int? httpCode = event.httpStatusCode;
+    if ((httpCode == 403 || httpCode == 410) && _nativeWinningClient != null) {
+      return <String>[_nativeWinningClient!];
+    }
+    return const <String>[];
+  }
+
   void _handleNativeAudioEvent(NativeAudioPlayerEvent event) {
     if (_disposed) return;
 
     final Track? currentTrack = _playbackState.currentTrack;
     final PlaybackStatus prevStatus = _playbackState.status;
 
-    if (event.status == PlaybackStatus.error &&
-        event.httpStatusCode == 403 &&
-        !_nativeRetried403 &&
+    if (_isRecoverableNativeStreamError(event) &&
+        !_nativeRetriedStreamError &&
         currentTrack != null) {
-      _nativeRetried403 = true;
-      final List<String> exclude = _nativeWinningClient != null
-          ? <String>[_nativeWinningClient!]
-          : const <String>[];
+      _nativeRetriedStreamError = true;
+      _nativeNeedsReloadOnPlay = false;
+      final List<String> exclude = _excludeClientsForRetry(event);
       final int resumePosMs = event.positionMs > 0
           ? event.positionMs
           : _playbackState.positionMs.toInt();
@@ -776,11 +818,14 @@ class FlumusicController extends ChangeNotifier {
     }
 
     if (event.status == PlaybackStatus.error) {
-      _nativeErrorMessage = event.httpStatusCode == 403
-          ? formatPlaybackErrorKind(PlaybackErrorKind.streamExpired)
-          : (event.errorMessage ?? defaultPlaybackErrorMessage);
+      _nativeErrorMessage =
+          (event.httpStatusCode == 403 || event.httpStatusCode == 410)
+              ? formatPlaybackErrorKind(PlaybackErrorKind.streamExpired)
+              : (event.errorMessage ?? defaultPlaybackErrorMessage);
     } else if (event.status == PlaybackStatus.playing) {
       _nativeErrorMessage = null;
+      _nativeRetriedStreamError = false;
+      _nativeNeedsReloadOnPlay = false;
     }
 
     final BigInt effectiveDurationMs = event.durationMs > 0
@@ -809,6 +854,92 @@ class FlumusicController extends ChangeNotifier {
       } else {
         unawaited(_autoAdvanceAfterEnded());
       }
+    }
+  }
+
+  /// Reconciles Flutter playback state with the native Media3/ExoPlayer bridge
+  /// when the app returns to the foreground (`AppLifecycleState.resumed`).
+  ///
+  /// If the native bridge lost its loaded media or hit a recoverable/expired-URL
+  /// error while backgrounded, performs a single automatic re-resolution when
+  /// playback was active, or marks the track for clean re-resolution on the
+  /// next `play()` when paused.
+  Future<void> onAppResumed() async {
+    if (_disposed || !_useNativeAudioPlayer) {
+      return;
+    }
+    final Track? currentTrack = _playbackState.currentTrack;
+    if (currentTrack == null) {
+      return;
+    }
+
+    final NativeAudioPlayerEvent? nativeState = await _audioPlayer.getState();
+    if (_disposed ||
+        nativeState == null ||
+        _playbackState.currentTrack?.id != currentTrack.id) {
+      return;
+    }
+
+    final bool lostMedia = nativeState.hasLoadedMedia == false ||
+        nativeState.status == PlaybackStatus.idle;
+    final bool recoverableError = _isRecoverableNativeStreamError(nativeState);
+    final bool wasActive =
+        _playbackState.status == PlaybackStatus.playing ||
+            _playbackState.status == PlaybackStatus.buffering ||
+            _playbackState.status == PlaybackStatus.loading;
+
+    if (lostMedia || recoverableError) {
+      final int resumePosMs = nativeState.positionMs > 0
+          ? nativeState.positionMs
+          : _playbackState.positionMs.toInt();
+      if (wasActive && !_nativeRetriedStreamError) {
+        _nativeRetriedStreamError = true;
+        _nativeNeedsReloadOnPlay = false;
+        await _nativeResolveAndLoad(
+          track: currentTrack,
+          mode: _activeMediaMode,
+          startPositionMs: resumePosMs,
+          excludeClients: _excludeClientsForRetry(nativeState),
+          isRetry: true,
+          checkAutoplay: false,
+        );
+        return;
+      }
+      if (lostMedia) {
+        _nativeNeedsReloadOnPlay = true;
+        if (_playbackState.status == PlaybackStatus.playing ||
+            _playbackState.status == PlaybackStatus.buffering ||
+            _playbackState.status == PlaybackStatus.loading) {
+          _handlePlaybackStateUpdate(
+            _buildNativePlaybackState(
+              status: PlaybackStatus.paused,
+              currentTrack: currentTrack,
+              positionMs: BigInt.from(resumePosMs),
+              bufferedMs: BigInt.zero,
+              durationMs: _playbackState.durationMs > BigInt.zero
+                  ? _playbackState.durationMs
+                  : currentTrack.durationMs,
+              activeCodec: _nativeActiveCodec,
+              activeQuality: _nativeActiveQuality,
+            ),
+            checkAutoplay: false,
+          );
+        }
+        return;
+      }
+      if (_playbackState.status == PlaybackStatus.paused) {
+        _nativeNeedsReloadOnPlay = true;
+        return;
+      }
+      _handleNativeAudioEvent(nativeState);
+      return;
+    }
+
+    _nativeNeedsReloadOnPlay = false;
+    if (nativeState.status != _playbackState.status ||
+        (nativeState.positionMs - _playbackState.positionMs.toInt()).abs() >
+            1000) {
+      _handleNativeAudioEvent(nativeState);
     }
   }
 
@@ -1246,7 +1377,8 @@ class FlumusicController extends ChangeNotifier {
         }
 
         _nativeWinningClient = resolved.winningClient;
-        _nativeRetried403 = false;
+        _nativeRetriedStreamError = false;
+        _nativeNeedsReloadOnPlay = false;
         _nativeActiveCodec = resolved.codec;
         _nativeActiveQuality = resolved.quality;
         _nativeErrorMessage = null;
@@ -1334,19 +1466,36 @@ class FlumusicController extends ChangeNotifier {
     if (_useNativeAudioPlayer) {
       final PlaybackStatus status = _playbackState.status;
       final Track? current = _playbackState.currentTrack;
-      if ((status == PlaybackStatus.error ||
-              status == PlaybackStatus.ended ||
-              status == PlaybackStatus.idle) &&
-          current != null) {
+      if (current != null) {
         final int startPosMs =
             status == PlaybackStatus.ended ? 0 : _playbackState.positionMs.toInt();
-        await _nativeResolveAndLoad(
-          track: current,
-          mode: _activeMediaMode,
-          startPositionMs: startPosMs,
-          checkAutoplay: false,
-        );
-        return;
+        bool needsResolve = status == PlaybackStatus.error ||
+            status == PlaybackStatus.ended ||
+            status == PlaybackStatus.idle ||
+            _nativeNeedsReloadOnPlay;
+        if (!needsResolve && status == PlaybackStatus.paused) {
+          final NativeAudioPlayerEvent? nativeState =
+              await _audioPlayer.getState();
+          if (_disposed || _playbackState.currentTrack?.id != current.id) {
+            return;
+          }
+          if (nativeState != null &&
+              (nativeState.hasLoadedMedia == false ||
+                  nativeState.status == PlaybackStatus.idle ||
+                  nativeState.status == PlaybackStatus.error)) {
+            needsResolve = true;
+          }
+        }
+        if (needsResolve) {
+          _nativeNeedsReloadOnPlay = false;
+          await _nativeResolveAndLoad(
+            track: current,
+            mode: _activeMediaMode,
+            startPositionMs: startPosMs,
+            checkAutoplay: false,
+          );
+          return;
+        }
       }
       await _audioPlayer.play();
       return;

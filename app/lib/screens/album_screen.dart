@@ -8,6 +8,7 @@ import '../state/album_palette_service.dart';
 import '../theme/flumusic_theme.dart';
 import '../theme/flumusic_tokens.dart';
 import '../widgets/ambient_background.dart';
+import '../widgets/artwork_image.dart';
 import '../widgets/state_views.dart';
 
 /// Callback used to fetch an [AlbumDetail] by InnerTube browse ID.
@@ -541,8 +542,10 @@ class _AlbumHeroArtwork extends StatelessWidget {
       child: ClipRRect(
         borderRadius: radius,
         child: hasUrl
-            ? Image.network(
-                url,
+            ? FlumusicNetworkImage(
+                url: url,
+                logicalCacheWidth: 220.0,
+                logicalCacheHeight: 220.0,
                 fit: BoxFit.cover,
                 errorBuilder: (_, __, ___) => const _AlbumArtworkPlaceholder(),
               )

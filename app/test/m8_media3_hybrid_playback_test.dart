@@ -89,6 +89,8 @@ class _FakeNativeAudioPlayerBridge implements NativeAudioPlayerBridge {
   int playCalls = 0;
   int pauseCalls = 0;
   int stopCalls = 0;
+  int getStateCalls = 0;
+  NativeAudioPlayerEvent? currentNativeState;
 
   void emit(NativeAudioPlayerEvent event) => _events.add(event);
 
@@ -96,6 +98,12 @@ class _FakeNativeAudioPlayerBridge implements NativeAudioPlayerBridge {
 
   @override
   Future<bool> isSupported() async => supported;
+
+  @override
+  Future<NativeAudioPlayerEvent?> getState() async {
+    getStateCalls++;
+    return currentNativeState;
+  }
 
   @override
   Future<void> loadAndPlay({
@@ -963,6 +971,149 @@ void main() {
         controller.nativeErrorMessage,
         formatPlaybackErrorKind(PlaybackErrorKind.streamExpired),
       );
+    });
+
+    test(
+        'retries once automatically on HTTP 410 or ExoPlayer IO source error from 0:00 before surfacing error',
+        () async {
+      final Track track = _track(id: 'song-410', title: 'Expired On Start');
+      int attempt = 0;
+      gateway.resolveHandler = (id, mode, exclude) async {
+        attempt++;
+        return _resolved(
+          trackId: id,
+          url: 'https://stream.example/attempt-$attempt',
+          winningClient: attempt == 1 ? 'ANDROID_VR' : 'IOS',
+        );
+      };
+
+      await controller.playTrack(track);
+      expect(audioPlayer.loadCalls.length, 1);
+
+      // ExoPlayer fails at 0:00 with HTTP 410 (expired URL).
+      audioPlayer.emit(
+        const NativeAudioPlayerEvent(
+          status: PlaybackStatus.error,
+          positionMs: 0,
+          bufferedMs: 0,
+          durationMs: 200000,
+          httpStatusCode: 410,
+          errorCode: 'ERROR_CODE_IO_BAD_HTTP_STATUS',
+          isRecoverableSourceError: true,
+          errorMessage: 'HTTP 410: Stream expired',
+        ),
+      );
+      await pumpEventQueue();
+
+      expect(gateway.resolveCalls.length, 2);
+      expect(gateway.resolveCalls.last.excludeClients, <String>['ANDROID_VR']);
+      expect(audioPlayer.loadCalls.length, 2);
+      expect(audioPlayer.loadCalls.last.url, 'https://stream.example/attempt-2');
+      expect(audioPlayer.loadCalls.last.startPositionMs, 0);
+      expect(controller.playbackState.status, PlaybackStatus.buffering);
+
+      // Second consecutive IO/connection failure does NOT loop infinitely.
+      audioPlayer.emit(
+        const NativeAudioPlayerEvent(
+          status: PlaybackStatus.error,
+          positionMs: 0,
+          bufferedMs: 0,
+          durationMs: 200000,
+          errorCode: 'ERROR_CODE_IO_NETWORK_CONNECTION_FAILED',
+          isRecoverableSourceError: true,
+          errorMessage: 'Audio playback error (ERROR_CODE_IO_NETWORK_CONNECTION_FAILED)',
+        ),
+      );
+      await pumpEventQueue();
+
+      expect(gateway.resolveCalls.length, 2);
+      expect(audioPlayer.loadCalls.length, 2);
+      expect(controller.playbackState.status, PlaybackStatus.error);
+    });
+
+    test(
+        'onAppResumed recovers lost native media automatically when playing and reloads on next play when paused',
+        () async {
+      final Track track = _track(id: 'song-bg', title: 'Background Resume');
+      int attempt = 0;
+      gateway.resolveHandler = (id, mode, exclude) async {
+        attempt++;
+        return _resolved(
+          trackId: id,
+          url: 'https://stream.example/bg-$attempt',
+          winningClient: 'ANDROID_VR',
+        );
+      };
+
+      await controller.playTrack(track);
+      audioPlayer.emit(
+        const NativeAudioPlayerEvent(
+          status: PlaybackStatus.playing,
+          positionMs: 42000,
+          bufferedMs: 80000,
+          durationMs: 200000,
+          hasLoadedMedia: true,
+        ),
+      );
+      await pumpEventQueue();
+
+      // Bridge lost its loaded media while app was backgrounded and active.
+      audioPlayer.currentNativeState = const NativeAudioPlayerEvent(
+        status: PlaybackStatus.idle,
+        positionMs: 0,
+        bufferedMs: 0,
+        durationMs: 0,
+        hasLoadedMedia: false,
+      );
+
+      await controller.onAppResumed();
+
+      expect(gateway.resolveCalls.length, 2);
+      expect(audioPlayer.loadCalls.length, 2);
+      expect(audioPlayer.loadCalls.last.url, 'https://stream.example/bg-2');
+      expect(audioPlayer.loadCalls.last.startPositionMs, 42000);
+
+      // Now simulate healthy playback, then pause, then background loss.
+      audioPlayer.emit(
+        const NativeAudioPlayerEvent(
+          status: PlaybackStatus.playing,
+          positionMs: 55000,
+          bufferedMs: 90000,
+          durationMs: 200000,
+          hasLoadedMedia: true,
+        ),
+      );
+      audioPlayer.emit(
+        const NativeAudioPlayerEvent(
+          status: PlaybackStatus.paused,
+          positionMs: 55000,
+          bufferedMs: 90000,
+          durationMs: 200000,
+          hasLoadedMedia: true,
+        ),
+      );
+      await pumpEventQueue();
+
+      audioPlayer.currentNativeState = const NativeAudioPlayerEvent(
+        status: PlaybackStatus.idle,
+        positionMs: 0,
+        bufferedMs: 0,
+        durationMs: 0,
+        hasLoadedMedia: false,
+      );
+
+      // Resuming while paused must NOT auto-start playback...
+      await controller.onAppResumed();
+      expect(gateway.resolveCalls.length, 2);
+      expect(audioPlayer.loadCalls.length, 2);
+
+      // ...but pressing play() cleanly re-resolves a fresh URL from 55000ms.
+      await controller.play();
+      expect(gateway.resolveCalls.length, 3);
+      expect(audioPlayer.loadCalls.length, 3);
+      expect(audioPlayer.loadCalls.last.url, 'https://stream.example/bg-3');
+      expect(audioPlayer.loadCalls.last.startPositionMs, 55000);
+      expect(audioPlayer.playCalls, 0);
     });
 
     test('auto-advances on ended and loops on RepeatMode.one', () async {

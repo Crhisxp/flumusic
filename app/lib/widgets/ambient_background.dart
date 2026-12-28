@@ -13,6 +13,7 @@ class AmbientBackground extends StatelessWidget {
     this.accentColor,
     this.palette,
     this.isPowerSaveMode = false,
+    this.tonalWash = false,
   });
 
   static const Duration _transitionDuration = Duration(milliseconds: 550);
@@ -22,6 +23,7 @@ class AmbientBackground extends StatelessWidget {
   final Color? accentColor;
   final AlbumPalette? palette;
   final bool isPowerSaveMode;
+  final bool tonalWash;
 
   @override
   Widget build(BuildContext context) {
@@ -36,6 +38,75 @@ class AmbientBackground extends StatelessWidget {
     final bool disableAnimations =
         MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     final bool staticMode = isPowerSaveMode || disableAnimations;
+
+    if (tonalWash) {
+      final Color topTone = Color.lerp(
+        FlumusicColors.obsidian,
+        primaryColor,
+        hasPalette ? 0.44 : 0.20,
+      )!;
+      final Color midTone = Color.lerp(
+        FlumusicColors.obsidian,
+        accentMutedColor,
+        hasPalette ? 0.24 : 0.08,
+      )!;
+
+      final BoxDecoration linearWash = BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: <Color>[
+            topTone,
+            midTone,
+            FlumusicColors.obsidian,
+          ],
+          stops: const <double>[0.0, 0.46, 0.86],
+        ),
+      );
+
+      final BoxDecoration softRadialGlow = BoxDecoration(
+        gradient: RadialGradient(
+          center: const Alignment(0.0, -0.58),
+          radius: 1.05,
+          colors: <Color>[
+            primaryColor.withValues(alpha: hasPalette ? 0.24 : 0.10),
+            secondaryColor.withValues(alpha: hasPalette ? 0.08 : 0.03),
+            const Color(0x00000000),
+          ],
+          stops: const <double>[0.0, 0.52, 1.0],
+        ),
+      );
+
+      final Widget washWidget = staticMode
+          ? DecoratedBox(
+              decoration: linearWash,
+              child: DecoratedBox(decoration: softRadialGlow),
+            )
+          : AnimatedContainer(
+              duration: _transitionDuration,
+              curve: _transitionCurve,
+              decoration: linearWash,
+              child: AnimatedContainer(
+                duration: _transitionDuration,
+                curve: _transitionCurve,
+                decoration: softRadialGlow,
+              ),
+            );
+
+      return ColoredBox(
+        color: FlumusicColors.obsidian,
+        child: Stack(
+          children: <Widget>[
+            Positioned.fill(
+              child: IgnorePointer(
+                child: RepaintBoundary(child: washWidget),
+              ),
+            ),
+            child,
+          ],
+        ),
+      );
+    }
 
     final BoxDecoration primaryGlow = BoxDecoration(
       gradient: RadialGradient(

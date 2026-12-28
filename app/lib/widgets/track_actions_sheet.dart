@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../src/rust/third_party/flumusic_core/domain/types.dart';
 import '../theme/flumusic_theme.dart';
 import '../theme/flumusic_tokens.dart';
+import 'artwork_image.dart';
 import 'glass_surface.dart';
 
 /// Displays [TrackActionsSheet] in a translucent modal bottom sheet.
@@ -250,8 +251,8 @@ class _TrackArtwork extends StatelessWidget {
 
     return ClipRRect(
       borderRadius: radius,
-      child: Image.network(
-        artworkUrl!,
+      child: FlumusicNetworkImage(
+        url: artworkUrl!,
         width: size,
         height: size,
         fit: BoxFit.cover,

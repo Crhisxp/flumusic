@@ -12,6 +12,7 @@ import '../state/album_palette_service.dart';
 import '../theme/flumusic_theme.dart';
 import '../theme/flumusic_tokens.dart';
 import '../widgets/ambient_background.dart';
+import '../widgets/artwork_image.dart';
 import '../widgets/state_views.dart';
 
 /// Minimum silence/instrumental duration required to render the 3-dot break
@@ -579,6 +580,29 @@ class LyricPlaybackClock {
   }
 }
 
+/// Formats a human-readable lyrics source name for subtle end-of-scroll
+/// attribution and on-demand inspection inside the appearance/offset sheet.
+String? formatLyricsSourceName(
+  LyricsSource source, {
+  String? providerLabel,
+  LyricsKind? kind,
+}) {
+  final String? custom = providerLabel?.trim();
+  if (custom != null && custom.isNotEmpty) {
+    return custom;
+  }
+  switch (source) {
+    case LyricsSource.lrclib:
+      return 'LRCLIB';
+    case LyricsSource.embedded:
+      return kind == LyricsKind.enhanced
+          ? 'Catálogo sincronizado'
+          : 'Integradas';
+    case LyricsSource.none:
+      return null;
+  }
+}
+
 /// Full-screen Synchronized Lyrics view (`SCR-05`).
 ///
 /// Pure presentation layer driven by canonical Rust FFI domain types.
@@ -592,6 +616,7 @@ class SyncedLyricsScreen extends StatefulWidget {
     this.track,
     this.lines = const <LyricsLine>[],
     this.source = LyricsSource.lrclib,
+    this.providerLabel,
     this.lyricsKind,
     this.positionMs,
     this.positionMsListenable,
@@ -619,6 +644,7 @@ class SyncedLyricsScreen extends StatefulWidget {
   final Track? track;
   final List<LyricsLine> lines;
   final LyricsSource source;
+  final String? providerLabel;
   final LyricsKind? lyricsKind;
   final BigInt? positionMs;
   final ValueListenable<int>? positionMsListenable;
@@ -1332,14 +1358,35 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
   }
 
   String? _attributionLabel(LyricsSource source) {
-    switch (source) {
-      case LyricsSource.lrclib:
-        return 'Lyrics by LRCLIB';
-      case LyricsSource.embedded:
-        return 'Embedded lyrics';
-      case LyricsSource.none:
-        return null;
+    final String? name = formatLyricsSourceName(
+      source,
+      providerLabel: widget.providerLabel,
+      kind: _effectiveKind,
+    );
+    if (name == null) {
+      return null;
     }
+    return 'Letras · $name';
+  }
+
+  Widget _buildEndOfScrollAttribution(String attribution) {
+    return Padding(
+      padding: const EdgeInsets.only(
+        top: FlumusicSpacing.xl,
+        bottom: FlumusicSpacing.lg,
+      ),
+      child: Text(
+        attribution,
+        key: const ValueKey<String>('lyrics_scroll_footer_attribution'),
+        style: FlumusicTypography.labelSm.copyWith(
+          fontFamily: FlumusicTypography.bodyFontFamily,
+          fontSize: 11.5,
+          letterSpacing: 0.25,
+          color: FlumusicColors.onSurface.withValues(alpha: 0.34),
+        ),
+        textAlign: TextAlign.left,
+      ),
+    );
   }
 
   @override
@@ -1350,6 +1397,7 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
         accentColor: widget.ambientColor,
         palette: widget.ambientPalette,
         isPowerSaveMode: widget.isPowerSaveMode,
+        tonalWash: true,
         child: SafeArea(
           child: Column(
             children: <Widget>[
@@ -1438,12 +1486,13 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
     final String? attribution = _attributionLabel(widget.source);
     final double scale = _normalizedFontScale;
     final TextStyle verseBase = FlumusicTypography.headlineMd.copyWith(
-      color: FlumusicColors.onSurface.withValues(alpha: 0.92),
+      color: FlumusicColors.onSurface.withValues(alpha: 0.90),
       fontFamily: widget.lyricsFontFamily,
       fontSize: (FlumusicTypography.headlineMd.fontSize ?? 20.0) * scale,
-      height: 1.45,
+      height: 1.48,
       fontWeight: FontWeight.w500,
     );
+    final int totalItems = _entries.length + (attribution != null ? 1 : 0);
 
     return Column(
       children: <Widget>[
@@ -1451,7 +1500,7 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
           padding: const EdgeInsets.only(
             left: FlumusicSpacing.pageMargin,
             right: FlumusicSpacing.pageMargin,
-            bottom: FlumusicSpacing.sm,
+            bottom: FlumusicSpacing.xs,
           ),
           child: Align(
             alignment: Alignment.centerLeft,
@@ -1483,18 +1532,23 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
                       Color(0xFFFFFFFF),
                       Color(0x00FFFFFF),
                     ],
-                    stops: <double>[0.0, 0.08, 0.92, 1.0],
+                    stops: <double>[0.0, 0.08, 0.90, 1.0],
                   ).createShader(bounds);
                 },
                 blendMode: BlendMode.dstIn,
                 child: ListView.builder(
                   controller: _scrollController,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: FlumusicSpacing.pageMargin,
-                    vertical: FlumusicSpacing.lg,
+                  padding: const EdgeInsets.fromLTRB(
+                    FlumusicSpacing.pageMargin,
+                    FlumusicSpacing.lg,
+                    FlumusicSpacing.pageMargin,
+                    FlumusicSpacing.xl,
                   ),
-                  itemCount: _entries.length,
+                  itemCount: totalItems,
                   itemBuilder: (BuildContext context, int index) {
+                    if (index == _entries.length && attribution != null) {
+                      return _buildEndOfScrollAttribution(attribution);
+                    }
                     final _LyricLineEntry lineEntry =
                         _entries[index] as _LyricLineEntry;
                     return Padding(
@@ -1512,20 +1566,6 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
             ),
           ),
         ),
-        if (attribution != null)
-          Padding(
-            padding: const EdgeInsets.symmetric(
-              horizontal: FlumusicSpacing.pageMargin,
-              vertical: FlumusicSpacing.md,
-            ),
-            child: Text(
-              attribution,
-              style: FlumusicTypography.labelSm.copyWith(
-                color: FlumusicColors.muted,
-              ),
-              textAlign: TextAlign.center,
-            ),
-          ),
       ],
     );
   }
@@ -1534,109 +1574,94 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
     final int activeIndex = _lastActiveIndex;
     final String? attribution = _attributionLabel(widget.source);
     final Color syncAccent = widget.ambientPalette != null
-        ? Color.lerp(widget.ambientPalette!.primary, Colors.white, 0.35)!
+        ? Color.lerp(widget.ambientPalette!.primary, Colors.white, 0.38)!
         : FlumusicColors.accent;
+    final int totalItems = _entries.length + (attribution != null ? 1 : 0);
 
-    return Column(
+    return Stack(
       children: <Widget>[
-        Expanded(
-          child: Stack(
-            children: <Widget>[
-              NotificationListener<ScrollNotification>(
-                onNotification: (ScrollNotification notification) =>
-                    _handleBodyScrollNotification(
-                  context,
-                  notification,
-                  allowAutoScrollPause: true,
+        NotificationListener<ScrollNotification>(
+          onNotification: (ScrollNotification notification) =>
+              _handleBodyScrollNotification(
+            context,
+            notification,
+            allowAutoScrollPause: true,
+          ),
+          child: RepaintBoundary(
+            child: ShaderMask(
+              shaderCallback: (Rect bounds) {
+                return const LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: <Color>[
+                    Color(0x00FFFFFF),
+                    Color(0xFFFFFFFF),
+                    Color(0xFFFFFFFF),
+                    Color(0x00FFFFFF),
+                  ],
+                  stops: <double>[0.0, 0.10, 0.88, 1.0],
+                ).createShader(bounds);
+              },
+              blendMode: BlendMode.dstIn,
+              child: ListView.builder(
+                controller: _scrollController,
+                padding: const EdgeInsets.fromLTRB(
+                  FlumusicSpacing.pageMargin,
+                  FlumusicSpacing.xl,
+                  FlumusicSpacing.pageMargin,
+                  FlumusicSpacing.section,
                 ),
-                child: RepaintBoundary(
-                  child: ShaderMask(
-                    shaderCallback: (Rect bounds) {
-                      return const LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: <Color>[
-                          Color(0x00FFFFFF),
-                          Color(0xFFFFFFFF),
-                          Color(0xFFFFFFFF),
-                          Color(0x00FFFFFF),
-                        ],
-                        stops: <double>[0.0, 0.11, 0.89, 1.0],
-                      ).createShader(bounds);
-                    },
-                    blendMode: BlendMode.dstIn,
-                    child: ListView.builder(
-                      controller: _scrollController,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: FlumusicSpacing.pageMargin,
-                        vertical: FlumusicSpacing.xl,
+                itemCount: totalItems,
+                itemBuilder: (BuildContext context, int index) {
+                  if (index == _entries.length && attribution != null) {
+                    return _buildEndOfScrollAttribution(attribution);
+                  }
+                  final _LyricListItem entry = _entries[index];
+                  if (entry is _InstrumentalGapEntry) {
+                    return _InstrumentalDotsIndicator(
+                      key: ValueKey<String>(
+                        'instrumental_dots_${entry.gap.beforeLineIndex}',
                       ),
-                      itemCount: _entries.length,
-                      itemBuilder: (BuildContext context, int index) {
-                        final _LyricListItem entry = _entries[index];
-                        if (entry is _InstrumentalGapEntry) {
-                          return _InstrumentalDotsIndicator(
-                            key: ValueKey<String>(
-                              'instrumental_dots_${entry.gap.beforeLineIndex}',
-                            ),
-                            gap: entry.gap,
-                            positionMsListenable: _effectivePositionMsNotifier,
-                            reduceEffects: _reduceEffects,
-                          );
-                        }
-                        final _LyricLineEntry lineEntry =
-                            entry as _LyricLineEntry;
-                        final bool isActive = activeIndex >= 0 &&
-                            lineEntry.lineIndex == activeIndex;
-                        final int distance = activeIndex >= 0
-                            ? (lineEntry.lineIndex - activeIndex).abs()
-                            : lineEntry.lineIndex + 1;
-                        return _LyricLineTile(
-                          key: isActive ? _activeLineKey : null,
-                          entry: lineEntry,
-                          isActive: isActive,
-                          distanceFromActive: distance,
-                          positionMsListenable: _effectivePositionMsNotifier,
-                          reduceEffects: _reduceEffects,
-                          fontFamily: widget.lyricsFontFamily,
-                          fontScale: _normalizedFontScale,
-                          onTap: widget.onLineTap != null
-                              ? () {
-                                  _resumeAutoScrollNow();
-                                  widget.onLineTap!(lineEntry.line);
-                                }
-                              : () => _resumeAutoScrollNow(),
-                        );
-                      },
-                    ),
-                  ),
-                ),
+                      gap: entry.gap,
+                      positionMsListenable: _effectivePositionMsNotifier,
+                      reduceEffects: _reduceEffects,
+                    );
+                  }
+                  final _LyricLineEntry lineEntry = entry as _LyricLineEntry;
+                  final bool isActive =
+                      activeIndex >= 0 && lineEntry.lineIndex == activeIndex;
+                  final int distance = activeIndex >= 0
+                      ? (lineEntry.lineIndex - activeIndex).abs()
+                      : lineEntry.lineIndex + 1;
+                  return _LyricLineTile(
+                    key: isActive ? _activeLineKey : null,
+                    entry: lineEntry,
+                    isActive: isActive,
+                    distanceFromActive: distance,
+                    positionMsListenable: _effectivePositionMsNotifier,
+                    reduceEffects: _reduceEffects,
+                    fontFamily: widget.lyricsFontFamily,
+                    fontScale: _normalizedFontScale,
+                    onTap: widget.onLineTap != null
+                        ? () {
+                            _resumeAutoScrollNow();
+                            widget.onLineTap!(lineEntry.line);
+                          }
+                        : () => _resumeAutoScrollNow(),
+                  );
+                },
               ),
-              if (_autoScrollPaused)
-                Positioned(
-                  right: FlumusicSpacing.pageMargin,
-                  bottom: FlumusicSpacing.md,
-                  child: _SyncResumeButton(
-                    key: const ValueKey<String>('lyrics_resume_sync_button'),
-                    accentColor: syncAccent,
-                    onPressed: _resumeAutoScrollNow,
-                  ),
-                ),
-            ],
+            ),
           ),
         ),
-        if (attribution != null)
-          Padding(
-            padding: const EdgeInsets.symmetric(
-              horizontal: FlumusicSpacing.pageMargin,
-              vertical: FlumusicSpacing.md,
-            ),
-            child: Text(
-              attribution,
-              style: FlumusicTypography.labelSm.copyWith(
-                color: FlumusicColors.muted,
-              ),
-              textAlign: TextAlign.center,
+        if (_autoScrollPaused)
+          Positioned(
+            right: FlumusicSpacing.pageMargin,
+            bottom: FlumusicSpacing.md,
+            child: _SyncResumeButton(
+              key: const ValueKey<String>('lyrics_resume_sync_button'),
+              accentColor: syncAccent,
+              onPressed: _resumeAutoScrollNow,
             ),
           ),
       ],
@@ -1799,9 +1824,11 @@ class _CompactHeader extends StatelessWidget {
       behavior: HitTestBehavior.translucent,
       onVerticalDragEnd: onVerticalDragEnd,
       child: Padding(
-        padding: const EdgeInsets.symmetric(
-          horizontal: FlumusicSpacing.pageMargin,
-          vertical: FlumusicSpacing.md,
+        padding: const EdgeInsets.fromLTRB(
+          FlumusicSpacing.pageMargin,
+          FlumusicSpacing.sm + 4.0,
+          FlumusicSpacing.pageMargin,
+          FlumusicSpacing.sm + 2.0,
         ),
         child: Row(
           children: <Widget>[
@@ -1815,7 +1842,7 @@ class _CompactHeader extends StatelessWidget {
                   child: InkWell(
                     key: const ValueKey<String>('lyrics_header_artwork_close'),
                     onTap: onClose,
-                    borderRadius: BorderRadius.circular(FlumusicRadius.sm),
+                    borderRadius: BorderRadius.circular(10.0),
                     child: _HeaderArtwork(artworkUrl: track?.artworkUrl),
                   ),
                 ),
@@ -1829,35 +1856,44 @@ class _CompactHeader extends StatelessWidget {
                 children: <Widget>[
                   Text(
                     track?.title ?? 'Lyrics',
-                    style: FlumusicTypography.titleMd,
+                    style: FlumusicTypography.titleMd.copyWith(
+                      fontSize: 15.5,
+                      height: 1.25,
+                    ),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
-                  if (track?.artist != null && track!.artist.isNotEmpty)
+                  if (track?.artist != null && track!.artist.isNotEmpty) ...<Widget>[
+                    const SizedBox(height: 1.0),
                     Text(
                       track!.artist,
-                      style: FlumusicTypography.bodySm,
+                      style: FlumusicTypography.bodySm.copyWith(
+                        color: FlumusicColors.onSurface.withValues(alpha: 0.68),
+                      ),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
+                  ],
                 ],
               ),
             ),
             if (onOpenAppearance != null) ...<Widget>[
               const SizedBox(width: FlumusicSpacing.sm),
               Container(
-                width: 40.0,
-                height: 40.0,
+                width: 38.0,
+                height: 38.0,
                 decoration: BoxDecoration(
-                  color: FlumusicColors.surfaceContainerLow,
+                  color: FlumusicColors.onSurface.withValues(alpha: 0.08),
                   borderRadius: BorderRadius.circular(FlumusicRadius.full),
-                  border: Border.all(color: FlumusicColors.glassBorder),
+                  border: Border.all(
+                    color: FlumusicColors.onSurface.withValues(alpha: 0.09),
+                  ),
                 ),
                 child: IconButton(
                   onPressed: onOpenAppearance,
                   tooltip: 'Apariencia de letras',
                   icon: const Icon(
-                    Icons.text_fields_rounded,
+                    Icons.more_horiz_rounded,
                     size: 20.0,
                     color: FlumusicColors.onSurface,
                   ),
@@ -1883,12 +1919,20 @@ class _HeaderArtwork extends StatelessWidget {
     if (url == null || url.isEmpty) {
       return _buildPlaceholder();
     }
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(FlumusicRadius.sm),
-      child: Image.network(
-        url,
-        width: 44.0,
-        height: 44.0,
+    return Container(
+      width: 42.0,
+      height: 42.0,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(10.0),
+        border: Border.all(
+          color: FlumusicColors.onSurface.withValues(alpha: 0.12),
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: FlumusicNetworkImage(
+        url: url,
+        width: 42.0,
+        height: 42.0,
         fit: BoxFit.cover,
         errorBuilder:
             (BuildContext context, Object error, StackTrace? stackTrace) =>
@@ -1899,16 +1943,16 @@ class _HeaderArtwork extends StatelessWidget {
 
   Widget _buildPlaceholder() {
     return Container(
-      width: 44.0,
-      height: 44.0,
+      width: 42.0,
+      height: 42.0,
       decoration: BoxDecoration(
         color: FlumusicColors.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(FlumusicRadius.sm),
+        borderRadius: BorderRadius.circular(10.0),
         border: Border.all(color: FlumusicColors.glassBorder),
       ),
       child: const Icon(
         Icons.music_note_rounded,
-        size: 20.0,
+        size: 19.0,
         color: FlumusicColors.onSurfaceVariant,
       ),
     );

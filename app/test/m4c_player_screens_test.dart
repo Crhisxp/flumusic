@@ -381,7 +381,7 @@ void main() {
         expect(find.text('City lights dissolve in rain'), findsOneWidget);
         expect(find.text('Echoes calling out your name'), findsOneWidget);
         expect(find.text('Dancing through the quiet dark'), findsOneWidget);
-        expect(find.text('Lyrics by LRCLIB'), findsOneWidget);
+        expect(find.text('Letras · LRCLIB'), findsOneWidget);
 
         // Active line (index 1) has displayLgMobile style; no ImageFiltered blur is used.
         final Text activeText =
@@ -415,8 +415,8 @@ void main() {
           ),
         );
 
-        expect(find.text('Embedded lyrics'), findsOneWidget);
-        expect(find.text('Lyrics by LRCLIB'), findsNothing);
+        expect(find.text('Letras · Integradas'), findsOneWidget);
+        expect(find.text('Letras · LRCLIB'), findsNothing);
       },
     );
 
@@ -434,8 +434,8 @@ void main() {
         ),
       );
 
-      expect(find.text('Lyrics by LRCLIB'), findsNothing);
-      expect(find.text('Embedded lyrics'), findsNothing);
+      expect(find.text('Letras · LRCLIB'), findsNothing);
+      expect(find.text('Letras · Integradas'), findsNothing);
     });
 
     testWidgets(

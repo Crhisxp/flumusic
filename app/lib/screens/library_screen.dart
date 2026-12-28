@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../src/rust/third_party/flumusic_core/domain/types.dart';
 import '../theme/flumusic_theme.dart';
 import '../theme/flumusic_tokens.dart';
+import '../widgets/artwork_image.dart';
 import '../widgets/glass_surface.dart';
 import '../widgets/state_views.dart';
 
@@ -526,6 +527,7 @@ class _TrackListSection extends StatelessWidget {
                           child: _ArtworkCell(
                             artworkUrl: track.artworkUrl,
                             iconSize: 22.0,
+                            logicalSize: 48.0,
                           ),
                         ),
                       ),
@@ -571,10 +573,12 @@ class _ArtworkCell extends StatelessWidget {
   const _ArtworkCell({
     required this.artworkUrl,
     this.iconSize = 14.0,
+    this.logicalSize = 32.0,
   });
 
   final String? artworkUrl;
   final double iconSize;
+  final double logicalSize;
 
   @override
   Widget build(BuildContext context) {
@@ -582,8 +586,10 @@ class _ArtworkCell extends StatelessWidget {
     if (url == null || url.isEmpty) {
       return _ArtworkPlaceholder(iconSize: iconSize);
     }
-    return Image.network(
-      url,
+    return FlumusicNetworkImage(
+      url: url,
+      logicalCacheWidth: logicalSize,
+      logicalCacheHeight: logicalSize,
       fit: BoxFit.cover,
       errorBuilder: (
         BuildContext context,

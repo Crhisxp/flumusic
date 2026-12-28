@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../theme/flumusic_theme.dart';
 import '../theme/flumusic_tokens.dart';
 import '../widgets/ambient_background.dart';
+import '../widgets/artwork_image.dart';
 import '../widgets/glass_surface.dart';
 import '../widgets/state_views.dart';
 
@@ -57,7 +58,7 @@ class SettingsScreen extends StatefulWidget {
     this.cacheSizeMb = 0,
     this.allowClearWhenZero = false,
     this.isBatteryOptimizationExempt = true,
-    this.appVersion = '0.1.0',
+    this.appVersion = 'v0.2.0',
     this.lyricsAppearanceSubtitle,
     this.errorTitle = 'Settings unavailable',
     this.errorMessage =
@@ -250,7 +251,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             const _SectionLabel(title: 'Apariencia'),
             _buildAppearanceSection(context, _selectedAppIcon),
             const SizedBox(height: FlumusicSpacing.lg),
-            const _SectionLabel(title: 'About'),
+            const _SectionLabel(title: 'Acerca de / Créditos'),
             _buildAboutSection(),
           ],
         );
@@ -534,17 +535,61 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Widget _buildAboutSection() {
+    const List<String> lyricsProviders = <String>[
+      'BetterLyrics',
+      'lrc.red',
+      'LyricsPlus',
+      'LRCLIB',
+      'NetEase',
+      'KuGou',
+    ];
+    const List<String> coreTechnologies = <String>[
+      'Flutter',
+      'Rust',
+      'Android Media3 / ExoPlayer',
+      'SQLite',
+    ];
+
     return GlassSurface(
       borderRadius: FlumusicRadius.lg,
       useBlur: false,
       isPowerSaveMode: widget.isPowerSaveMode,
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           _SettingsRow(
-            title: 'App Version',
+            title: 'Versión',
             trailing: Text(
               widget.appVersion,
               style: FlumusicTypography.tabular(FlumusicTypography.bodySm),
+            ),
+          ),
+          const Divider(color: FlumusicColors.glassBorder, height: 1.0),
+          Padding(
+            padding: const EdgeInsets.all(FlumusicSpacing.md),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                const Text(
+                  'Agradecimientos y créditos',
+                  style: FlumusicTypography.titleMd,
+                ),
+                const SizedBox(height: FlumusicSpacing.xs),
+                const Text(
+                  'Gracias a los proyectos abiertos y catálogos que hacen posible Flumusic.',
+                  style: FlumusicTypography.bodySm,
+                ),
+                const SizedBox(height: FlumusicSpacing.md),
+                _CreditsGroup(
+                  label: 'Proveedores de letras',
+                  items: lyricsProviders,
+                ),
+                const SizedBox(height: FlumusicSpacing.md),
+                _CreditsGroup(
+                  label: 'Tecnologías base',
+                  items: coreTechnologies,
+                ),
+              ],
             ),
           ),
           const Divider(color: FlumusicColors.glassBorder, height: 1.0),
@@ -557,7 +602,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
               child: const _SettingsRow(
                 title: 'GPL-3.0 Open Source License',
-                subtitle: 'Source code & third-party notices',
+                subtitle: 'Código fuente y avisos de terceros',
                 trailing: Icon(
                   Icons.chevron_right_rounded,
                   color: FlumusicColors.onSurfaceVariant,
@@ -568,6 +613,58 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _CreditsGroup extends StatelessWidget {
+  const _CreditsGroup({
+    required this.label,
+    required this.items,
+  });
+
+  final String label;
+  final List<String> items;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Text(
+          label,
+          style: FlumusicTypography.labelSm.copyWith(
+            color: FlumusicColors.muted,
+          ),
+        ),
+        const SizedBox(height: FlumusicSpacing.sm),
+        Wrap(
+          spacing: FlumusicSpacing.xs + 2.0,
+          runSpacing: FlumusicSpacing.xs + 2.0,
+          children: items
+              .map(
+                (String item) => Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10.0,
+                    vertical: 5.0,
+                  ),
+                  decoration: BoxDecoration(
+                    color: FlumusicColors.obsidian.withValues(alpha: 0.45),
+                    borderRadius: BorderRadius.circular(FlumusicRadius.full),
+                    border: Border.all(color: FlumusicColors.glassBorder),
+                  ),
+                  child: Text(
+                    item,
+                    style: FlumusicTypography.labelSm.copyWith(
+                      color: FlumusicColors.onSurfaceVariant,
+                      fontSize: 11.5,
+                    ),
+                  ),
+                ),
+              )
+              .toList(growable: false),
+        ),
+      ],
     );
   }
 }
@@ -714,6 +811,9 @@ class _AppIconCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final double dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 2.0;
+    final int? iconCachePx = computeImageCacheExtent(56.0, dpr, maxExtent: 512);
+
     return Semantics(
       button: true,
       selected: isSelected,
@@ -759,6 +859,8 @@ class _AppIconCard extends StatelessWidget {
                             option.previewAssetPath,
                             width: 56.0,
                             height: 56.0,
+                            cacheWidth: iconCachePx,
+                            cacheHeight: iconCachePx,
                             fit: BoxFit.cover,
                             filterQuality: FilterQuality.medium,
                             errorBuilder: (

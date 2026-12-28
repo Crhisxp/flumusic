@@ -15,6 +15,9 @@ class NativeAudioPlayerEvent {
     required this.durationMs,
     this.errorMessage,
     this.httpStatusCode,
+    this.errorCode,
+    this.isRecoverableSourceError = false,
+    this.hasLoadedMedia,
   });
 
   final PlaybackStatus status;
@@ -23,6 +26,9 @@ class NativeAudioPlayerEvent {
   final int durationMs;
   final String? errorMessage;
   final int? httpStatusCode;
+  final String? errorCode;
+  final bool isRecoverableSourceError;
+  final bool? hasLoadedMedia;
 
   @override
   bool operator ==(Object other) =>
@@ -34,7 +40,10 @@ class NativeAudioPlayerEvent {
           bufferedMs == other.bufferedMs &&
           durationMs == other.durationMs &&
           errorMessage == other.errorMessage &&
-          httpStatusCode == other.httpStatusCode;
+          httpStatusCode == other.httpStatusCode &&
+          errorCode == other.errorCode &&
+          isRecoverableSourceError == other.isRecoverableSourceError &&
+          hasLoadedMedia == other.hasLoadedMedia;
 
   @override
   int get hashCode => Object.hash(
@@ -44,13 +53,18 @@ class NativeAudioPlayerEvent {
         durationMs,
         errorMessage,
         httpStatusCode,
+        errorCode,
+        isRecoverableSourceError,
+        hasLoadedMedia,
       );
 
   @override
   String toString() =>
       'NativeAudioPlayerEvent(status: $status, positionMs: $positionMs, '
       'bufferedMs: $bufferedMs, durationMs: $durationMs, '
-      'httpStatusCode: $httpStatusCode, errorMessage: $errorMessage)';
+      'httpStatusCode: $httpStatusCode, errorCode: $errorCode, '
+      'isRecoverableSourceError: $isRecoverableSourceError, '
+      'hasLoadedMedia: $hasLoadedMedia, errorMessage: $errorMessage)';
 }
 
 /// Parses a raw event map from `com.flumusic.app/audio_engine_events` into a
@@ -80,6 +94,16 @@ NativeAudioPlayerEvent? parseNativeAudioPlayerEvent(dynamic raw) {
       : null;
 
   final int? httpStatusCode = _parseNullableInt(raw['httpStatusCode']);
+  final Object? rawErrorCode = raw['errorCode'];
+  final String? errorCode =
+      (rawErrorCode is String && rawErrorCode.trim().isNotEmpty)
+          ? rawErrorCode.trim()
+          : null;
+  final bool isRecoverableSourceError =
+      raw['isRecoverableSourceError'] == true;
+  final Object? rawHasLoadedMedia = raw['hasLoadedMedia'];
+  final bool? hasLoadedMedia =
+      rawHasLoadedMedia is bool ? rawHasLoadedMedia : null;
 
   return NativeAudioPlayerEvent(
     status: status,
@@ -88,6 +112,9 @@ NativeAudioPlayerEvent? parseNativeAudioPlayerEvent(dynamic raw) {
     durationMs: durationMs,
     errorMessage: errorMessage,
     httpStatusCode: httpStatusCode,
+    errorCode: errorCode,
+    isRecoverableSourceError: isRecoverableSourceError,
+    hasLoadedMedia: hasLoadedMedia,
   );
 }
 
@@ -128,6 +155,8 @@ int? _parseNullableInt(Object? value) {
 /// Bridge abstraction for platform-native audio playback (Android Media3/ExoPlayer).
 abstract class NativeAudioPlayerBridge {
   Future<bool> isSupported();
+
+  Future<NativeAudioPlayerEvent?> getState();
 
   Future<void> loadAndPlay({
     required String url,
@@ -182,6 +211,18 @@ class MethodChannelNativeAudioPlayerBridge implements NativeAudioPlayerBridge {
       return false;
     } on PlatformException {
       return false;
+    }
+  }
+
+  @override
+  Future<NativeAudioPlayerEvent?> getState() async {
+    try {
+      final dynamic raw = await _methodChannel.invokeMethod<dynamic>('getState');
+      return parseNativeAudioPlayerEvent(raw);
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
     }
   }
 

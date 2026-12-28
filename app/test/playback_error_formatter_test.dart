@@ -227,7 +227,7 @@ void main() {
     );
 
     testWidgets(
-      'AppShell uses lightweight GlassSurface without BackdropFilter while NowPlayingScreen uses sigma <= 6',
+      'AppShell and NowPlayingScreen omit BackdropFilter for PowerVR GE8322 budget',
       (WidgetTester tester) async {
         final FakeFlumusicGateway gateway = FakeFlumusicGateway();
         final FakePlatformMediaBridge bridge = FakePlatformMediaBridge();
@@ -256,14 +256,7 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.byType(NowPlayingScreen), findsOneWidget);
-        final GlassSurface transportGlass = tester.widget<GlassSurface>(
-          find.descendant(
-            of: find.byType(NowPlayingScreen),
-            matching: find.byType(GlassSurface),
-          ),
-        );
-        expect(transportGlass.blurSigma, lessThanOrEqualTo(6.0));
-        expect(find.byType(BackdropFilter), findsOneWidget);
+        expect(find.byType(BackdropFilter), findsNothing);
       },
     );
 

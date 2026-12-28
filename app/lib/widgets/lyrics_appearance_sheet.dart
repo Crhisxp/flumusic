@@ -29,6 +29,7 @@ Future<void> showLyricsAppearanceSheet(
   bool isPowerSaveMode = false,
   Listenable? externalListenable,
   int Function()? offsetReader,
+  String? lyricsSourceLabel,
 }) {
   return showModalBottomSheet<void>(
     context: context,
@@ -45,6 +46,7 @@ Future<void> showLyricsAppearanceSheet(
             onResetOffset: onResetOffset,
             onImportFont: onImportFont,
             isPowerSaveMode: isPowerSaveMode,
+            lyricsSourceLabel: lyricsSourceLabel,
           ),
         );
       }
@@ -55,6 +57,7 @@ Future<void> showLyricsAppearanceSheet(
         onResetOffset: onResetOffset,
         onImportFont: onImportFont,
         isPowerSaveMode: isPowerSaveMode,
+        lyricsSourceLabel: lyricsSourceLabel,
       );
     },
   );
@@ -71,6 +74,7 @@ class LyricsAppearanceSheet extends StatefulWidget {
     required this.onResetOffset,
     this.onImportFont,
     this.isPowerSaveMode = false,
+    this.lyricsSourceLabel,
   });
 
   final LyricsFontService fontService;
@@ -79,6 +83,7 @@ class LyricsAppearanceSheet extends StatefulWidget {
   final VoidCallback onResetOffset;
   final Future<ImportedLyricsFont?> Function()? onImportFont;
   final bool isPowerSaveMode;
+  final String? lyricsSourceLabel;
 
   @override
   State<LyricsAppearanceSheet> createState() => _LyricsAppearanceSheetState();
@@ -247,6 +252,7 @@ class _LyricsAppearanceSheetState extends State<LyricsAppearanceSheet> {
   }
 
   Widget _buildHeader(BuildContext context) {
+    final String? sourceLabel = widget.lyricsSourceLabel?.trim();
     return Padding(
       padding: const EdgeInsets.fromLTRB(
         FlumusicSpacing.md,
@@ -256,10 +262,27 @@ class _LyricsAppearanceSheetState extends State<LyricsAppearanceSheet> {
       ),
       child: Row(
         children: <Widget>[
-          const Expanded(
-            child: Text(
-              'Apariencia de letras',
-              style: FlumusicTypography.headlineMd,
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                const Text(
+                  'Apariencia de letras',
+                  style: FlumusicTypography.headlineMd,
+                ),
+                if (sourceLabel != null && sourceLabel.isNotEmpty) ...<Widget>[
+                  const SizedBox(height: 2.0),
+                  Text(
+                    'Fuente · $sourceLabel',
+                    key: const ValueKey<String>('lyrics_appearance_source_label'),
+                    style: FlumusicTypography.labelSm.copyWith(
+                      fontSize: 11.5,
+                      color: FlumusicColors.muted,
+                    ),
+                  ),
+                ],
+              ],
             ),
           ),
           IconButton(

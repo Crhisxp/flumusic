@@ -46,6 +46,8 @@ class FlumusicAudioBridge(private val appContext: Context) {
     private var hasReachedReadyForCurrentMedia = false
     private var lastErrorMessage: String? = null
     private var lastHttpStatusCode: Int? = null
+    private var lastErrorCode: String? = null
+    private var lastErrorRecoverable = false
     private var tickerRunning = false
 
     private val positionTicker = object : Runnable {
@@ -66,6 +68,8 @@ class FlumusicAudioBridge(private val appContext: Context) {
                 hasReachedReadyForCurrentMedia = true
                 lastErrorMessage = null
                 lastHttpStatusCode = null
+                lastErrorCode = null
+                lastErrorRecoverable = false
             }
             updateTicker()
             emitCurrentState()
@@ -79,6 +83,8 @@ class FlumusicAudioBridge(private val appContext: Context) {
         override fun onPlayerError(error: PlaybackException) {
             val statusCode = extractHttpStatusCode(error)
             lastHttpStatusCode = statusCode
+            lastErrorCode = error.errorCodeName
+            lastErrorRecoverable = isRecoverableSourceError(error, statusCode)
             lastErrorMessage = formatSafeErrorMessage(error, statusCode)
             stopTicker()
             emitCurrentState()
@@ -107,10 +113,16 @@ class FlumusicAudioBridge(private val appContext: Context) {
     private fun handleMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             "isSupported" -> result.success(true)
+            "getState" -> {
+                updateTicker()
+                result.success(buildCurrentStatePayload())
+            }
             "loadAndPlay" -> handleLoadAndPlay(call, result)
             "play" -> {
                 val player = ensurePlayer()
-                player.play()
+                if (hasLoadedMedia && player.playbackState != Player.STATE_IDLE) {
+                    player.play()
+                }
                 updateTicker()
                 emitCurrentState()
                 result.success(null)
@@ -131,6 +143,8 @@ class FlumusicAudioBridge(private val appContext: Context) {
                 hasReachedReadyForCurrentMedia = false
                 lastErrorMessage = null
                 lastHttpStatusCode = null
+                lastErrorCode = null
+                lastErrorRecoverable = false
                 emitSnapshot(
                     status = "idle",
                     positionMs = 0L,
@@ -138,6 +152,9 @@ class FlumusicAudioBridge(private val appContext: Context) {
                     durationMs = 0L,
                     errorMessage = null,
                     httpStatusCode = null,
+                    errorCode = null,
+                    isRecoverableSourceError = false,
+                    hasLoadedMedia = false,
                 )
                 result.success(null)
             }
@@ -253,6 +270,8 @@ class FlumusicAudioBridge(private val appContext: Context) {
         hasReachedReadyForCurrentMedia = false
         lastErrorMessage = null
         lastHttpStatusCode = null
+        lastErrorCode = null
+        lastErrorRecoverable = false
 
         player.setMediaSource(mediaSource, startPositionMs)
         player.prepare()
@@ -265,6 +284,9 @@ class FlumusicAudioBridge(private val appContext: Context) {
             durationMs = resolveDurationMs(player),
             errorMessage = null,
             httpStatusCode = null,
+            errorCode = null,
+            isRecoverableSourceError = false,
+            hasLoadedMedia = true,
         )
         startTicker()
         result.success(null)
@@ -295,18 +317,20 @@ class FlumusicAudioBridge(private val appContext: Context) {
         }
     }
 
-    private fun emitCurrentState(positionOverrideMs: Long? = null) {
+    private fun buildCurrentStatePayload(positionOverrideMs: Long? = null): Map<String, Any?> {
         val player = exoPlayer
         if (player == null) {
-            emitSnapshot(
-                status = "idle",
+            return buildSnapshotPayload(
+                status = if (lastErrorMessage != null) "error" else "idle",
                 positionMs = 0L,
                 bufferedMs = 0L,
                 durationMs = 0L,
                 errorMessage = lastErrorMessage,
                 httpStatusCode = lastHttpStatusCode,
+                errorCode = lastErrorCode,
+                isRecoverableSourceError = lastErrorRecoverable,
+                hasLoadedMedia = false,
             )
-            return
         }
 
         val status = when {
@@ -322,21 +346,56 @@ class FlumusicAudioBridge(private val appContext: Context) {
         val positionMs = (positionOverrideMs ?: player.currentPosition).coerceAtLeast(0L)
         val bufferedMs = player.bufferedPosition.coerceAtLeast(0L)
         val durationMs = resolveDurationMs(player)
+        val loaded = hasLoadedMedia && player.playbackState != Player.STATE_IDLE
 
-        emitSnapshot(
+        return buildSnapshotPayload(
             status = status,
             positionMs = positionMs,
             bufferedMs = bufferedMs,
             durationMs = durationMs,
             errorMessage = lastErrorMessage,
             httpStatusCode = lastHttpStatusCode,
+            errorCode = lastErrorCode,
+            isRecoverableSourceError = lastErrorRecoverable,
+            hasLoadedMedia = loaded,
         )
+    }
+
+    private fun emitCurrentState(positionOverrideMs: Long? = null) {
+        val payload = buildCurrentStatePayload(positionOverrideMs)
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            eventSink?.success(payload)
+        } else {
+            mainHandler.post { eventSink?.success(payload) }
+        }
     }
 
     private fun resolveDurationMs(player: ExoPlayer): Long {
         val raw = player.duration
         return if (raw == C.TIME_UNSET || raw < 0L) 0L else raw
     }
+
+    private fun buildSnapshotPayload(
+        status: String,
+        positionMs: Long,
+        bufferedMs: Long,
+        durationMs: Long,
+        errorMessage: String?,
+        httpStatusCode: Int?,
+        errorCode: String?,
+        isRecoverableSourceError: Boolean,
+        hasLoadedMedia: Boolean,
+    ): Map<String, Any?> = mapOf(
+        "status" to status,
+        "positionMs" to positionMs.coerceAtLeast(0L),
+        "bufferedMs" to bufferedMs.coerceAtLeast(0L),
+        "durationMs" to durationMs.coerceAtLeast(0L),
+        "errorMessage" to errorMessage,
+        "httpStatusCode" to httpStatusCode,
+        "errorCode" to errorCode,
+        "isRecoverableSourceError" to isRecoverableSourceError,
+        "hasLoadedMedia" to hasLoadedMedia,
+    )
 
     private fun emitSnapshot(
         status: String,
@@ -345,20 +404,39 @@ class FlumusicAudioBridge(private val appContext: Context) {
         durationMs: Long,
         errorMessage: String?,
         httpStatusCode: Int?,
+        errorCode: String? = null,
+        isRecoverableSourceError: Boolean = false,
+        hasLoadedMedia: Boolean = this.hasLoadedMedia,
     ) {
-        val payload = mapOf<String, Any?>(
-            "status" to status,
-            "positionMs" to positionMs.coerceAtLeast(0L),
-            "bufferedMs" to bufferedMs.coerceAtLeast(0L),
-            "durationMs" to durationMs.coerceAtLeast(0L),
-            "errorMessage" to errorMessage,
-            "httpStatusCode" to httpStatusCode,
+        val payload = buildSnapshotPayload(
+            status = status,
+            positionMs = positionMs,
+            bufferedMs = bufferedMs,
+            durationMs = durationMs,
+            errorMessage = errorMessage,
+            httpStatusCode = httpStatusCode,
+            errorCode = errorCode,
+            isRecoverableSourceError = isRecoverableSourceError,
+            hasLoadedMedia = hasLoadedMedia,
         )
         if (Looper.myLooper() == Looper.getMainLooper()) {
             eventSink?.success(payload)
         } else {
             mainHandler.post { eventSink?.success(payload) }
         }
+    }
+
+    private fun isRecoverableSourceError(error: PlaybackException, httpStatusCode: Int?): Boolean {
+        if (httpStatusCode != null) {
+            return httpStatusCode == 403 ||
+                httpStatusCode == 404 ||
+                httpStatusCode == 408 ||
+                httpStatusCode == 410 ||
+                httpStatusCode == 429 ||
+                httpStatusCode in 500..599
+        }
+        val code = error.errorCode
+        return code in 2000..2999 || code in 3000..3004
     }
 
     @OptIn(UnstableApi::class)
@@ -411,5 +489,7 @@ class FlumusicAudioBridge(private val appContext: Context) {
         hasReachedReadyForCurrentMedia = false
         lastErrorMessage = null
         lastHttpStatusCode = null
+        lastErrorCode = null
+        lastErrorRecoverable = false
     }
 }
