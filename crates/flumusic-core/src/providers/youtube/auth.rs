@@ -391,4 +391,42 @@ mod tests {
             .iter()
             .any(|(k, v)| k == "X-Goog-AuthUser" && v == "0"));
     }
+
+    #[test]
+    fn parse_handles_invalid_format_duplicates_1p_sapisid_and_signed_out_status() {
+        // Comments, malformed segments, invalid control chars, and short Netscape lines -> invalid format error.
+        let invalid = "\
+# comment only
+not_a_cookie_pair; bad name=val; emptyval=; ctrl=\x07bad
+.youtube.com\tTRUE\t/\tTRUE\t1999999999\tONLY_SIX_COLS
+.youtube.com\tTRUE\t/\tTRUE\t1999999999\tBAD_VAL\t
+";
+        let err = YouTubeAuthSession::parse(invalid).expect_err("malformed cookies must fail");
+        assert!(err.to_string().contains("Formato de cookies inválido"));
+
+        // Duplicate keys overwrite previous values, __Secure-1PAPISID acts as fallback, and cookie_header exposes sanitized pairs.
+        let session = YouTubeAuthSession::parse(
+            "SID=old_sid; __Secure-1PAPISID=first_1p; SID=new_sid; __Secure-1PAPISID=latest_1p; ignored_segment",
+        )
+        .expect("1P SAPISID session should parse");
+
+        assert_eq!(session.status().cookie_count, 2);
+        assert_eq!(
+            session.cookie_header(),
+            "SID=new_sid; __Secure-1PAPISID=latest_1p"
+        );
+        assert_eq!(
+            session.sapisidhash(YOUTUBE_MUSIC_ORIGIN, 1_700_000_002),
+            compute_sapisidhash("latest_1p", 1_700_000_002, YOUTUBE_MUSIC_ORIGIN)
+        );
+
+        assert_eq!(
+            signed_out_auth_status(),
+            YouTubeAuthStatus {
+                signed_in: false,
+                has_sapisid: false,
+                cookie_count: 0,
+            }
+        );
+    }
 }

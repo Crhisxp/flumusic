@@ -1109,4 +1109,458 @@ mod tests {
             "atv_7654321"
         );
     }
+
+    #[test]
+    fn parse_home_browse_response_covers_invalid_json_responsive_tracks_and_collection_edge_cases()
+    {
+        assert!(parse_home_browse_response("{not valid json").is_err());
+
+        let payload = json!({
+            "ignoredBool": true,
+            "ignoredNumber": 42,
+            "contents": [
+                {
+                    "musicResponsiveListItemRenderer": {
+                        "playlistItemData": {"videoId": "resp_track_01"},
+                        "thumbnail": {
+                            "musicThumbnailRenderer": {
+                                "thumbnail": {
+                                    "thumbnails": [
+                                        {"url": "https://lh3.googleusercontent.com/r1=w120-h120", "width": 120, "height": 120}
+                                    ]
+                                }
+                            }
+                        },
+                        "flexColumns": [
+                            {
+                                "musicResponsiveListItemFlexColumnRenderer": {
+                                    "text": {"runs": [{"text": "Responsive Hit"}]}
+                                }
+                            },
+                            {
+                                "musicResponsiveListItemFlexColumnRenderer": {
+                                    "text": {"runs": [{"text": "Cerati"}, {"text": " • "}, {"text": "3:55"}]}
+                                }
+                            },
+                            {
+                                "musicResponsiveListItemFlexColumnRenderer": {
+                                    "text": {"runs": [{"text": "Bocanada"}]}
+                                }
+                            }
+                        ]
+                    }
+                },
+                {
+                    "musicResponsiveListItemRenderer": {
+                        "playlistItemData": {"videoId": "resp_track_01"},
+                        "flexColumns": [
+                            {
+                                "musicResponsiveListItemFlexColumnRenderer": {
+                                    "text": {"runs": [{"text": "Duplicate Responsive"}]}
+                                }
+                            }
+                        ]
+                    }
+                },
+                {
+                    "musicResponsiveListItemRenderer": {
+                        "playlistItemData": {"videoId": "resp_empty_title"},
+                        "flexColumns": [
+                            {
+                                "musicResponsiveListItemFlexColumnRenderer": {
+                                    "text": {"runs": [{"text": "   "}]}
+                                }
+                            }
+                        ]
+                    }
+                },
+                {
+                    "musicTwoRowItemRenderer": {
+                        "title": {"runs": [{"text": "   "}]}
+                    }
+                },
+                {
+                    "musicTwoRowItemRenderer": {
+                        "title": {"runs": [{"text": "Track Empty Sub"}]},
+                        "subtitle": {"runs": [{"text": "   "}]},
+                        "navigationEndpoint": {"watchEndpoint": {"videoId": "two_row_no_sub"}}
+                    }
+                },
+                {
+                    "musicTwoRowItemRenderer": {
+                        "title": {"runs": [{"text": "Track Only Tags"}]},
+                        "subtitle": {"runs": [{"text": "Single • Video"}]},
+                        "navigationEndpoint": {"watchEndpoint": {"videoId": "two_row_tag_sub"}}
+                    }
+                },
+                {
+                    "musicTwoRowItemRenderer": {
+                        "title": {
+                            "runs": [{
+                                "text": "Title Endpoint Album",
+                                "navigationEndpoint": {
+                                    "browseEndpoint": {"browseId": "MPREb_title_album"}
+                                }
+                            }]
+                        },
+                        "subtitle": {"runs": [{"text": "Álbum • Artista"}]}
+                    }
+                },
+                {
+                    "musicTwoRowItemRenderer": {
+                        "title": {"runs": [{"text": "Watch Playlist Plain"}]},
+                        "subtitle": {"runs": [{"text": "Playlist"}]},
+                        "navigationEndpoint": {
+                            "watchPlaylistEndpoint": {"playlistId": "PL_plain_01"}
+                        }
+                    }
+                },
+                {
+                    "musicTwoRowItemRenderer": {
+                        "title": {"runs": [{"text": "Watch Playlist VL"}]},
+                        "subtitle": {"runs": [{"text": "Playlist"}]},
+                        "thumbnailOverlay": {
+                            "musicItemThumbnailOverlayRenderer": {
+                                "content": {
+                                    "musicPlayButtonRenderer": {
+                                        "playNavigationEndpoint": {
+                                            "watchPlaylistEndpoint": {"playlistId": "VLPL_prefixed_02"}
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                {
+                    "musicTwoRowItemRenderer": {
+                        "title": {"runs": [{"text": "No Endpoint Card"}]}
+                    }
+                },
+                {
+                    "musicTwoRowItemRenderer": {
+                        "title": {"runs": [{"text": "Liked Music"}]},
+                        "navigationEndpoint": {"browseEndpoint": {"browseId": "LM"}}
+                    }
+                },
+                {
+                    "musicTwoRowItemRenderer": {
+                        "title": {"runs": [{"text": "Raw PL Card"}]},
+                        "navigationEndpoint": {"browseEndpoint": {"browseId": "PL_direct_03"}}
+                    }
+                },
+                {
+                    "musicTwoRowItemRenderer": {
+                        "title": {"runs": [{"text": "RDCLAK Card"}]},
+                        "navigationEndpoint": {"browseEndpoint": {"browseId": "RDCLAK5uy_mix"}}
+                    }
+                },
+                {
+                    "musicTwoRowItemRenderer": {
+                        "title": {"runs": [{"text": "PageType Playlist"}]},
+                        "navigationEndpoint": {
+                            "browseEndpoint": {
+                                "browseId": "CUSTOM_ID",
+                                "browseEndpointContextSupportedConfigs": {
+                                    "browseEndpointContextMusicConfig": {
+                                        "pageType": "MUSIC_PAGE_TYPE_PLAYLIST"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                {
+                    "musicTwoRowItemRenderer": {
+                        "title": {"runs": [{"text": "Artist Channel Ignored"}]},
+                        "navigationEndpoint": {"browseEndpoint": {"browseId": "UC_artist_only"}}
+                    }
+                }
+            ]
+        })
+        .to_string();
+
+        let parsed = parse_home_browse_response(&payload).expect("valid browse JSON");
+        assert_eq!(parsed.tracks.len(), 3);
+        assert_eq!(parsed.tracks[0].id.external_id, "resp_track_01");
+        assert_eq!(parsed.tracks[1].artist, "YouTube Music");
+        assert_eq!(parsed.tracks[2].artist, "Single • Video");
+
+        let browse_ids: Vec<&str> = parsed
+            .collections
+            .iter()
+            .map(|c| c.browse_id.as_str())
+            .collect();
+        assert_eq!(
+            browse_ids,
+            vec![
+                "MPREb_title_album",
+                "VLPL_plain_01",
+                "VLPL_prefixed_02",
+                "LM",
+                "PL_direct_03",
+                "RDCLAK5uy_mix",
+                "CUSTOM_ID",
+            ]
+        );
+        assert!(parsed.collections[0].is_album);
+        assert!(!parsed.collections[1].is_album);
+    }
+
+    #[test]
+    fn fetch_home_feed_covers_anonymous_quick_picks_charts_collections_search_fallbacks_and_errors()
+    {
+        let home_quick_picks = json!({
+            "contents": [{
+                "musicTwoRowItemRenderer": {
+                    "title": {"runs": [{"text": "Quick Pick Song"}]},
+                    "subtitle": {"runs": [{"text": "Song • Pick Artist"}]},
+                    "navigationEndpoint": {"watchEndpoint": {"videoId": "qp_track_01"}}
+                }
+            }]
+        })
+        .to_string();
+
+        let charts_only_collections = json!({
+            "contents": [{
+                "musicTwoRowItemRenderer": {
+                    "title": {"runs": [{"text": "Top 100 Charts"}]},
+                    "subtitle": {"runs": [{"text": "Playlist"}]},
+                    "navigationEndpoint": {"browseEndpoint": {"browseId": "VLPL_charts_01"}}
+                }
+            }]
+        })
+        .to_string();
+
+        let search_songs_json = json!({
+            "contents": {
+                "tabbedSearchResultsRenderer": {
+                    "tabs": [{
+                        "tabRenderer": {
+                            "content": {
+                                "sectionListRenderer": {
+                                    "contents": [{
+                                        "musicShelfRenderer": {
+                                            "contents": [
+                                                {
+                                                    "musicResponsiveListItemRenderer": {
+                                                        "playlistItemData": {"videoId": "seed_only_title"},
+                                                        "flexColumns": [
+                                                            {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Seed Title Only"}]}}},
+                                                            {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Artist X"}, {"text": " • "}, {"text": "3:10"}]}}}
+                                                        ]
+                                                    }
+                                                },
+                                                {
+                                                    "musicResponsiveListItemRenderer": {
+                                                        "playlistItemData": {"videoId": "fallback_song_01"},
+                                                        "flexColumns": [
+                                                            {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Fallback Studio Hit"}]}}},
+                                                            {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Trending Artist"}, {"text": " • "}, {"text": "3:22"}]}}}
+                                                        ]
+                                                    }
+                                                }
+                                            ]
+                                        }
+                                    }]
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        })
+        .to_string();
+
+        let http = Arc::new(RecordingHttp::new(move |req| {
+            let body = req.body.as_deref().unwrap_or("");
+            if req.url.contains("/youtubei/v1/search") {
+                Ok(HttpResponse {
+                    status: 200,
+                    headers: Vec::new(),
+                    body: search_songs_json.clone(),
+                })
+            } else if req.url.contains("/youtubei/v1/next") {
+                Ok(HttpResponse {
+                    status: 500,
+                    headers: Vec::new(),
+                    body: String::new(),
+                })
+            } else if body.contains(HOME_BROWSE_ID) {
+                Ok(HttpResponse {
+                    status: 200,
+                    headers: Vec::new(),
+                    body: home_quick_picks.clone(),
+                })
+            } else if body.contains(CHARTS_BROWSE_ID) {
+                Ok(HttpResponse {
+                    status: 200,
+                    headers: Vec::new(),
+                    body: charts_only_collections.clone(),
+                })
+            } else {
+                Ok(HttpResponse {
+                    status: 503,
+                    headers: Vec::new(),
+                    body: String::new(),
+                })
+            }
+        }));
+
+        let resolver = HomeFeedResolver::new(
+            Arc::clone(&http) as Arc<dyn HttpClient>,
+            Arc::new(StubAudioSource),
+            None,
+        )
+        .with_base_url("https://music.example.test")
+        .with_clock(Arc::new(FixedClock(1_700_000_000_000)));
+
+        // 1. Anonymous user without seed: Quick Picks fill based_on_tracks, charts fill collections,
+        //    and trending falls back to Songs search across country labels.
+        for code in ["MX", "CO", "AR", "CL", "ES", "US", "BR"] {
+            let feed = resolver.fetch_home_feed(Some(code), None, None, true);
+            assert_eq!(feed.country_code, code);
+            assert!(!feed.personalized);
+            assert_eq!(feed.based_on_tracks.len(), 1);
+            assert_eq!(feed.based_on_tracks[0].id.external_id, "qp_track_01");
+            assert_eq!(feed.recommended_collections.len(), 1);
+            assert_eq!(feed.recommended_collections[0].browse_id, "VLPL_charts_01");
+            assert!(!feed.trending_tracks.is_empty());
+            assert!(feed.user_playlists.is_empty());
+        }
+
+        // 2. Signed-in user without seed gets personalized label from home Quick Picks.
+        let auth = YouTubeAuthSession::parse("SAPISID=token_1; SID=sid_1").expect("auth");
+        let authed = resolver.fetch_home_feed(Some("PE"), None, Some(&auth), true);
+        assert_eq!(
+            authed.based_on_seed_title.as_deref(),
+            Some("Tu actividad en YouTube Music")
+        );
+
+        // 3. Seed with empty artist uses title as label & search fallback, filtering out the seed itself.
+        let title_only_seed = Track {
+            id: TrackId {
+                provider: ProviderId::YouTube,
+                external_id: "seed_only_title".to_string(),
+            },
+            title: "Seed Title Only".to_string(),
+            artist: "   ".to_string(),
+            album: None,
+            duration_ms: 180_000,
+            artwork_url: None,
+            explicit: false,
+        };
+        let seeded = resolver.fetch_home_feed(Some("PE"), Some(&title_only_seed), None, true);
+        assert_eq!(
+            seeded.based_on_seed_title.as_deref(),
+            Some("Seed Title Only")
+        );
+        assert_eq!(seeded.based_on_tracks.len(), 1);
+        assert_eq!(seeded.based_on_tracks[0].id.external_id, "fallback_song_01");
+
+        // 4. Completely blank seed skips radio & search fallback cleanly.
+        let blank_seed = Track {
+            id: TrackId {
+                provider: ProviderId::YouTube,
+                external_id: "   ".to_string(),
+            },
+            title: "   ".to_string(),
+            artist: "   ".to_string(),
+            album: None,
+            duration_ms: 0,
+            artwork_url: None,
+            explicit: false,
+        };
+        assert!(resolver
+            .fetch_based_on_tracks(&blank_seed, None, 1_700_000_000_000)
+            .is_empty());
+    }
+
+    #[test]
+    fn memory_cache_eviction_ttl_expiry_invalidation_and_offline_without_store() {
+        use std::sync::atomic::AtomicU64;
+
+        struct StepClock(AtomicU64);
+        impl Clock for StepClock {
+            fn now_epoch_ms(&self) -> u64 {
+                self.0.load(Ordering::SeqCst)
+            }
+        }
+
+        let clock = Arc::new(StepClock(AtomicU64::new(1_000)));
+        let home_json = json!({
+            "contents": [{
+                "musicTwoRowItemRenderer": {
+                    "title": {"runs": [{"text": "Cached Hit"}]},
+                    "subtitle": {"runs": [{"text": "Artist"}]},
+                    "navigationEndpoint": {"watchEndpoint": {"videoId": "cache_track_01"}}
+                }
+            }]
+        })
+        .to_string();
+
+        let http = Arc::new(RecordingHttp::new(move |req| {
+            let body = req.body.as_deref().unwrap_or("");
+            if body.contains(HOME_BROWSE_ID) {
+                Ok(HttpResponse {
+                    status: 200,
+                    headers: Vec::new(),
+                    body: home_json.clone(),
+                })
+            } else {
+                Ok(HttpResponse {
+                    status: 500,
+                    headers: Vec::new(),
+                    body: String::new(),
+                })
+            }
+        }));
+
+        let resolver = HomeFeedResolver::new(
+            Arc::clone(&http) as Arc<dyn HttpClient>,
+            Arc::new(StubAudioSource),
+            None,
+        )
+        .with_clock(Arc::clone(&clock) as Arc<dyn Clock>)
+        .with_memory_ttl_ms(100);
+
+        // Fill more than MAX_HOME_MEMORY_ENTRIES (8) to trigger oldest-entry eviction.
+        for (idx, code) in ["PE", "MX", "CO", "AR", "CL", "ES", "US", "BR", "JP"]
+            .iter()
+            .enumerate()
+        {
+            clock.0.store(1_000 + idx as u64, Ordering::SeqCst);
+            let feed = resolver.fetch_home_feed(Some(code), None, None, false);
+            assert_eq!(feed.based_on_tracks.len(), 1);
+        }
+
+        // Advance past TTL -> memory cache expires and triggers fresh network calls.
+        let calls_before_expiry = http.calls.load(Ordering::SeqCst);
+        clock.0.store(5_000, Ordering::SeqCst);
+        let refreshed = resolver.fetch_home_feed(Some("JP"), None, None, false);
+        assert_eq!(refreshed.based_on_tracks.len(), 1);
+        assert!(http.calls.load(Ordering::SeqCst) > calls_before_expiry);
+
+        // Explicit invalidate_cache clears memory cache so next call refetches even within TTL.
+        let calls_before_invalidate = http.calls.load(Ordering::SeqCst);
+        resolver.invalidate_cache();
+        let after_invalidate = resolver.fetch_home_feed(Some("JP"), None, None, false);
+        assert_eq!(after_invalidate.based_on_tracks.len(), 1);
+        assert!(http.calls.load(Ordering::SeqCst) > calls_before_invalidate);
+
+        // Offline resolver with store=None returns empty HomeFeed cleanly.
+        let failing_http = Arc::new(RecordingHttp::new(|_| {
+            Err(PlaybackError::NetworkUnavailable {
+                detail: "offline".to_string(),
+                recoverable: true,
+            })
+        }));
+        let no_store_resolver =
+            HomeFeedResolver::new(failing_http, Arc::new(StubAudioSource), None);
+        let empty = no_store_resolver.fetch_home_feed(Some("PE"), None, None, false);
+        assert!(empty.based_on_tracks.is_empty());
+        assert!(empty.trending_tracks.is_empty());
+        assert!(empty.recommended_collections.is_empty());
+        assert!(empty.user_playlists.is_empty());
+    }
 }
