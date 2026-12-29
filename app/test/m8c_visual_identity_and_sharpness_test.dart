@@ -158,12 +158,20 @@ void main() {
         await tester.pumpAndSettle();
 
         await tester.scrollUntilVisible(
+          find.text('Acerca de'),
+          250.0,
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Acerca de'), findsOneWidget);
+
+        await tester.scrollUntilVisible(
           find.text('GPL-3.0 Open Source License'),
           250.0,
         );
         await tester.pumpAndSettle();
 
-        expect(find.text('Acerca de / Créditos'), findsOneWidget);
+        expect(find.text('Agradecimientos y créditos'), findsOneWidget);
         expect(find.text('v0.2.0'), findsOneWidget);
 
         for (final String provider in const <String>[

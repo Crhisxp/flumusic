@@ -147,10 +147,45 @@ void main() {
       },
     );
 
+    test(
+      'kLiquidGlassSaturationMatrix preserva luminancia neutra (s ~1.60) y computeGlassUpperSheenAlpha escala Clear <-> Tinted',
+      () {
+        // Row sums of RGB saturation matrix must equal 1.0 so neutral whites/grays stay neutral.
+        final double rowR = kLiquidGlassSaturationMatrix[0] +
+            kLiquidGlassSaturationMatrix[1] +
+            kLiquidGlassSaturationMatrix[2];
+        final double rowG = kLiquidGlassSaturationMatrix[5] +
+            kLiquidGlassSaturationMatrix[6] +
+            kLiquidGlassSaturationMatrix[7];
+        final double rowB = kLiquidGlassSaturationMatrix[10] +
+            kLiquidGlassSaturationMatrix[11] +
+            kLiquidGlassSaturationMatrix[12];
+        expect(rowR, closeTo(1.0, 1e-5));
+        expect(rowG, closeTo(1.0, 1e-5));
+        expect(rowB, closeTo(1.0, 1e-5));
+        // Diagonal - off-diagonal = saturation factor (1.60).
+        expect(
+          kLiquidGlassSaturationMatrix[0] - kLiquidGlassSaturationMatrix[5],
+          closeTo(1.60, 1e-4),
+        );
+
+        expect(computeGlassUpperSheenAlpha(0.0), closeTo(0.08, 1e-5));
+        expect(computeGlassUpperSheenAlpha(1.0), closeTo(0.048, 1e-5));
+        expect(
+          computeGlassUpperSheenAlpha(0.0),
+          greaterThan(computeGlassUpperSheenAlpha(0.5)),
+        );
+        expect(
+          computeGlassUpperSheenAlpha(0.5),
+          greaterThan(computeGlassUpperSheenAlpha(1.0)),
+        );
+      },
+    );
+
     testWidgets(
-      'Estándar aplica BackdropFilter ligero (sigma 6) solo en regular y lo omite en clear y none',
+      'Estándar aplica BackdropFilter ligero solo en regular y pinta bisel direccional en regular y clear',
       (WidgetTester tester) async {
-        // regular -> BackdropFilter yes, optical rim painter no
+        // regular -> BackdropFilter yes, directional optical rim yes
         await tester.pumpWidget(
           _wrapApp(
             const FlumusicVisualStyleScope(
@@ -166,10 +201,10 @@ void main() {
         expect(find.byType(BackdropFilter), findsOneWidget);
         expect(
           find.byKey(const ValueKey<String>('liquid_glass_optical_rim')),
-          findsNothing,
+          findsOneWidget,
         );
 
-        // clear -> zero BackdropFilter, soft hairline bevel
+        // clear -> zero BackdropFilter, directional optical rim yes
         await tester.pumpWidget(
           _wrapApp(
             const FlumusicVisualStyleScope(
@@ -185,10 +220,10 @@ void main() {
         expect(find.byType(BackdropFilter), findsNothing);
         expect(
           find.byKey(const ValueKey<String>('liquid_glass_optical_rim')),
-          findsNothing,
+          findsOneWidget,
         );
 
-        // none -> zero BackdropFilter
+        // none -> zero BackdropFilter, zero optical rim
         await tester.pumpWidget(
           _wrapApp(
             const FlumusicVisualStyleScope(
@@ -202,6 +237,10 @@ void main() {
           ),
         );
         expect(find.byType(BackdropFilter), findsNothing);
+        expect(
+          find.byKey(const ValueKey<String>('liquid_glass_optical_rim')),
+          findsNothing,
+        );
       },
     );
 
@@ -248,7 +287,7 @@ void main() {
           findsNothing,
         );
 
-        // 3. disableAnimations: ultra degrades to standard (clear drops BackdropFilter, regular keeps static blur)
+        // 3. disableAnimations: ultra degrades to standard (clear drops BackdropFilter, keeps lightweight optical rim)
         await tester.pumpWidget(
           MaterialApp(
             theme: FlumusicTheme.dark(),
@@ -274,7 +313,7 @@ void main() {
         expect(find.byType(BackdropFilter), findsNothing);
         expect(
           find.byKey(const ValueKey<String>('liquid_glass_optical_rim')),
-          findsNothing,
+          findsOneWidget,
         );
 
         // 4. disableAnimations: standard degrades to darkSolid (zero BackdropFilter even on regular)
@@ -345,10 +384,16 @@ void main() {
           find.byKey(const ValueKey<String>('app_shell_floating_search_button')),
         );
         expect(searchBtn.resolvedVariant, GlassSurfaceVariant.regular);
+        expect(searchBtn.useLiquidBackdrop, isTrue);
         expect(searchBtn.borderRadius, 30.0);
         expect(searchBtn.showOuterShadow, isTrue);
+        expect(
+          find.byKey(const ValueKey<String>('app_shell_active_nav_glass_drop')),
+          findsOneWidget,
+        );
 
-        // 3. NowPlayingScreen -> clear pills (BackdropFilter in Ultra, omitted in Standard)
+        // 3. NowPlayingScreen -> clear pills with useLiquidBackdrop: true (BackdropFilter in Ultra, omitted in Standard)
+        //    and Play/Pause + Previous/Next remain clean circle-free glyphs with soft shadows.
         await tester.pumpWidget(
           _wrapApp(
             FlumusicVisualStyleScope(
@@ -363,10 +408,41 @@ void main() {
             withScaffold: false,
           ),
         );
-        final GlassSurface mediaToggleGlass = tester.widget<GlassSurface>(
-          find.byKey(const ValueKey<String>('now_playing_media_mode_toggle')),
+        for (final String keyName in const <String>[
+          'now_playing_close_glass_button',
+          'now_playing_media_mode_toggle',
+          'now_playing_quality_badge',
+          'now_playing_more_glass_button',
+          'now_playing_lyrics_glass_surface',
+          'now_playing_queue_glass_surface',
+        ]) {
+          final GlassSurface pill = tester.widget<GlassSurface>(
+            find.byKey(ValueKey<String>(keyName)),
+          );
+          expect(pill.resolvedVariant, GlassSurfaceVariant.clear, reason: keyName);
+          expect(pill.useLiquidBackdrop, isTrue, reason: keyName);
+        }
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey<String>('now_playing_play_pause_button')),
+            matching: find.byType(GlassSurface),
+          ),
+          findsNothing,
         );
-        expect(mediaToggleGlass.resolvedVariant, GlassSurfaceVariant.clear);
+        final Icon prevIcon = tester.widget<Icon>(
+          find.descendant(
+            of: find.byTooltip('Previous'),
+            matching: find.byType(Icon),
+          ),
+        );
+        final Icon nextIcon = tester.widget<Icon>(
+          find.descendant(
+            of: find.byTooltip('Next'),
+            matching: find.byType(Icon),
+          ),
+        );
+        expect(prevIcon.shadows, isNotEmpty);
+        expect(nextIcon.shadows, isNotEmpty);
         expect(find.byType(BackdropFilter), findsWidgets);
 
         await tester.pumpWidget(

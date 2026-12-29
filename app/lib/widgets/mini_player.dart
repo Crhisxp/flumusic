@@ -10,6 +10,7 @@ import '../theme/flumusic_theme.dart';
 import '../theme/flumusic_tokens.dart';
 import 'artwork_image.dart';
 import 'glass_surface.dart';
+import 'marquee_text.dart';
 import 'player_controls.dart';
 
 class MiniPlayer extends StatelessWidget {
@@ -57,14 +58,9 @@ class MiniPlayer extends StatelessWidget {
     final isPlaying = playbackState.status == PlaybackStatus.playing;
     final AlbumPalette? palette = ambientPalette;
     final FlumusicVisualStyle visualStyle = FlumusicVisualStyleScope.of(context);
+    final bool scrollLongText =
+        FlumusicVisualStyleScope.scrollLongTextOf(context);
     final bool isGlass = visualStyle.usesGlass && !isPowerSaveMode;
-    final double fillAlpha = isPowerSaveMode
-        ? 0.95
-        : switch (visualStyle) {
-            FlumusicVisualStyle.ultra => 0.40,
-            FlumusicVisualStyle.standard => 0.60,
-            FlumusicVisualStyle.darkSolid => 0.95,
-          };
     final Color progressColor = palette != null
         ? Color.lerp(palette.primary, Colors.white, 0.35)!
         : FlumusicColors.accent;
@@ -86,7 +82,7 @@ class MiniPlayer extends StatelessWidget {
         variant: GlassSurfaceVariant.regular,
         showOuterShadow: true,
         isPowerSaveMode: isPowerSaveMode,
-        backgroundColor: surfaceBase.withValues(alpha: fillAlpha),
+        backgroundColor: surfaceBase,
         tintColor: palette?.primary,
         borderColor: FlumusicColors.glassBorder,
         padding: EdgeInsets.zero,
@@ -132,10 +128,10 @@ class MiniPlayer extends StatelessWidget {
                               mainAxisAlignment: MainAxisAlignment.center,
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Text(
+                                MarqueeText(
                                   track.title,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
+                                  enabled: scrollLongText,
+                                  isPowerSaveMode: isPowerSaveMode,
                                   style: FlumusicTypography.titleMd.copyWith(
                                     fontSize: 14.5,
                                     height: 1.25,

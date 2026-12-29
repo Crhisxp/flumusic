@@ -1,10 +1,14 @@
+import 'dart:io';
+
 import 'package:flumusic/screens/app_shell.dart';
 import 'package:flumusic/screens/home_screen.dart';
 import 'package:flumusic/screens/settings_screen.dart';
 import 'package:flumusic/src/rust/third_party/flumusic_core/domain/types.dart';
 import 'package:flumusic/state/flumusic_controller.dart';
+import 'package:flumusic/state/visual_preferences_service.dart';
 import 'package:flumusic/theme/flumusic_theme.dart';
 import 'package:flumusic/widgets/glass_surface.dart';
+import 'package:flumusic/widgets/marquee_text.dart';
 import 'package:flumusic/widgets/state_views.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart' hide RepeatMode;
@@ -382,6 +386,290 @@ void main() {
         expect(clearCalls, 1);
         expect(find.text('Modo anónimo'), findsOneWidget);
         expect(signOutBtn, findsNothing);
+      },
+    );
+  });
+
+  group('Clear <-> Tinted, MarqueeText, Home sin login y 5 categorías en Settings', () {
+    test(
+      'interpolateGlassBlurSigma e interpolateGlassFillAlpha interpolan linealmente entre Clear (0.0) y Tinted (1.0)',
+      () {
+        final double clearSigma = interpolateGlassBlurSigma(
+          0.0,
+          style: FlumusicVisualStyle.ultra,
+          variant: GlassSurfaceVariant.regular,
+        );
+        final double midSigma = interpolateGlassBlurSigma(
+          0.5,
+          style: FlumusicVisualStyle.ultra,
+          variant: GlassSurfaceVariant.regular,
+        );
+        final double tintedSigma = interpolateGlassBlurSigma(
+          1.0,
+          style: FlumusicVisualStyle.ultra,
+          variant: GlassSurfaceVariant.regular,
+        );
+        expect(clearSigma, inInclusiveRange(3.0, 4.0));
+        expect(tintedSigma, inInclusiveRange(12.0, 14.0));
+        expect(midSigma, closeTo((clearSigma + tintedSigma) / 2.0, 0.001));
+
+        final double clearAlpha = interpolateGlassFillAlpha(
+          0.0,
+          style: FlumusicVisualStyle.ultra,
+          variant: GlassSurfaceVariant.regular,
+        );
+        final double midAlpha = interpolateGlassFillAlpha(
+          0.5,
+          style: FlumusicVisualStyle.ultra,
+          variant: GlassSurfaceVariant.regular,
+        );
+        final double tintedAlpha = interpolateGlassFillAlpha(
+          1.0,
+          style: FlumusicVisualStyle.ultra,
+          variant: GlassSurfaceVariant.regular,
+        );
+        expect(clearAlpha, inInclusiveRange(0.10, 0.16));
+        expect(tintedAlpha, inInclusiveRange(0.55, 0.65));
+        expect(midAlpha, closeTo((clearAlpha + tintedAlpha) / 2.0, 0.001));
+      },
+    );
+
+    test(
+      'VisualPreferencesService persiste glassTintLevel, scrollLongText y countryCode',
+      () async {
+        final Directory tempDir = Directory.systemTemp.createTempSync(
+          'flumusic_tint_prefs_',
+        );
+        addTearDown(() {
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        });
+
+        final VisualPreferencesService s1 =
+            VisualPreferencesService(storageDirectory: tempDir);
+        await s1.initialize();
+        expect(s1.glassTintLevel, closeTo(0.45, 0.001));
+        expect(s1.scrollLongText, isTrue);
+        expect(s1.countryCode, 'PE');
+
+        await s1.setGlassTintLevel(0.85);
+        await s1.setScrollLongText(false);
+        await s1.setCountryCode('MX');
+        s1.dispose();
+
+        final VisualPreferencesService s2 =
+            VisualPreferencesService(storageDirectory: tempDir);
+        addTearDown(s2.dispose);
+        await s2.initialize();
+        expect(s2.glassTintLevel, closeTo(0.85, 0.001));
+        expect(s2.scrollLongText, isFalse);
+        expect(s2.countryCode, 'MX');
+      },
+    );
+
+    testWidgets(
+      'MarqueeText desplaza texto largo cuando scrollLongText=true y trunca con elipsis cuando false o powerSave',
+      (WidgetTester tester) async {
+        const String longTitle =
+            'Una canción con un título excesivamente largo que excede el ancho disponible del MiniPlayer';
+
+        await tester.pumpWidget(
+          const MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 140.0,
+                child: MarqueeText(
+                  longTitle,
+                  enabled: true,
+                  style: TextStyle(fontSize: 15.0),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey<String>('marquee_text_scroll_view')),
+          findsOneWidget,
+        );
+
+        await tester.pumpWidget(
+          const MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 140.0,
+                child: MarqueeText(
+                  longTitle,
+                  enabled: false,
+                  style: TextStyle(fontSize: 15.0),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey<String>('marquee_text_scroll_view')),
+          findsNothing,
+        );
+      },
+    );
+
+    testWidgets(
+      'HomeScreen para usuario nuevo sin historial ni login muestra Tendencias PE, Estados de ánimo, Álbumes destacados y Playlists recomendadas',
+      (WidgetTester tester) async {
+        String? selectedMood;
+        final HomeFeed anonFeed = HomeFeed(
+          countryCode: 'PE',
+          personalized: false,
+          basedOnTracks: const <Track>[],
+          trendingTracks: <Track>[
+            _track(id: 'pe-1', title: 'Hit Viral PE', artist: 'Artista Peruano'),
+          ],
+          recommendedCollections: const <HomePlaylistItem>[
+            HomePlaylistItem(
+              browseId: 'MPREb_alb',
+              title: 'Álbum Destacado',
+              subtitle: 'Artista · 2025',
+              isAlbum: true,
+            ),
+            HomePlaylistItem(
+              browseId: 'VLRDCLAK_pl',
+              title: 'Mix Fiesta',
+              subtitle: 'Playlist · YouTube Music',
+              isAlbum: false,
+            ),
+          ],
+          userPlaylists: const <HomePlaylistItem>[],
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: FlumusicTheme.dark(),
+            home: Scaffold(
+              body: HomeScreen(
+                state: FlumusicViewState.active,
+                recentlyPlayed: const <Track>[],
+                homeFeed: anonFeed,
+                onMoodTap: (String mood) => selectedMood = mood,
+              ),
+            ),
+          ),
+        );
+
+        expect(find.byType(GlassSurface), findsNothing);
+        expect(find.text('Recently Played'), findsNothing);
+        expect(find.text('Top en Perú · Tendencias'), findsOneWidget);
+        expect(find.text('Estados de ánimo y géneros'), findsOneWidget);
+        expect(find.text('Pop'), findsOneWidget);
+        expect(find.text('Latino'), findsOneWidget);
+
+        await tester.tap(find.byKey(const ValueKey<String>('home_mood_chip_Rock')));
+        await tester.pump();
+        expect(selectedMood, 'Rock');
+
+        final Finder verticalScroll = find.byType(Scrollable).first;
+        await tester.scrollUntilVisible(
+          find.text('Álbumes y Singles destacados'),
+          200.0,
+          scrollable: verticalScroll,
+        );
+        expect(find.text('Álbum Destacado'), findsOneWidget);
+
+        await tester.scrollUntilVisible(
+          find.text('Playlists recomendadas'),
+          200.0,
+          scrollable: verticalScroll,
+        );
+        expect(find.text('Mix Fiesta'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'SettingsScreen agrupa las 5 categorías, muestra/oculta slider Clear<->Tinted y dispara callbacks de texto largo y región',
+      (WidgetTester tester) async {
+        double? lastTint;
+        bool? lastScrollText;
+        String? lastRegion;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: FlumusicTheme.dark(),
+            home: SettingsScreen(
+              state: FlumusicViewState.active,
+              initialVisualStyle: FlumusicVisualStyle.ultra,
+              initialGlassTintLevel: 0.45,
+              initialScrollLongText: true,
+              initialCountryCode: 'PE',
+              onGlassTintLevelChanged: (double v) => lastTint = v,
+              onScrollLongTextChanged: (bool v) => lastScrollText = v,
+              onCountryCodeChanged: (String c) => lastRegion = c,
+            ),
+          ),
+        );
+
+        // 1. Apariencia: slider Clear <-> Tinted + toggle Desplazar texto largo
+        expect(find.text('Apariencia'), findsOneWidget);
+        final Finder sliderFinder = find.byKey(
+          const ValueKey<String>('settings_glass_tint_slider'),
+        );
+        await tester.scrollUntilVisible(sliderFinder, 150.0);
+        await tester.ensureVisible(sliderFinder);
+        await tester.pumpAndSettle();
+        expect(sliderFinder, findsOneWidget);
+        expect(find.text('Clear'), findsOneWidget);
+        expect(find.text('Tinted'), findsOneWidget);
+
+        final Slider slider = tester.widget<Slider>(sliderFinder);
+        slider.onChanged?.call(0.90);
+        await tester.pumpAndSettle();
+        expect(lastTint, closeTo(0.90, 0.001));
+
+        // Toggle scroll long text
+        final Finder scrollSwitch = find.byKey(
+          const ValueKey<String>('settings_scroll_long_text_switch'),
+        );
+        await tester.scrollUntilVisible(scrollSwitch, 150.0);
+        await tester.ensureVisible(scrollSwitch);
+        await tester.pumpAndSettle();
+        await tester.tap(scrollSwitch);
+        await tester.pumpAndSettle();
+        expect(lastScrollText, isFalse);
+
+        // Switch to Sólido oscuro -> slider hides
+        final Finder darkSolidBtn = find.byKey(
+          const ValueKey<String>('settings_visual_style_dark_solid'),
+        );
+        await tester.scrollUntilVisible(darkSolidBtn, -200.0);
+        await tester.ensureVisible(darkSolidBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(darkSolidBtn);
+        await tester.pumpAndSettle();
+        expect(sliderFinder, findsNothing);
+
+        // Remaining categories: Letras, Reproducción y Audio, Cuenta y Región, Acerca de
+        for (final String heading in const <String>[
+          'Letras',
+          'Reproducción y Audio',
+          'Cuenta y Región',
+          'Acerca de',
+        ]) {
+          final Finder h = find.text(heading);
+          await tester.scrollUntilVisible(h, 200.0);
+          expect(h, findsOneWidget);
+        }
+
+        // Select MX region
+        final Finder mxChip = find.byKey(
+          const ValueKey<String>('settings_region_MX'),
+        );
+        await tester.scrollUntilVisible(mxChip, -200.0);
+        await tester.ensureVisible(mxChip);
+        await tester.pumpAndSettle();
+        await tester.tap(mxChip);
+        await tester.pumpAndSettle();
+        expect(lastRegion, 'MX');
       },
     );
   });

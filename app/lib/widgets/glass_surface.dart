@@ -19,43 +19,91 @@ enum GlassSurfaceVariant {
   none,
 }
 
-/// Luminance-preserving saturation boost (~1.35x) used in Ultra Liquid Glass
-/// (`ImageFilter.compose(outer: ColorFilter.matrix, inner: ImageFilter.blur)`).
-const List<double> _kLiquidGlassSaturationMatrix = <double>[
-  1.24535, -0.20545, -0.03990, 0.0, 2.0,
-  -0.10465, 1.14455, -0.03990, 0.0, 2.0,
-  -0.10465, -0.20545, 1.31010, 0.0, 4.0,
+/// Luminance-preserving saturation boost (~1.60x) used in Ultra Liquid Glass
+/// (`ImageFilter.compose(outer: ColorFilter.matrix, inner: ImageFilter.blur)`),
+/// keeping artwork colors vivid through the translucent glass.
+const List<double> kLiquidGlassSaturationMatrix = <double>[
+  1.42060, -0.35220, -0.06840, 0.0, 2.0,
+  -0.17940, 1.24780, -0.06840, 0.0, 2.0,
+  -0.17940, -0.35220, 1.53160, 0.0, 4.0,
   0.0, 0.0, 0.0, 1.0, 0.0,
 ];
 
-/// Gaussian blur sigmas for each tier/variant.
-const double kLiquidGlassUltraRegularSigma = 11.0;
-const double kLiquidGlassUltraClearSigma = 7.0;
-const double kLiquidGlassStandardRegularSigma = 6.0;
+/// Computes the top-edge specular sheen alpha for floating glass surfaces:
+/// `0.08` at `0.0` (**Clear**) scaling softly down by `1.0 - tintLevel * 0.4`
+/// to `0.048` at `1.0` (**Tinted**).
+double computeGlassUpperSheenAlpha(double tintLevel) {
+  final double t = tintLevel.clamp(0.0, 1.0);
+  return 0.08 * (1.0 - t * 0.4);
+}
 
-final ImageFilter _kUltraRegularFilter = ImageFilter.compose(
-  outer: const ColorFilter.matrix(_kLiquidGlassSaturationMatrix),
-  inner: ImageFilter.blur(
-    sigmaX: kLiquidGlassUltraRegularSigma,
-    sigmaY: kLiquidGlassUltraRegularSigma,
+/// Interpolates floating glass backdrop blur sigma linearly between
+/// `0.0` (**Clear**: soft `3–4` sigma) and `1.0` (**Tinted**: denser `12–14` sigma).
+double interpolateGlassBlurSigma(
+  double tintLevel, {
+  required FlumusicVisualStyle style,
+  required GlassSurfaceVariant variant,
+}) {
+  final double t = tintLevel.clamp(0.0, 1.0);
+  if (style == FlumusicVisualStyle.darkSolid ||
+      variant == GlassSurfaceVariant.none) {
+    return 0.0;
+  }
+  if (style == FlumusicVisualStyle.standard) {
+    if (variant != GlassSurfaceVariant.regular) {
+      return 0.0;
+    }
+    return lerpDouble(3.0, 9.0, t)!;
+  }
+  // FlumusicVisualStyle.ultra
+  if (variant == GlassSurfaceVariant.clear) {
+    return lerpDouble(3.0, 10.0, t)!;
+  }
+  return lerpDouble(3.5, 13.0, t)!;
+}
+
+/// Interpolates dark smoked fill alpha linearly between `0.0` (**Clear**:
+/// `0.10–0.16`) and `1.0` (**Tinted**: `0.55–0.65`) for floating glass chrome.
+double interpolateGlassFillAlpha(
+  double tintLevel, {
+  required FlumusicVisualStyle style,
+  required GlassSurfaceVariant variant,
+}) {
+  final double t = tintLevel.clamp(0.0, 1.0);
+  if (style == FlumusicVisualStyle.darkSolid) {
+    return 0.95;
+  }
+  if (variant == GlassSurfaceVariant.none) {
+    return style == FlumusicVisualStyle.ultra ? 0.78 : 0.86;
+  }
+  if (style == FlumusicVisualStyle.standard) {
+    return variant == GlassSurfaceVariant.regular
+        ? lerpDouble(0.16, 0.65, t)!
+        : lerpDouble(0.24, 0.58, t)!;
+  }
+  // FlumusicVisualStyle.ultra
+  return variant == GlassSurfaceVariant.clear
+      ? lerpDouble(0.10, 0.50, t)!
+      : lerpDouble(0.12, 0.60, t)!;
+}
+
+ImageFilter _buildGlassBackdropFilter({
+  required double sigma,
+  required bool withSaturation,
+}) {
+  final ImageFilter blur = ImageFilter.blur(
+    sigmaX: sigma,
+    sigmaY: sigma,
     tileMode: TileMode.clamp,
-  ),
-);
-
-final ImageFilter _kUltraClearFilter = ImageFilter.compose(
-  outer: const ColorFilter.matrix(_kLiquidGlassSaturationMatrix),
-  inner: ImageFilter.blur(
-    sigmaX: kLiquidGlassUltraClearSigma,
-    sigmaY: kLiquidGlassUltraClearSigma,
-    tileMode: TileMode.clamp,
-  ),
-);
-
-final ImageFilter _kStandardRegularFilter = ImageFilter.blur(
-  sigmaX: kLiquidGlassStandardRegularSigma,
-  sigmaY: kLiquidGlassStandardRegularSigma,
-  tileMode: TileMode.clamp,
-);
+  );
+  if (!withSaturation) {
+    return blur;
+  }
+  return ImageFilter.compose(
+    outer: const ColorFilter.matrix(kLiquidGlassSaturationMatrix),
+    inner: blur,
+  );
+}
 
 /// Resolves the effective [FlumusicVisualStyle] honoring power-save mode and
 /// reduced-motion accessibility settings:
@@ -117,6 +165,7 @@ class GlassSurface extends StatelessWidget {
     this.showOuterShadow = false,
     this.isPowerSaveMode = false,
     this.visualStyle,
+    this.glassTintLevel,
     this.backgroundColor,
     this.tintColor,
     this.borderColor = FlumusicColors.glassBorder,
@@ -134,6 +183,7 @@ class GlassSurface extends StatelessWidget {
   final bool showOuterShadow;
   final bool isPowerSaveMode;
   final FlumusicVisualStyle? visualStyle;
+  final double? glassTintLevel;
   final Color? backgroundColor;
   final Color? tintColor;
   final Color borderColor;
@@ -213,30 +263,36 @@ class GlassSurface extends StatelessWidget {
   Widget _buildStandardGlass(
     BorderRadius resolvedRadius, {
     required GlassSurfaceVariant activeVariant,
+    required double tintLevel,
   }) {
     final bool isRegular = activeVariant == GlassSurfaceVariant.regular;
-    final Color baseFill = backgroundColor ??
-        (isRegular
-            ? FlumusicColors.obsidian.withValues(alpha: 0.58)
-            : FlumusicColors.obsidian.withValues(alpha: 0.44));
-    final Color effectiveFill = isRegular
-        ? baseFill.withValues(alpha: baseFill.a.clamp(0.46, 0.68))
-        : baseFill.withValues(alpha: baseFill.a.clamp(0.32, 0.52));
-    final Color hairline = borderColor == FlumusicColors.glassBorder
-        ? const Color.fromRGBO(255, 255, 255, 0.08)
-        : borderColor;
+    final Color baseColor = backgroundColor ?? FlumusicColors.obsidian;
+    final double targetAlpha = interpolateGlassFillAlpha(
+      tintLevel,
+      style: FlumusicVisualStyle.standard,
+      variant: activeVariant,
+    );
+    final Color effectiveFill = baseColor.withValues(alpha: targetAlpha);
+    final Widget content =
+        padding != null ? Padding(padding: padding!, child: child) : child;
 
-    final Widget decorated = Container(
-      padding: padding,
-      decoration: BoxDecoration(
-        color: effectiveFill,
-        borderRadius: resolvedRadius,
-        border: Border.all(
-          color: hairline,
-          width: borderWidth ?? 0.5,
-        ),
+    final Widget decorated = CustomPaint(
+      key: const ValueKey<String>('liquid_glass_optical_rim'),
+      foregroundPainter: _LiquidGlassOpticalRimPainter(
+        borderRadius: borderRadius,
+        tintColor: tintColor,
+        borderColor: borderColor,
+        strokeWidth: borderWidth ?? 0.75,
+        tintLevel: tintLevel,
+        variant: activeVariant,
       ),
-      child: child,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: effectiveFill,
+          borderRadius: resolvedRadius,
+        ),
+        child: content,
+      ),
     );
 
     if (!isRegular) {
@@ -248,12 +304,20 @@ class GlassSurface extends StatelessWidget {
       );
     }
 
+    final double sigma = interpolateGlassBlurSigma(
+      tintLevel,
+      style: FlumusicVisualStyle.standard,
+      variant: activeVariant,
+    );
     Widget blurred = RepaintBoundary(
       key: const ValueKey<String>('liquid_glass_backdrop_boundary'),
       child: ClipRRect(
         borderRadius: resolvedRadius,
         child: BackdropFilter(
-          filter: _kStandardRegularFilter,
+          filter: _buildGlassBackdropFilter(
+            sigma: sigma,
+            withSaturation: false,
+          ),
           child: decorated,
         ),
       ),
@@ -274,19 +338,21 @@ class GlassSurface extends StatelessWidget {
   Widget _buildUltraGlass(
     BorderRadius resolvedRadius, {
     required GlassSurfaceVariant activeVariant,
+    required double tintLevel,
   }) {
     final bool isClear = activeVariant == GlassSurfaceVariant.clear;
-    final Color rawTint = backgroundColor ??
-        (isClear
-            ? FlumusicColors.obsidian.withValues(alpha: 0.26)
-            : FlumusicColors.obsidian.withValues(alpha: 0.40));
-    // Clear variant stays light (22-34%) so artwork/media shines through;
-    // Regular variant stays a clean dark smoked tint (30-46%) so it never
-    // reads as milky gray plastic over obsidian.
-    final double clampedAlpha = isClear
-        ? rawTint.a.clamp(0.22, 0.34)
-        : rawTint.a.clamp(0.30, 0.46);
-    final Color effectiveFill = rawTint.withValues(alpha: clampedAlpha);
+    final Color baseColor = backgroundColor ?? FlumusicColors.obsidian;
+    final double targetAlpha = interpolateGlassFillAlpha(
+      tintLevel,
+      style: FlumusicVisualStyle.ultra,
+      variant: activeVariant,
+    );
+    final Color effectiveFill = baseColor.withValues(alpha: targetAlpha);
+    final double sigma = interpolateGlassBlurSigma(
+      tintLevel,
+      style: FlumusicVisualStyle.ultra,
+      variant: activeVariant,
+    );
 
     final Widget content =
         padding != null ? Padding(padding: padding!, child: child) : child;
@@ -297,7 +363,8 @@ class GlassSurface extends StatelessWidget {
         borderRadius: borderRadius,
         tintColor: tintColor,
         borderColor: borderColor,
-        strokeWidth: borderWidth ?? 0.5,
+        strokeWidth: borderWidth ?? 0.75,
+        tintLevel: tintLevel,
         variant: activeVariant,
       ),
       child: DecoratedBox(
@@ -309,13 +376,13 @@ class GlassSurface extends StatelessWidget {
             colors: <Color>[
               tintColor != null
                   ? Color.alphaBlend(
-                      tintColor!.withValues(alpha: isClear ? 0.04 : 0.05),
+                      tintColor!.withValues(alpha: isClear ? 0.06 : 0.05),
                       effectiveFill,
                     )
                   : effectiveFill,
               Color.alphaBlend(
                 FlumusicColors.obsidian.withValues(
-                  alpha: isClear ? 0.04 : 0.08,
+                  alpha: isClear ? 0.03 : 0.06 * tintLevel,
                 ),
                 effectiveFill,
               ),
@@ -331,7 +398,10 @@ class GlassSurface extends StatelessWidget {
       child: ClipRRect(
         borderRadius: resolvedRadius,
         child: BackdropFilter(
-          filter: isClear ? _kUltraClearFilter : _kUltraRegularFilter,
+          filter: _buildGlassBackdropFilter(
+            sigma: sigma,
+            withSaturation: true,
+          ),
           child: painted,
         ),
       ),
@@ -361,6 +431,9 @@ class GlassSurface extends StatelessWidget {
     final BorderRadius resolvedRadius = BorderRadius.circular(borderRadius);
     final FlumusicVisualStyle requestedStyle =
         visualStyle ?? FlumusicVisualStyleScope.of(context);
+    final double resolvedTintLevel =
+        (glassTintLevel ?? FlumusicVisualStyleScope.glassTintLevelOf(context))
+            .clamp(0.0, 1.0);
 
     if (!useLegacyBlur) {
       final FlumusicVisualStyle effectiveStyle = resolveEffectiveVisualStyle(
@@ -385,12 +458,14 @@ class GlassSurface extends StatelessWidget {
         return _buildStandardGlass(
           resolvedRadius,
           activeVariant: activeVariant,
+          tintLevel: resolvedTintLevel,
         );
       }
 
       return _buildUltraGlass(
         resolvedRadius,
         activeVariant: activeVariant,
+        tintLevel: resolvedTintLevel,
       );
     }
 
@@ -478,15 +553,19 @@ class _ClippedOuterShadowPainter extends CustomPainter {
   }
 }
 
-/// Paints a restrained optical hairline rim for Ultra Liquid Glass without
-/// `BlendMode.plus` or chalky white outlines: subtle `0.5 px` perimeter
-/// highlight (`0.08` top -> `0.03` bottom) plus a whisper-soft top reflection.
+/// Paints vitreous directional corner optics for Ultra & Standard Liquid Glass
+/// without `BlendMode.plus` or uniform chalky borders:
+/// 1. Subtle upper sheen (`white 0.08 -> 0.0` over the top `38%`, scaled gently
+///    by `1.0 - glassTintLevel * 0.4` so `Clear` gleams more than `Tinted`).
+/// 2. Directional `0.75 px` corner rim (`0.30` top-left -> `0.03–0.04` along
+///    straight mid-edges -> `0.16` bottom-right Fresnel bounce).
 class _LiquidGlassOpticalRimPainter extends CustomPainter {
   const _LiquidGlassOpticalRimPainter({
     required this.borderRadius,
     required this.tintColor,
     required this.borderColor,
     required this.strokeWidth,
+    required this.tintLevel,
     required this.variant,
   });
 
@@ -494,6 +573,7 @@ class _LiquidGlassOpticalRimPainter extends CustomPainter {
   final Color? tintColor;
   final Color borderColor;
   final double strokeWidth;
+  final double tintLevel;
   final GlassSurfaceVariant variant;
 
   @override
@@ -513,34 +593,41 @@ class _LiquidGlassOpticalRimPainter extends CustomPainter {
     canvas.save();
     canvas.clipRRect(outerRRect);
 
-    // 1. Whisper-soft upper specular hint (no BlendMode.plus).
+    // 1. Subtle upper specular sheen (0% -> 38% height, normal blending).
+    final double sheenAlpha = computeGlassUpperSheenAlpha(tintLevel);
     final Rect sheenRect = Rect.fromLTWH(
       0.0,
       0.0,
       size.width,
-      size.height * 0.34,
+      size.height * 0.38,
     );
     final Paint sheenPaint = Paint()
       ..shader = LinearGradient(
         begin: Alignment.topCenter,
         end: Alignment.bottomCenter,
         colors: <Color>[
-          const Color(0xFFFFFFFF).withValues(alpha: 0.03),
+          const Color(0xFFFFFFFF).withValues(alpha: sheenAlpha),
           const Color(0xFFFFFFFF).withValues(alpha: 0.0),
         ],
       ).createShader(sheenRect);
     canvas.drawRect(sheenRect, sheenPaint);
 
-    // 2. Subtle 0.5 px hairline rim (0.08 top -> 0.03 bottom, normal blending).
+    // 2. Directional corner rim (0.75 px default, normal blending):
+    //    bright top-left catchlight (0.30), whisper-soft straight mid-edges
+    //    (0.03-0.04), subtle bottom-right bounce (0.16).
     final Paint rimStrokePaint = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = strokeWidth
       ..shader = LinearGradient(
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        stops: const <double>[0.0, 0.24, 0.50, 0.78, 1.0],
         colors: <Color>[
-          const Color(0xFFFFFFFF).withValues(alpha: 0.08),
+          const Color(0xFFFFFFFF).withValues(alpha: 0.30),
+          const Color(0xFFFFFFFF).withValues(alpha: 0.04),
           const Color(0xFFFFFFFF).withValues(alpha: 0.03),
+          const Color(0xFFFFFFFF).withValues(alpha: 0.04),
+          const Color(0xFFFFFFFF).withValues(alpha: 0.16),
         ],
       ).createShader(rect);
     canvas.drawRRect(outerRRect.deflate(strokeWidth * 0.5), rimStrokePaint);
@@ -554,6 +641,7 @@ class _LiquidGlassOpticalRimPainter extends CustomPainter {
         oldDelegate.tintColor != tintColor ||
         oldDelegate.borderColor != borderColor ||
         oldDelegate.strokeWidth != strokeWidth ||
+        oldDelegate.tintLevel != tintLevel ||
         oldDelegate.variant != variant;
   }
 }

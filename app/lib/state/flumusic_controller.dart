@@ -307,6 +307,9 @@ class FlumusicController extends ChangeNotifier {
   FlumusicVisualStyle get visualStyle => _visualPreferencesService.visualStyle;
   bool get dynamicLyricsBackground =>
       _visualPreferencesService.dynamicLyricsBackground;
+  double get glassTintLevel => _visualPreferencesService.glassTintLevel;
+  bool get scrollLongText => _visualPreferencesService.scrollLongText;
+  String get recommendationCountryCode => _visualPreferencesService.countryCode;
   VisualPreferencesService get visualPreferencesService =>
       _visualPreferencesService;
   int get lastClearedLyricsCount => _lastClearedLyricsCount;
@@ -1317,12 +1320,9 @@ class FlumusicController extends ChangeNotifier {
       _libraryState = (_favorites.isEmpty && _playlists.isEmpty)
           ? FlumusicViewState.empty
           : FlumusicViewState.active;
-      _homeState = (_recentHistory.isEmpty &&
-              _favorites.isEmpty &&
-              _playlists.isEmpty &&
-              !_hasHomeFeedContent(_homeFeed))
-          ? FlumusicViewState.empty
-          : FlumusicViewState.active;
+      // Home always stays active for new/anonymous users so regional trending,
+      // mood chips, and recommended collections are immediately available.
+      _homeState = FlumusicViewState.active;
     } catch (error) {
       final String formatted = formatLibraryError(error);
       debugPrint(
@@ -1347,13 +1347,17 @@ class FlumusicController extends ChangeNotifier {
   }
 
   String _detectRegionCountryCode() {
+    final String preferred = _visualPreferencesService.countryCode;
+    if (preferred.length == 2) {
+      return preferred;
+    }
     try {
       final String? code = PlatformDispatcher.instance.locale.countryCode;
       if (code != null && code.trim().length == 2) {
         return code.trim().toUpperCase();
       }
     } catch (_) {}
-    return 'PE';
+    return kDefaultRecommendationCountryCode;
   }
 
   /// Loads YouTube Music Home recommendations in the background with silent
@@ -2771,6 +2775,22 @@ class FlumusicController extends ChangeNotifier {
 
   Future<void> setDynamicLyricsBackground(bool enabled) =>
       _visualPreferencesService.setDynamicLyricsBackground(enabled);
+
+  Future<void> setGlassTintLevel(double level) =>
+      _visualPreferencesService.setGlassTintLevel(level);
+
+  Future<void> setScrollLongText(bool enabled) =>
+      _visualPreferencesService.setScrollLongText(enabled);
+
+  Future<void> setRecommendationCountryCode(String code) async {
+    await _visualPreferencesService.setCountryCode(code);
+    unawaited(
+      refreshHomeFeed(
+        countryCode: _visualPreferencesService.countryCode,
+        forceRefresh: true,
+      ),
+    );
+  }
 
   void _updatePaletteForTrack(Track? track) {
     if (track == null) {

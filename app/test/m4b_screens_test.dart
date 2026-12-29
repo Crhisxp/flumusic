@@ -530,6 +530,10 @@ void main() {
           ),
         );
 
+        await tester.scrollUntilVisible(
+          find.text('0 MB used locally'),
+          200,
+        );
         expect(find.text('0 MB used locally'), findsOneWidget);
 
         final clearButton = tester.widget<OutlinedButton>(
@@ -581,7 +585,21 @@ void main() {
           ),
         );
 
-        expect(find.text('Audio & Streaming'), findsOneWidget);
+        await tester.scrollUntilVisible(
+          find.text('Reproducción y Audio'),
+          200,
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Reproducción y Audio'), findsOneWidget);
+
+        await tester.scrollUntilVisible(
+          find.text('Low'),
+          200,
+        );
+        await tester.ensureVisible(find.text('Low'));
+        await tester.pumpAndSettle();
+
         expect(find.text('Low'), findsOneWidget);
         expect(find.text('Balanced'), findsOneWidget);
         expect(find.text('High'), findsOneWidget);
@@ -617,6 +635,10 @@ void main() {
           ),
         );
 
+        await tester.scrollUntilVisible(
+          find.text('YouTube Music'),
+          200,
+        );
         expect(find.text('YouTube Music'), findsOneWidget);
         expect(find.text('Active'), findsOneWidget);
         expect(find.text('Tidal'), findsOneWidget);

@@ -157,6 +157,8 @@ class _AppShellState extends State<AppShell> {
                           : FlumusicViewState.active;
               return FlumusicVisualStyleScope(
                 style: controller.visualStyle,
+                glassTintLevel: controller.glassTintLevel,
+                scrollLongText: controller.scrollLongText,
                 child: NowPlayingScreen(
                   state: nowPlayingState,
                   playbackState: liveState,
@@ -394,6 +396,8 @@ class _AppShellState extends State<AppShell> {
             final PlaybackState liveState = controller.playbackStateWithArtwork;
             return FlumusicVisualStyleScope(
               style: controller.visualStyle,
+              glassTintLevel: controller.glassTintLevel,
+              scrollLongText: controller.scrollLongText,
               child: SyncedLyricsScreen(
                 state: controller.lyricsState,
                 track: liveState.currentTrack,
@@ -522,6 +526,9 @@ class _AppShellState extends State<AppShell> {
               initialVisualStyle: controller.visualStyle,
               initialDynamicLyricsBackground:
                   controller.dynamicLyricsBackground,
+              initialGlassTintLevel: controller.glassTintLevel,
+              initialScrollLongText: controller.scrollLongText,
+              initialCountryCode: controller.recommendationCountryCode,
               youtubeAuthStatus: controller.youtubeAuthStatus,
               isUpdatingYouTubeAuth: controller.isUpdatingYouTubeAuth,
               ambientColor: widget.ambientColor,
@@ -532,6 +539,12 @@ class _AppShellState extends State<AppShell> {
                   unawaited(controller.setAppIcon(icon)),
               onVisualStyleChanged: (FlumusicVisualStyle style) =>
                   unawaited(controller.setVisualStyle(style)),
+              onGlassTintLevelChanged: (double level) =>
+                  unawaited(controller.setGlassTintLevel(level)),
+              onScrollLongTextChanged: (bool enabled) =>
+                  unawaited(controller.setScrollLongText(enabled)),
+              onCountryCodeChanged: (String code) =>
+                  unawaited(controller.setRecommendationCountryCode(code)),
               onDynamicLyricsBackgroundChanged: (bool enabled) =>
                   unawaited(controller.setDynamicLyricsBackground(enabled)),
               onSaveYouTubeAuthCookies: controller.saveYouTubeAuthCookies,
@@ -910,6 +923,12 @@ class _AppShellState extends State<AppShell> {
                     _currentTab = AppTab.search;
                   });
                 },
+                onMoodTap: (String moodLabel) {
+                  setState(() {
+                    _currentTab = AppTab.search;
+                  });
+                  unawaited(controller.browseGenre(moodLabel));
+                },
                 onOpenSettings: () => _openWiredSettings(context, controller),
               )
             : HomeScreen(
@@ -1043,6 +1062,8 @@ class _AppShellState extends State<AppShell> {
 
     return FlumusicVisualStyleScope(
       style: controller?.visualStyle ?? FlumusicVisualStyle.ultra,
+      glassTintLevel: controller?.glassTintLevel ?? kDefaultGlassTintLevel,
+      scrollLongText: controller?.scrollLongText ?? true,
       child: PopScope(
         canPop: _nestedRouteDepth == 0,
         onPopInvokedWithResult: (bool didPop, Object? result) {
@@ -1245,18 +1266,14 @@ class _BottomNavBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final FlumusicVisualStyle style = FlumusicVisualStyleScope.of(context);
     final bool disableAnimations =
         MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     final Duration indicatorDuration = (isPowerSaveMode || disableAnimations)
         ? Duration.zero
         : FlumusicMotion.stateChange;
-    final double bgAlpha = switch (style) {
-      FlumusicVisualStyle.ultra => 0.40,
-      FlumusicVisualStyle.standard => 0.60,
-      FlumusicVisualStyle.darkSolid => 0.95,
-    };
     final bool isSearchActive = currentTab == AppTab.search;
+    final bool isGlass =
+        FlumusicVisualStyleScope.of(context).usesGlass && !isPowerSaveMode;
 
     return Padding(
       key: const ValueKey<String>('app_shell_split_dock_row'),
@@ -1269,9 +1286,10 @@ class _BottomNavBar extends StatelessWidget {
               borderRadius: _pillRadius,
               useBlur: false,
               variant: GlassSurfaceVariant.regular,
+              useLiquidBackdrop: true,
               showOuterShadow: true,
               isPowerSaveMode: isPowerSaveMode,
-              backgroundColor: FlumusicColors.obsidian.withValues(alpha: bgAlpha),
+              backgroundColor: FlumusicColors.obsidian,
               borderColor: FlumusicColors.glassBorder,
               padding: const EdgeInsets.all(4.0),
               child: SizedBox(
@@ -1282,6 +1300,7 @@ class _BottomNavBar extends StatelessWidget {
                       icon: Icons.home_rounded,
                       label: 'Home',
                       selected: currentTab == AppTab.home,
+                      isGlass: isGlass,
                       indicatorDuration: indicatorDuration,
                       onTap: () => onTabSelected(AppTab.home),
                     ),
@@ -1290,6 +1309,7 @@ class _BottomNavBar extends StatelessWidget {
                       icon: Icons.library_music_rounded,
                       label: 'Library',
                       selected: currentTab == AppTab.library,
+                      isGlass: isGlass,
                       indicatorDuration: indicatorDuration,
                       onTap: () => onTabSelected(AppTab.library),
                     ),
@@ -1307,9 +1327,10 @@ class _BottomNavBar extends StatelessWidget {
               borderRadius: _searchButtonSize / 2.0,
               useBlur: false,
               variant: GlassSurfaceVariant.regular,
+              useLiquidBackdrop: true,
               showOuterShadow: true,
               isPowerSaveMode: isPowerSaveMode,
-              backgroundColor: FlumusicColors.obsidian.withValues(alpha: bgAlpha),
+              backgroundColor: FlumusicColors.obsidian,
               tintColor: isSearchActive ? FlumusicColors.accent : null,
               borderColor: FlumusicColors.glassBorder,
               padding: const EdgeInsets.all(4.0),
@@ -1326,22 +1347,30 @@ class _BottomNavBar extends StatelessWidget {
                         (_searchButtonSize - 8.0) / 2.0,
                       ),
                       onTap: () => onTabSelected(AppTab.search),
-                      child: AnimatedContainer(
-                        duration: indicatorDuration,
-                        curve: FlumusicMotion.stateChangeCurve,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: isSearchActive
-                              ? FlumusicColors.accent.withValues(alpha: 0.18)
-                              : const Color(0x00000000),
-                        ),
-                        alignment: Alignment.center,
-                        child: Icon(
-                          Icons.search_rounded,
-                          size: 24.0,
-                          color: isSearchActive
-                              ? FlumusicColors.accent
-                              : FlumusicColors.onSurface.withValues(alpha: 0.88),
+                      child: CustomPaint(
+                        foregroundPainter: (isSearchActive && isGlass)
+                            ? const _ActiveTabGlassDropPainter(
+                                borderRadius: (_searchButtonSize - 8.0) / 2.0,
+                              )
+                            : null,
+                        child: AnimatedContainer(
+                          duration: indicatorDuration,
+                          curve: FlumusicMotion.stateChangeCurve,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: isSearchActive
+                                ? FlumusicColors.accent.withValues(alpha: 0.18)
+                                : const Color(0x00000000),
+                          ),
+                          alignment: Alignment.center,
+                          child: Icon(
+                            Icons.search_rounded,
+                            size: 24.0,
+                            color: isSearchActive
+                                ? FlumusicColors.accent
+                                : FlumusicColors.onSurface
+                                    .withValues(alpha: 0.88),
+                          ),
                         ),
                       ),
                     ),
@@ -1361,6 +1390,7 @@ class _NavItem extends StatelessWidget {
     required this.icon,
     required this.label,
     required this.selected,
+    required this.isGlass,
     required this.indicatorDuration,
     required this.onTap,
   });
@@ -1368,6 +1398,7 @@ class _NavItem extends StatelessWidget {
   final IconData icon;
   final String label;
   final bool selected;
+  final bool isGlass;
   final Duration indicatorDuration;
   final VoidCallback onTap;
 
@@ -1376,6 +1407,33 @@ class _NavItem extends StatelessWidget {
     final color = selected
         ? FlumusicColors.onSurface
         : FlumusicColors.onSurfaceVariant;
+
+    final Widget pillContent = AnimatedContainer(
+      duration: indicatorDuration,
+      curve: FlumusicMotion.stateChangeCurve,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(28.0),
+        color: selected
+            ? Colors.white.withValues(alpha: isGlass ? 0.11 : 0.12)
+            : const Color(0x00000000),
+      ),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(icon, color: color, size: 22),
+          const SizedBox(height: 2.0),
+          Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: FlumusicTypography.labelSm.copyWith(
+              color: color,
+              fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+            ),
+          ),
+        ],
+      ),
+    );
 
     return Expanded(
       child: Semantics(
@@ -1387,35 +1445,87 @@ class _NavItem extends StatelessWidget {
           child: InkWell(
             borderRadius: BorderRadius.circular(28.0),
             onTap: onTap,
-            child: AnimatedContainer(
-              duration: indicatorDuration,
-              curve: FlumusicMotion.stateChangeCurve,
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(28.0),
-                color: selected
-                    ? Colors.white.withValues(alpha: 0.11)
-                    : const Color(0x00000000),
-              ),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(icon, color: color, size: 22),
-                  const SizedBox(height: 2.0),
-                  Text(
-                    label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: FlumusicTypography.labelSm.copyWith(
-                      color: color,
-                      fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+            child: (selected && isGlass)
+                ? CustomPaint(
+                    key: const ValueKey<String>(
+                      'app_shell_active_nav_glass_drop',
                     ),
-                  ),
-                ],
-              ),
-            ),
+                    foregroundPainter: const _ActiveTabGlassDropPainter(
+                      borderRadius: 28.0,
+                    ),
+                    child: pillContent,
+                  )
+                : pillContent,
           ),
         ),
       ),
     );
+  }
+}
+
+/// Paints a delicate glass-drop finish for the active pill inside the floating
+/// dock: subtle top sheen plus a `0.6 px` vertical hairline rim (`white 0.18`
+/// at the top fading to `0.04` at the bottom).
+class _ActiveTabGlassDropPainter extends CustomPainter {
+  const _ActiveTabGlassDropPainter({required this.borderRadius});
+
+  final double borderRadius;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) {
+      return;
+    }
+
+    final Rect rect = Offset.zero & size;
+    final double clampedRadius =
+        borderRadius.clamp(0.0, size.shortestSide * 0.5);
+    final RRect outerRRect = RRect.fromRectAndRadius(
+      rect,
+      Radius.circular(clampedRadius),
+    );
+
+    canvas.save();
+    canvas.clipRRect(outerRRect);
+
+    // 1. Subtle top specular sheen for the glass-drop highlight.
+    final Rect sheenRect = Rect.fromLTWH(
+      0.0,
+      0.0,
+      size.width,
+      size.height * 0.42,
+    );
+    final Paint sheenPaint = Paint()
+      ..shader = LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: <Color>[
+          const Color(0xFFFFFFFF).withValues(alpha: 0.09),
+          const Color(0xFFFFFFFF).withValues(alpha: 0.0),
+        ],
+      ).createShader(sheenRect);
+    canvas.drawRect(sheenRect, sheenPaint);
+
+    // 2. 0.6 px hairline vertical gradient border (0.18 top -> 0.04 bottom).
+    const double strokeWidth = 0.6;
+    final Paint borderPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = strokeWidth
+      ..shader = LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: <Color>[
+          const Color(0xFFFFFFFF).withValues(alpha: 0.18),
+          const Color(0xFFFFFFFF).withValues(alpha: 0.04),
+        ],
+      ).createShader(rect);
+    canvas.drawRRect(outerRRect.deflate(strokeWidth * 0.5), borderPaint);
+
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant _ActiveTabGlassDropPainter oldDelegate) {
+    return oldDelegate.borderRadius != borderRadius;
   }
 }

@@ -31,8 +31,20 @@ List<Track> deduplicateRecentTracks(List<Track> tracks) {
   return unique;
 }
 
+/// Quick mood & genre pills shown in Home for immediate exploration without login.
+const List<String> kHomeMoodChips = <String>[
+  'Pop',
+  'Latino',
+  'Urbano',
+  'Rock',
+  'Chill',
+  'Focus',
+  'Workout',
+  'Electrónica',
+];
+
 /// Home screen (`SCR-01`) with quick resume, deduplicated compact recently
-/// played columns, and playlists.
+/// played columns, moods & genres, regional trends, and curated collections.
 class HomeScreen extends StatelessWidget {
   const HomeScreen({
     super.key,
@@ -55,6 +67,7 @@ class HomeScreen extends StatelessWidget {
     this.onRetry,
     this.onOpenSettings,
     this.onOpenSearch,
+    this.onMoodTap,
     this.onTrackTap,
     this.onPlayTracks,
     this.onPlayAllRecentlyPlayed,
@@ -76,6 +89,7 @@ class HomeScreen extends StatelessWidget {
   final VoidCallback? onRetry;
   final VoidCallback? onOpenSettings;
   final VoidCallback? onOpenSearch;
+  final ValueChanged<String>? onMoodTap;
   final ValueChanged<Track>? onTrackTap;
   final void Function(List<Track> tracks, int startIndex)? onPlayTracks;
   final ValueChanged<List<Track>>? onPlayAllRecentlyPlayed;
@@ -136,6 +150,16 @@ class HomeScreen extends StatelessWidget {
       case FlumusicViewState.active:
         final List<Track> uniqueRecent =
             deduplicateRecentTracks(recentlyPlayed);
+        final List<HomePlaylistItem> allCollections =
+            homeFeed?.recommendedCollections ?? const <HomePlaylistItem>[];
+        final List<HomePlaylistItem> featuredAlbums = allCollections
+            .where((HomePlaylistItem item) => item.isAlbum)
+            .toList(growable: false);
+        final List<HomePlaylistItem> recommendedPlaylists = allCollections
+            .where((HomePlaylistItem item) => !item.isAlbum)
+            .toList(growable: false);
+        final bool hasHistory = uniqueRecent.isNotEmpty || quickResumeTrack != null;
+
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
@@ -162,7 +186,8 @@ class HomeScreen extends StatelessWidget {
               ),
               const SizedBox(height: FlumusicSpacing.lg),
             ],
-            if (homeFeed != null &&
+            if (hasHistory &&
+                homeFeed != null &&
                 homeFeed!.basedOnTracks.isNotEmpty) ...<Widget>[
               _BasedOnListeningSection(
                 seedTitle: homeFeed!.basedOnSeedTitle,
@@ -192,15 +217,52 @@ class HomeScreen extends StatelessWidget {
               ),
               const SizedBox(height: FlumusicSpacing.lg),
             ],
-            if (homeFeed != null &&
-                homeFeed!.recommendedCollections.isNotEmpty) ...<Widget>[
+            _HomeMoodsRow(
+              isPowerSaveMode: isPowerSaveMode,
+              onMoodTap: (String mood) {
+                if (onMoodTap != null) {
+                  onMoodTap!(mood);
+                } else {
+                  onOpenSearch?.call();
+                }
+              },
+            ),
+            const SizedBox(height: FlumusicSpacing.lg),
+            if (featuredAlbums.isNotEmpty) ...<Widget>[
               _RecommendedCollectionsSection(
                 sectionKey: const ValueKey<String>(
-                  'home_recommended_collections_section',
+                  'home_featured_albums_section',
                 ),
-                title: 'Álbumes y Playlists recomendadas',
-                items: homeFeed!.recommendedCollections,
+                title: 'Álbumes y Singles destacados',
+                items: featuredAlbums,
                 onItemTap: onCollectionTap,
+              ),
+              const SizedBox(height: FlumusicSpacing.lg),
+            ],
+            if (recommendedPlaylists.isNotEmpty) ...<Widget>[
+              _RecommendedCollectionsSection(
+                sectionKey: const ValueKey<String>(
+                  'home_recommended_playlists_section',
+                ),
+                title: 'Playlists recomendadas',
+                items: recommendedPlaylists,
+                onItemTap: onCollectionTap,
+              ),
+              const SizedBox(height: FlumusicSpacing.lg),
+            ],
+            if (!hasHistory &&
+                homeFeed != null &&
+                homeFeed!.basedOnTracks.isNotEmpty) ...<Widget>[
+              _BasedOnListeningSection(
+                seedTitle: homeFeed!.basedOnSeedTitle,
+                tracks: homeFeed!.basedOnTracks,
+                onTrackTap: (int idx) {
+                  if (onPlayTracks != null) {
+                    onPlayTracks!(homeFeed!.basedOnTracks, idx);
+                  } else {
+                    onTrackTap?.call(homeFeed!.basedOnTracks[idx]);
+                  }
+                },
               ),
               const SizedBox(height: FlumusicSpacing.lg),
             ],
@@ -816,6 +878,79 @@ class _ArtworkPlaceholder extends StatelessWidget {
         color: FlumusicColors.onSurfaceVariant,
         size: iconSize,
       ),
+    );
+  }
+}
+
+class _HomeMoodsRow extends StatelessWidget {
+  const _HomeMoodsRow({
+    required this.isPowerSaveMode,
+    required this.onMoodTap,
+  });
+
+  final bool isPowerSaveMode;
+  final ValueChanged<String> onMoodTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final bool isDarkSolid =
+        FlumusicVisualStyleScope.of(context) == FlumusicVisualStyle.darkSolid ||
+            isPowerSaveMode;
+    return Column(
+      key: const ValueKey<String>('home_moods_and_genres_section'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        const Text(
+          'Estados de ánimo y géneros',
+          style: FlumusicTypography.headlineMd,
+        ),
+        const SizedBox(height: FlumusicSpacing.sm + 4.0),
+        SizedBox(
+          height: 38.0,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            itemCount: kHomeMoodChips.length,
+            separatorBuilder: (BuildContext context, int index) =>
+                const SizedBox(width: FlumusicSpacing.sm),
+            itemBuilder: (BuildContext context, int index) {
+              final String label = kHomeMoodChips[index];
+              final BorderRadius radius =
+                  BorderRadius.circular(FlumusicRadius.full);
+              return DecoratedBox(
+                decoration: BoxDecoration(
+                  color: FlumusicColors.surfaceContainerLow.withValues(
+                    alpha: isDarkSolid ? 0.94 : 0.72,
+                  ),
+                  borderRadius: radius,
+                ),
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: InkWell(
+                    key: ValueKey<String>('home_mood_chip_$label'),
+                    borderRadius: radius,
+                    onTap: () => onMoodTap(label),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14.0,
+                        vertical: 8.0,
+                      ),
+                      child: Center(
+                        child: Text(
+                          label,
+                          style: FlumusicTypography.labelMd.copyWith(
+                            color: FlumusicColors.onSurface,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ],
     );
   }
 }
