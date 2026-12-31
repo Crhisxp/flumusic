@@ -195,9 +195,10 @@ class _LyricsAppearanceSheetState extends State<LyricsAppearanceSheet> {
           child: GlassSurface(
             borderRadius: FlumusicRadius.xl,
             useBlur: false,
+            variant: GlassSurfaceVariant.regular,
+            showOuterShadow: true,
             isPowerSaveMode: widget.isPowerSaveMode,
-            backgroundColor:
-                FlumusicColors.surfaceContainerLow.withValues(alpha: 0.96),
+            backgroundColor: FlumusicColors.surfaceContainer,
             child: Material(
               type: MaterialType.transparency,
               child: ListenableBuilder(

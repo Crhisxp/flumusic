@@ -192,6 +192,7 @@ class _AppShellState extends State<AppShell> {
                   ambientColor: widget.ambientColor,
                   ambientPalette: controller.currentPalette,
                   isPowerSaveMode: controller.isPowerSaveMode,
+                  backgroundStyle: controller.playerBackgroundStyle,
                   dynamicLyricsBackground: controller.dynamicLyricsBackground,
                   errorMessage: controller.nativeErrorMessage ??
                       formatPlaybackError(liveState.lastError),
@@ -549,6 +550,7 @@ class _AppShellState extends State<AppShell> {
                 ambientColor: widget.ambientColor,
                 ambientPalette: controller.currentPalette,
                 isPowerSaveMode: controller.isPowerSaveMode,
+                backgroundStyle: controller.playerBackgroundStyle,
                 dynamicBackgroundEnabled: controller.dynamicLyricsBackground,
                 errorMessage:
                     controller.lyricsErrorMessage ?? defaultLyricsErrorMessage,
@@ -670,6 +672,7 @@ class _AppShellState extends State<AppShell> {
               downloadedTrackCount: controller.downloadedTrackCount,
               initialAppIcon: controller.selectedAppIcon,
               initialVisualStyle: controller.visualStyle,
+              initialPlayerBackgroundStyle: controller.playerBackgroundStyle,
               initialDynamicLyricsBackground:
                   controller.dynamicLyricsBackground,
               initialGlassTintLevel: controller.glassTintLevel,
@@ -688,6 +691,8 @@ class _AppShellState extends State<AppShell> {
                   unawaited(controller.setAppIcon(icon)),
               onVisualStyleChanged: (FlumusicVisualStyle style) =>
                   unawaited(controller.setVisualStyle(style)),
+              onPlayerBackgroundStyleChanged: (PlayerBackgroundStyle style) =>
+                  unawaited(controller.setPlayerBackgroundStyle(style)),
               onGlassTintLevelChanged: (double level) =>
                   unawaited(controller.setGlassTintLevel(level)),
               onScrollLongTextChanged: (bool enabled) =>
@@ -1242,7 +1247,7 @@ class _AppShellState extends State<AppShell> {
             : 28.0);
 
     return FlumusicVisualStyleScope(
-      style: controller?.visualStyle ?? FlumusicVisualStyle.ultra,
+      style: controller?.visualStyle ?? FlumusicVisualStyle.liquidGlass,
       glassTintLevel: controller?.glassTintLevel ?? kDefaultGlassTintLevel,
       scrollLongText: controller?.scrollLongText ?? true,
       child: PopScope(
@@ -1637,7 +1642,7 @@ class _NavItem extends StatelessWidget {
   Widget build(BuildContext context) {
     final color = selected
         ? FlumusicColors.onSurface
-        : FlumusicColors.onSurfaceVariant;
+        : FlumusicColors.onSurfaceVariant.withValues(alpha: 0.84);
 
     final Widget pillContent = AnimatedContainer(
       duration: indicatorDuration,
@@ -1645,8 +1650,8 @@ class _NavItem extends StatelessWidget {
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(28.0),
         color: selected
-            ? Colors.white.withValues(alpha: isGlass ? 0.11 : 0.12)
-            : const Color(0x00000000),
+            ? FlumusicColors.glassSpecular.withValues(alpha: isGlass ? 0.14 : 0.12)
+            : Colors.transparent,
       ),
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
@@ -1660,6 +1665,7 @@ class _NavItem extends StatelessWidget {
             style: FlumusicTypography.labelSm.copyWith(
               color: color,
               fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+              letterSpacing: 0.15,
             ),
           ),
         ],
@@ -1719,35 +1725,37 @@ class _ActiveTabGlassDropPainter extends CustomPainter {
     canvas.save();
     canvas.clipRRect(outerRRect);
 
-    // 1. Subtle top specular sheen for the glass-drop highlight.
+    // 1. Subtle top specular sheen + convex highlight for the lifted glass lens.
     final Rect sheenRect = Rect.fromLTWH(
       0.0,
       0.0,
       size.width,
-      size.height * 0.42,
+      size.height * 0.44,
     );
     final Paint sheenPaint = Paint()
       ..shader = LinearGradient(
         begin: Alignment.topCenter,
         end: Alignment.bottomCenter,
         colors: <Color>[
-          const Color(0xFFFFFFFF).withValues(alpha: 0.09),
-          const Color(0xFFFFFFFF).withValues(alpha: 0.0),
+          FlumusicColors.glassSpecular.withValues(alpha: 0.12),
+          FlumusicColors.glassSpecular.withValues(alpha: 0.0),
         ],
       ).createShader(sheenRect);
     canvas.drawRect(sheenRect, sheenPaint);
 
-    // 2. 0.6 px hairline vertical gradient border (0.18 top -> 0.04 bottom).
-    const double strokeWidth = 0.6;
+    // 2. Diagonal 0.7 px specular catchlight border (top-left -> bottom-right bounce).
+    const double strokeWidth = 0.7;
     final Paint borderPaint = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = strokeWidth
       ..shader = LinearGradient(
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        stops: const <double>[0.0, 0.45, 1.0],
         colors: <Color>[
-          const Color(0xFFFFFFFF).withValues(alpha: 0.18),
-          const Color(0xFFFFFFFF).withValues(alpha: 0.04),
+          FlumusicColors.glassSpecular.withValues(alpha: 0.28),
+          FlumusicColors.glassSpecular.withValues(alpha: 0.05),
+          FlumusicColors.glassSpecular.withValues(alpha: 0.14),
         ],
       ).createShader(rect);
     canvas.drawRRect(outerRRect.deflate(strokeWidth * 0.5), borderPaint);

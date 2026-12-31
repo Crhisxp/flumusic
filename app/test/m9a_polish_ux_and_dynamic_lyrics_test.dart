@@ -757,7 +757,7 @@ void main() {
     );
 
     testWidgets(
-      'SettingsScreen expone selector de Estilo visual (Ultra / Estándar / Sólido oscuro) y Fondo de letras (Dinámico / Estático)',
+      'SettingsScreen expone selector de Estilo visual (Normal / Liquid Glass) y Fondo de reproductor y letras (Cuadrado / Rotativo)',
       (WidgetTester tester) async {
         final List<FlumusicVisualStyle> styles = <FlumusicVisualStyle>[];
         final List<bool> dynamicBgValues = <bool>[];
@@ -766,7 +766,7 @@ void main() {
           _wrapApp(
             SettingsScreen(
               state: FlumusicViewState.active,
-              initialVisualStyle: FlumusicVisualStyle.ultra,
+              initialVisualStyle: FlumusicVisualStyle.liquidGlass,
               initialDynamicLyricsBackground: true,
               onVisualStyleChanged: styles.add,
               onDynamicLyricsBackgroundChanged: dynamicBgValues.add,
@@ -786,12 +786,11 @@ void main() {
         await tester.tap(visualRow);
         await tester.pumpAndSettle();
 
-        expect(find.text('Ultra · Liquid Glass'), findsWidgets);
-        expect(find.text('Estándar · Blur ligero'), findsOneWidget);
-        expect(find.text('Sólido oscuro · Bajo consumo'), findsOneWidget);
+        expect(find.text('Liquid Glass'), findsWidgets);
+        expect(find.text('Normal'), findsOneWidget);
 
         await tester.tap(
-          find.byKey(const ValueKey<String>('settings_visual_style_dark_solid')),
+          find.byKey(const ValueKey<String>('settings_visual_style_normal')),
         );
         await tester.pumpAndSettle();
 
@@ -805,16 +804,16 @@ void main() {
         await tester.pumpAndSettle();
 
         await tester.tap(
-          find.byKey(const ValueKey<String>('settings_lyrics_bg_static')),
+          find.byKey(const ValueKey<String>('settings_player_bg_square')),
         );
         await tester.pumpAndSettle();
 
-        expect(styles, <FlumusicVisualStyle>[FlumusicVisualStyle.darkSolid]);
+        expect(styles, <FlumusicVisualStyle>[FlumusicVisualStyle.normal]);
         expect(dynamicBgValues, <bool>[false]);
       },
     );
 
-    test('VisualPreferencesService persiste Estilo visual y Fondo de letras en disco',
+    test('VisualPreferencesService persiste Estilo visual y Fondo de reproductor y letras en disco',
         () async {
       final Directory tempDir = Directory.systemTemp.createTempSync(
         'flumusic_visual_prefs_',
@@ -829,11 +828,12 @@ void main() {
         storageDirectory: tempDir,
       );
       await service1.initialize();
-      expect(service1.visualStyle, FlumusicVisualStyle.ultra);
-      expect(service1.dynamicLyricsBackground, isTrue);
+      expect(service1.visualStyle, FlumusicVisualStyle.liquidGlass);
+      expect(service1.playerBackgroundStyle, PlayerBackgroundStyle.square);
+      expect(service1.dynamicLyricsBackground, isFalse);
 
-      await service1.setVisualStyle(FlumusicVisualStyle.standard);
-      await service1.setDynamicLyricsBackground(false);
+      await service1.setVisualStyle(FlumusicVisualStyle.normal);
+      await service1.setPlayerBackgroundStyle(PlayerBackgroundStyle.rotating);
       service1.dispose();
 
       final VisualPreferencesService service2 = VisualPreferencesService(
@@ -842,8 +842,9 @@ void main() {
       addTearDown(service2.dispose);
       await service2.initialize();
 
-      expect(service2.visualStyle, FlumusicVisualStyle.standard);
-      expect(service2.dynamicLyricsBackground, isFalse);
+      expect(service2.visualStyle, FlumusicVisualStyle.normal);
+      expect(service2.playerBackgroundStyle, PlayerBackgroundStyle.rotating);
+      expect(service2.dynamicLyricsBackground, isTrue);
     });
 
     testWidgets(
@@ -852,7 +853,7 @@ void main() {
         await tester.pumpWidget(
           _wrapApp(
             const FlumusicVisualStyleScope(
-              style: FlumusicVisualStyle.ultra,
+              style: FlumusicVisualStyle.liquidGlass,
               child: GlassSurface(
                 useBlur: false,
                 variant: GlassSurfaceVariant.none,
@@ -871,7 +872,7 @@ void main() {
         await tester.pumpWidget(
           _wrapApp(
             const FlumusicVisualStyleScope(
-              style: FlumusicVisualStyle.ultra,
+              style: FlumusicVisualStyle.liquidGlass,
               child: GlassSurface(
                 useBlur: false,
                 variant: GlassSurfaceVariant.regular,
@@ -890,7 +891,7 @@ void main() {
         await tester.pumpWidget(
           _wrapApp(
             const FlumusicVisualStyleScope(
-              style: FlumusicVisualStyle.darkSolid,
+              style: FlumusicVisualStyle.normal,
               child: GlassSurface(
                 useBlur: false,
                 child: Text('Solid Card'),
@@ -1053,8 +1054,9 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(controller.visualStyle, FlumusicVisualStyle.ultra);
-        expect(controller.dynamicLyricsBackground, isTrue);
+        expect(controller.visualStyle, FlumusicVisualStyle.liquidGlass);
+        expect(controller.playerBackgroundStyle, PlayerBackgroundStyle.square);
+        expect(controller.dynamicLyricsBackground, isFalse);
 
         await tester.tap(find.byIcon(CupertinoIcons.settings));
         await tester.pumpAndSettle();
@@ -1068,7 +1070,7 @@ void main() {
         await tester.tap(visualRow);
         await tester.pumpAndSettle();
         await tester.tap(
-          find.byKey(const ValueKey<String>('settings_visual_style_dark_solid')),
+          find.byKey(const ValueKey<String>('settings_visual_style_normal')),
         );
         await tester.pumpAndSettle();
 
@@ -1081,12 +1083,13 @@ void main() {
         await tester.tap(lyricsBgRow);
         await tester.pumpAndSettle();
         await tester.tap(
-          find.byKey(const ValueKey<String>('settings_lyrics_bg_static')),
+          find.byKey(const ValueKey<String>('settings_player_bg_rotating')),
         );
         await tester.pumpAndSettle();
 
-        expect(controller.visualStyle, FlumusicVisualStyle.darkSolid);
-        expect(controller.dynamicLyricsBackground, isFalse);
+        expect(controller.visualStyle, FlumusicVisualStyle.normal);
+        expect(controller.playerBackgroundStyle, PlayerBackgroundStyle.rotating);
+        expect(controller.dynamicLyricsBackground, isTrue);
       },
     );
   });

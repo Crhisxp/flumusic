@@ -398,40 +398,40 @@ void main() {
       () {
         final double clearSigma = interpolateGlassBlurSigma(
           0.0,
-          style: FlumusicVisualStyle.ultra,
+          style: FlumusicVisualStyle.liquidGlass,
           variant: GlassSurfaceVariant.regular,
         );
         final double midSigma = interpolateGlassBlurSigma(
           0.5,
-          style: FlumusicVisualStyle.ultra,
+          style: FlumusicVisualStyle.liquidGlass,
           variant: GlassSurfaceVariant.regular,
         );
         final double tintedSigma = interpolateGlassBlurSigma(
           1.0,
-          style: FlumusicVisualStyle.ultra,
+          style: FlumusicVisualStyle.liquidGlass,
           variant: GlassSurfaceVariant.regular,
         );
-        expect(clearSigma, inInclusiveRange(3.0, 4.0));
-        expect(tintedSigma, inInclusiveRange(12.0, 14.0));
+        expect(clearSigma, inInclusiveRange(5.0, 8.0));
+        expect(tintedSigma, inInclusiveRange(12.0, 16.0));
         expect(midSigma, closeTo((clearSigma + tintedSigma) / 2.0, 0.001));
 
         final double clearAlpha = interpolateGlassFillAlpha(
           0.0,
-          style: FlumusicVisualStyle.ultra,
+          style: FlumusicVisualStyle.liquidGlass,
           variant: GlassSurfaceVariant.regular,
         );
         final double midAlpha = interpolateGlassFillAlpha(
           0.5,
-          style: FlumusicVisualStyle.ultra,
+          style: FlumusicVisualStyle.liquidGlass,
           variant: GlassSurfaceVariant.regular,
         );
         final double tintedAlpha = interpolateGlassFillAlpha(
           1.0,
-          style: FlumusicVisualStyle.ultra,
+          style: FlumusicVisualStyle.liquidGlass,
           variant: GlassSurfaceVariant.regular,
         );
-        expect(clearAlpha, inInclusiveRange(0.10, 0.16));
-        expect(tintedAlpha, inInclusiveRange(0.55, 0.65));
+        expect(clearAlpha, inInclusiveRange(0.14, 0.22));
+        expect(tintedAlpha, inInclusiveRange(0.55, 0.68));
         expect(midAlpha, closeTo((clearAlpha + tintedAlpha) / 2.0, 0.001));
       },
     );
@@ -601,7 +601,7 @@ void main() {
             theme: FlumusicTheme.dark(),
             home: SettingsScreen(
               state: FlumusicViewState.active,
-              initialVisualStyle: FlumusicVisualStyle.ultra,
+              initialVisualStyle: FlumusicVisualStyle.liquidGlass,
               initialGlassTintLevel: 0.45,
               initialScrollLongText: true,
               initialCountryCode: 'PE',
@@ -665,7 +665,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(lastScrollText, isFalse);
 
-        // Switch to Sólido oscuro via modal picker -> slider hides
+        // Switch to Normal via modal picker -> slider hides
         final Finder visualRow = find.byKey(
           const ValueKey<String>('settings_visual_style_row'),
         );
@@ -675,7 +675,7 @@ void main() {
         await tester.tap(visualRow);
         await tester.pumpAndSettle();
         await tester.tap(
-          find.byKey(const ValueKey<String>('settings_visual_style_dark_solid')),
+          find.byKey(const ValueKey<String>('settings_visual_style_normal')),
         );
         await tester.pumpAndSettle();
         expect(sliderFinder, findsNothing);

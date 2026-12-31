@@ -271,7 +271,7 @@ void main() {
     );
 
     testWidgets(
-      'AppShell and NowPlayingScreen omit BackdropFilter in Sólido oscuro and keep it selective in Liquid Glass',
+      'AppShell and NowPlayingScreen omit BackdropFilter in Normal and keep it selective in Liquid Glass',
       (WidgetTester tester) async {
         final FakeFlumusicGateway gateway = FakeFlumusicGateway();
         final FakePlatformMediaBridge bridge = FakePlatformMediaBridge();
@@ -284,7 +284,7 @@ void main() {
         });
 
         await controller.initialize();
-        await controller.setVisualStyle(FlumusicVisualStyle.darkSolid);
+        await controller.setVisualStyle(FlumusicVisualStyle.normal);
         gateway.emitPlayback(_testState());
 
         await tester.pumpWidget(

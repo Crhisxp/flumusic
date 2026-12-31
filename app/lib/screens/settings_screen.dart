@@ -12,6 +12,7 @@ import '../theme/flumusic_theme.dart';
 import '../theme/flumusic_tokens.dart';
 import '../widgets/ambient_background.dart';
 import '../widgets/artwork_image.dart';
+import '../widgets/glass_surface.dart';
 import '../widgets/state_views.dart';
 
 /// Audio streaming quality presets kept for backwards-compatible callers.
@@ -76,8 +77,9 @@ class SettingsScreen extends StatefulWidget {
     this.audioCacheUsedBytes = 0,
     this.downloadedTrackCount = 0,
     this.initialAppIcon = AppIconOption.vinyl,
-    this.initialVisualStyle = FlumusicVisualStyle.ultra,
-    this.initialDynamicLyricsBackground = true,
+    this.initialVisualStyle = FlumusicVisualStyle.liquidGlass,
+    this.initialPlayerBackgroundStyle,
+    this.initialDynamicLyricsBackground = false,
     this.initialGlassTintLevel = kDefaultGlassTintLevel,
     this.initialScrollLongText = true,
     this.initialCountryCode = kDefaultRecommendationCountryCode,
@@ -100,6 +102,7 @@ class SettingsScreen extends StatefulWidget {
     this.onAppPreferencesChanged,
     this.onAppIconChanged,
     this.onVisualStyleChanged,
+    this.onPlayerBackgroundStyleChanged,
     this.onGlassTintLevelChanged,
     this.onScrollLongTextChanged,
     this.onCountryCodeChanged,
@@ -125,6 +128,7 @@ class SettingsScreen extends StatefulWidget {
   final int downloadedTrackCount;
   final AppIconOption initialAppIcon;
   final FlumusicVisualStyle initialVisualStyle;
+  final PlayerBackgroundStyle? initialPlayerBackgroundStyle;
   final bool initialDynamicLyricsBackground;
   final double initialGlassTintLevel;
   final bool initialScrollLongText;
@@ -143,6 +147,7 @@ class SettingsScreen extends StatefulWidget {
   final Future<void> Function(AppPreferences next)? onAppPreferencesChanged;
   final ValueChanged<AppIconOption>? onAppIconChanged;
   final ValueChanged<FlumusicVisualStyle>? onVisualStyleChanged;
+  final ValueChanged<PlayerBackgroundStyle>? onPlayerBackgroundStyleChanged;
   final ValueChanged<double>? onGlassTintLevelChanged;
   final ValueChanged<bool>? onScrollLongTextChanged;
   final ValueChanged<String>? onCountryCodeChanged;
@@ -166,7 +171,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late AppPreferences _prefs;
   late AppIconOption _selectedAppIcon;
   late FlumusicVisualStyle _selectedVisualStyle;
-  late bool _dynamicLyricsBackground;
+  late PlayerBackgroundStyle _selectedBackgroundStyle;
   late double _glassTintLevel;
   late bool _scrollLongText;
   late String _countryCode;
@@ -210,7 +215,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _prefs = _defaultPrefs();
     _selectedAppIcon = widget.initialAppIcon;
     _selectedVisualStyle = widget.initialVisualStyle;
-    _dynamicLyricsBackground = widget.initialDynamicLyricsBackground;
+    _selectedBackgroundStyle = widget.initialPlayerBackgroundStyle ??
+        (widget.initialDynamicLyricsBackground
+            ? PlayerBackgroundStyle.rotating
+            : PlayerBackgroundStyle.square);
     _glassTintLevel = widget.initialGlassTintLevel.clamp(0.0, 1.0);
     _scrollLongText = widget.initialScrollLongText;
     _countryCode = normalizeRecommendationCountryCode(widget.initialCountryCode);
@@ -234,9 +242,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (oldWidget.initialVisualStyle != widget.initialVisualStyle) {
       _selectedVisualStyle = widget.initialVisualStyle;
     }
-    if (oldWidget.initialDynamicLyricsBackground !=
-        widget.initialDynamicLyricsBackground) {
-      _dynamicLyricsBackground = widget.initialDynamicLyricsBackground;
+    if (oldWidget.initialPlayerBackgroundStyle !=
+            widget.initialPlayerBackgroundStyle ||
+        oldWidget.initialDynamicLyricsBackground !=
+            widget.initialDynamicLyricsBackground) {
+      _selectedBackgroundStyle = widget.initialPlayerBackgroundStyle ??
+          (widget.initialDynamicLyricsBackground
+              ? PlayerBackgroundStyle.rotating
+              : PlayerBackgroundStyle.square);
     }
     if ((oldWidget.initialGlassTintLevel - widget.initialGlassTintLevel).abs() >=
         0.001) {
@@ -328,15 +341,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
     widget.onVisualStyleChanged?.call(style);
   }
 
-  void _selectDynamicLyricsBackground(bool enabled) {
-    if (_dynamicLyricsBackground == enabled &&
+  void _selectPlayerBackgroundStyle(PlayerBackgroundStyle style) {
+    if (_selectedBackgroundStyle == style &&
         widget.state != FlumusicViewState.empty) {
       return;
     }
     setState(() {
-      _dynamicLyricsBackground = enabled;
+      _selectedBackgroundStyle = style;
     });
-    widget.onDynamicLyricsBackgroundChanged?.call(enabled);
+    widget.onPlayerBackgroundStyleChanged?.call(style);
+    widget.onDynamicLyricsBackgroundChanged?.call(style.isRotating);
   }
 
   void _selectAppIcon(AppIconOption option) {
@@ -359,9 +373,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   static String _visualStyleShortLabel(FlumusicVisualStyle style) {
     return switch (style) {
-      FlumusicVisualStyle.ultra => 'Ultra · Liquid Glass',
-      FlumusicVisualStyle.standard => 'Estándar',
-      FlumusicVisualStyle.darkSolid => 'Sólido oscuro',
+      FlumusicVisualStyle.liquidGlass => 'Liquid Glass',
+      FlumusicVisualStyle.normal => 'Normal',
+    };
+  }
+
+  static String _backgroundStyleLabel(PlayerBackgroundStyle style) {
+    return switch (style) {
+      PlayerBackgroundStyle.square => 'Cuadrado',
+      PlayerBackgroundStyle.rotating => 'Rotativo (Apple Music)',
     };
   }
 
@@ -416,6 +436,32 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return widget.cacheSizeMb * 1024 * 1024 + widget.audioCacheUsedBytes;
   }
 
+  Widget _wrapModalSheetSurface(Widget child) {
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.all(FlumusicSpacing.sm),
+        child: FlumusicVisualStyleScope(
+          style: _selectedVisualStyle,
+          glassTintLevel: _glassTintLevel,
+          scrollLongText: _scrollLongText,
+          child: GlassSurface(
+            borderRadius: FlumusicRadius.xl,
+            useBlur: false,
+            variant: GlassSurfaceVariant.regular,
+            showOuterShadow: true,
+            isPowerSaveMode: widget.isPowerSaveMode,
+            backgroundColor: FlumusicColors.surfaceContainer,
+            child: Material(
+              type: MaterialType.transparency,
+              child: child,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Future<void> _showOptionSheet<T>({
     required BuildContext context,
     required String title,
@@ -426,16 +472,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: FlumusicColors.surfaceContainer,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(
-          top: Radius.circular(FlumusicRadius.xl),
-        ),
-      ),
+      backgroundColor: Colors.transparent,
       builder: (BuildContext sheetContext) {
-        return SafeArea(
-          top: false,
-          child: ConstrainedBox(
+        return _wrapModalSheetSurface(
+          ConstrainedBox(
             constraints: BoxConstraints(
               maxHeight: MediaQuery.sizeOf(sheetContext).height * 0.72,
             ),
@@ -461,7 +501,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                   ),
                   _InsetSettingsGroup(
-                    isDarkSolid: true,
+                    isNormalMode: true,
                     children: <Widget>[
                       for (final ({T value, String label, Key? key}) option
                           in options)
@@ -498,16 +538,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: FlumusicColors.surfaceContainer,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(
-          top: Radius.circular(FlumusicRadius.xl),
-        ),
-      ),
+      backgroundColor: Colors.transparent,
       builder: (BuildContext sheetContext) {
-        return SafeArea(
-          top: false,
-          child: SingleChildScrollView(
+        return _wrapModalSheetSurface(
+          SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(
               FlumusicSpacing.md,
               FlumusicSpacing.md,
@@ -529,7 +563,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ),
                 _InsetSettingsGroup(
-                  isDarkSolid: true,
+                  isNormalMode: true,
                   children: <Widget>[
                     for (final AppIconOption option in AppIconOption.values)
                       Semantics(
@@ -669,16 +703,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
     await showModalBottomSheet<void>(
       context: context,
-      backgroundColor: FlumusicColors.surfaceContainer,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(
-          top: Radius.circular(FlumusicRadius.xl),
-        ),
-      ),
+      backgroundColor: Colors.transparent,
       builder: (BuildContext sheetContext) {
-        return SafeArea(
-          top: false,
-          child: Padding(
+        return _wrapModalSheetSurface(
+          Padding(
             padding: const EdgeInsets.fromLTRB(
               FlumusicSpacing.md,
               FlumusicSpacing.md,
@@ -700,7 +728,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ),
                 _InsetSettingsGroup(
-                  isDarkSolid: true,
+                  isNormalMode: true,
                   children: <Widget>[
                     _InsetSettingsRow(
                       key: const ValueKey<String>('settings_ytm_update_button'),
@@ -850,38 +878,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Widget _buildTopBar(BuildContext context) {
-    final bool isDarkSolid =
-        _selectedVisualStyle == FlumusicVisualStyle.darkSolid ||
-            widget.isPowerSaveMode;
     return Padding(
       padding: const EdgeInsets.symmetric(
-        horizontal: FlumusicSpacing.pageMargin,
-        vertical: FlumusicSpacing.md,
+        horizontal: FlumusicSpacing.pageMargin - 8.0,
+        vertical: FlumusicSpacing.smMd,
       ),
       child: Row(
         children: <Widget>[
-          DecoratedBox(
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: FlumusicColors.surfaceContainerLow.withValues(
-                alpha: isDarkSolid ? 0.94 : 0.72,
-              ),
-            ),
-            child: SizedBox(
-              width: 44.0,
-              height: 44.0,
-              child: IconButton(
-                tooltip: 'Back',
-                onPressed: () => Navigator.of(context).maybePop(),
-                icon: const Icon(
-                  CupertinoIcons.chevron_back,
-                  size: 22.0,
-                  color: FlumusicColors.onSurface,
-                ),
+          SizedBox(
+            width: 44.0,
+            height: 44.0,
+            child: IconButton(
+              tooltip: 'Back',
+              padding: EdgeInsets.zero,
+              onPressed: () => Navigator.of(context).maybePop(),
+              icon: const Icon(
+                CupertinoIcons.chevron_back,
+                size: 22.0,
+                color: FlumusicColors.onSurface,
               ),
             ),
           ),
-          const SizedBox(width: FlumusicSpacing.md),
+          const SizedBox(width: FlumusicSpacing.xs),
           const Expanded(
             child: Text(
               'Ajustes',
@@ -919,8 +937,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       case FlumusicViewState.empty:
       case FlumusicViewState.active:
         final bool isEmpty = widget.state == FlumusicViewState.empty;
-        final bool isDarkSolid =
-            _selectedVisualStyle == FlumusicVisualStyle.darkSolid ||
+        final bool isNormalMode =
+            _selectedVisualStyle == FlumusicVisualStyle.normal ||
                 widget.isPowerSaveMode;
         final int totalStorageBytes = _effectiveTotalStorageBytes(isEmpty);
         final int downloadCount = isEmpty
@@ -945,7 +963,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             // 1. Reproducción y Audio
             const _InsetSectionHeader(title: 'Reproducción y Audio'),
             _InsetSettingsGroup(
-              isDarkSolid: isDarkSolid,
+              isNormalMode: isNormalMode,
               children: <Widget>[
                 _InsetSettingsRow(
                   key: const ValueKey<String>('settings_wifi_quality_row'),
@@ -1049,7 +1067,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             // 2. Descargas y Almacenamiento
             const _InsetSectionHeader(title: 'Descargas y Almacenamiento'),
             _InsetSettingsGroup(
-              isDarkSolid: isDarkSolid,
+              isNormalMode: isNormalMode,
               children: <Widget>[
                 _InsetSettingsRow(
                   key: const ValueKey<String>('settings_downloads_count_row'),
@@ -1163,7 +1181,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             // 3. Letras y Apariencia
             const _InsetSectionHeader(title: 'Letras y Apariencia'),
             _InsetSettingsGroup(
-              isDarkSolid: isDarkSolid,
+              isNormalMode: isNormalMode,
               children: <Widget>[
                 _InsetSettingsRow(
                   key: const ValueKey<String>('settings_visual_style_row'),
@@ -1180,27 +1198,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       Key? key,
                     })>[
                       (
-                        value: FlumusicVisualStyle.ultra,
-                        label: 'Ultra · Liquid Glass',
-                        key: ValueKey<String>('settings_visual_style_ultra'),
+                        value: FlumusicVisualStyle.normal,
+                        label: 'Normal',
+                        key: ValueKey<String>('settings_visual_style_normal'),
                       ),
                       (
-                        value: FlumusicVisualStyle.standard,
-                        label: 'Estándar · Blur ligero',
-                        key: ValueKey<String>('settings_visual_style_standard'),
-                      ),
-                      (
-                        value: FlumusicVisualStyle.darkSolid,
-                        label: 'Sólido oscuro · Bajo consumo',
+                        value: FlumusicVisualStyle.liquidGlass,
+                        label: 'Liquid Glass',
                         key: ValueKey<String>(
-                          'settings_visual_style_dark_solid',
+                          'settings_visual_style_liquid_glass',
                         ),
                       ),
                     ],
                     onSelected: _selectVisualStyle,
                   ),
                 ),
-                if (_selectedVisualStyle != FlumusicVisualStyle.darkSolid)
+                if (_selectedVisualStyle == FlumusicVisualStyle.liquidGlass)
                   Padding(
                     key: const ValueKey<String>('settings_glass_tint_section'),
                     padding: const EdgeInsets.fromLTRB(
@@ -1288,26 +1301,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
                 _InsetSettingsRow(
                   key: const ValueKey<String>('settings_lyrics_bg_row'),
-                  title: 'Fondo de letras',
-                  value: _dynamicLyricsBackground ? 'Dinámico' : 'Estático',
+                  title: 'Fondo de reproductor y letras',
+                  value: _backgroundStyleLabel(_selectedBackgroundStyle),
                   showChevron: true,
-                  onTap: () => _showOptionSheet<bool>(
+                  onTap: () => _showOptionSheet<PlayerBackgroundStyle>(
                     context: context,
-                    title: 'Fondo de letras',
-                    selectedValue: _dynamicLyricsBackground,
-                    options: const <({bool value, String label, Key? key})>[
+                    title: 'Fondo de reproductor y letras',
+                    selectedValue: _selectedBackgroundStyle,
+                    options: const <({
+                      PlayerBackgroundStyle value,
+                      String label,
+                      Key? key,
+                    })>[
                       (
-                        value: true,
-                        label: 'Dinámico',
-                        key: ValueKey<String>('settings_lyrics_bg_dynamic'),
+                        value: PlayerBackgroundStyle.square,
+                        label: 'Cuadrado',
+                        key: ValueKey<String>('settings_player_bg_square'),
                       ),
                       (
-                        value: false,
-                        label: 'Estático',
-                        key: ValueKey<String>('settings_lyrics_bg_static'),
+                        value: PlayerBackgroundStyle.rotating,
+                        label: 'Rotativo (Apple Music)',
+                        key: ValueKey<String>('settings_player_bg_rotating'),
                       ),
                     ],
-                    onSelected: _selectDynamicLyricsBackground,
+                    onSelected: _selectPlayerBackgroundStyle,
                   ),
                 ),
                 _InsetSettingsRow(
@@ -1364,7 +1381,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             const _InsetSectionHeader(title: 'Fuentes y Cuenta'),
             _InsetSettingsGroup(
               key: const ValueKey<String>('settings_ytm_auth_section'),
-              isDarkSolid: isDarkSolid,
+              isNormalMode: isNormalMode,
               children: <Widget>[
                 _InsetSettingsRow(
                   key: const ValueKey<String>('settings_ytm_connect_button'),
@@ -1409,7 +1426,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             // 5. Sistema
             const _InsetSectionHeader(title: 'Sistema'),
             _InsetSettingsGroup(
-              isDarkSolid: isDarkSolid,
+              isNormalMode: isNormalMode,
               children: <Widget>[
                 _InsetSettingsRow(
                   key: const ValueKey<String>('settings_battery_row'),
@@ -1481,20 +1498,20 @@ class _InsetSettingsGroup extends StatelessWidget {
   const _InsetSettingsGroup({
     super.key,
     required this.children,
-    required this.isDarkSolid,
+    required this.isNormalMode,
   });
 
   final List<Widget> children;
-  final bool isDarkSolid;
+  final bool isNormalMode;
 
   @override
   Widget build(BuildContext context) {
     return ClipRRect(
       borderRadius: FlumusicRadius.lgRadius,
       child: ColoredBox(
-        color: isDarkSolid
+        color: isNormalMode
             ? FlumusicColors.surfaceContainer
-            : FlumusicColors.surfaceContainerLow.withValues(alpha: 0.82),
+            : FlumusicColors.surfaceContainerLow.withValues(alpha: 0.84),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,

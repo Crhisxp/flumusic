@@ -638,6 +638,7 @@ class SyncedLyricsScreen extends StatefulWidget {
     this.ambientColor,
     this.ambientPalette,
     this.isPowerSaveMode = false,
+    this.backgroundStyle,
     this.dynamicBackgroundEnabled = true,
     this.backgroundImageProvider,
     this.errorTitle = 'Unable to load lyrics',
@@ -669,6 +670,7 @@ class SyncedLyricsScreen extends StatefulWidget {
   final Color? ambientColor;
   final AlbumPalette? ambientPalette;
   final bool isPowerSaveMode;
+  final PlayerBackgroundStyle? backgroundStyle;
   final bool dynamicBackgroundEnabled;
   final ImageProvider? backgroundImageProvider;
   final String errorTitle;
@@ -1425,6 +1427,8 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
   @override
   Widget build(BuildContext context) {
     final bool isRouteCurrent = ModalRoute.of(context)?.isCurrent ?? true;
+    final bool useRotatingBg = widget.backgroundStyle?.isRotating ??
+        widget.dynamicBackgroundEnabled;
     return Scaffold(
       backgroundColor: FlumusicColors.obsidian,
       body: DynamicArtworkBackground(
@@ -1432,7 +1436,7 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
         imageProvider: widget.backgroundImageProvider,
         accentColor: widget.ambientColor,
         palette: widget.ambientPalette,
-        enabled: widget.dynamicBackgroundEnabled,
+        enabled: useRotatingBg,
         isPlaying: widget.playbackStatus == PlaybackStatus.playing,
         isActive: isRouteCurrent,
         isPowerSaveMode: widget.isPowerSaveMode,
@@ -2003,31 +2007,29 @@ class _CompactHeader extends StatelessWidget {
               ),
             ],
             if (onOpenAppearance != null) ...<Widget>[
-              const SizedBox(width: FlumusicSpacing.sm),
+              const SizedBox(width: FlumusicSpacing.xs),
               LivelyPressButton(
                 isPowerSaveMode: isPowerSaveMode,
-                child: Container(
-                  width: 36.0,
-                  height: 36.0,
-                  decoration: BoxDecoration(
-                    color: FlumusicColors.onSurface
-                        .withValues(alpha: isLiquid ? 0.10 : 0.07),
-                    borderRadius: BorderRadius.circular(FlumusicRadius.full),
-                    border: Border.all(
-                      color: FlumusicColors.onSurface
-                          .withValues(alpha: isLiquid ? 0.16 : 0.08),
-                      width: 0.75,
+                child: SizedBox(
+                  width: 40.0,
+                  height: 40.0,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: FlumusicColors.onSurface.withValues(
+                        alpha: isLiquid ? 0.11 : 0.08,
+                      ),
                     ),
-                  ),
-                  child: IconButton(
-                    onPressed: onOpenAppearance,
-                    tooltip: 'Apariencia de letras',
-                    icon: const Icon(
-                      CupertinoIcons.ellipsis,
-                      size: 20.0,
-                      color: FlumusicColors.onSurface,
+                    child: IconButton(
+                      onPressed: onOpenAppearance,
+                      tooltip: 'Apariencia de letras',
+                      icon: const Icon(
+                        CupertinoIcons.ellipsis,
+                        size: 19.0,
+                        color: FlumusicColors.onSurface,
+                      ),
+                      padding: EdgeInsets.zero,
                     ),
-                    padding: EdgeInsets.zero,
                   ),
                 ),
               ),

@@ -380,6 +380,8 @@ class FlumusicController extends ChangeNotifier {
   bool isTrackDownloaded(TrackId trackId) =>
       downloadStatusFor(trackId) == DownloadStatus.downloaded;
   FlumusicVisualStyle get visualStyle => _visualPreferencesService.visualStyle;
+  PlayerBackgroundStyle get playerBackgroundStyle =>
+      _visualPreferencesService.playerBackgroundStyle;
   bool get dynamicLyricsBackground =>
       _visualPreferencesService.dynamicLyricsBackground;
   double get glassTintLevel => _visualPreferencesService.glassTintLevel;
@@ -3299,6 +3301,9 @@ class FlumusicController extends ChangeNotifier {
 
   Future<void> setVisualStyle(FlumusicVisualStyle style) =>
       _visualPreferencesService.setVisualStyle(style);
+
+  Future<void> setPlayerBackgroundStyle(PlayerBackgroundStyle style) =>
+      _visualPreferencesService.setPlayerBackgroundStyle(style);
 
   Future<void> setDynamicLyricsBackground(bool enabled) =>
       _visualPreferencesService.setDynamicLyricsBackground(enabled);

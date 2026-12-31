@@ -9,40 +9,72 @@ const double kDefaultGlassTintLevel = 0.45;
 /// Default ISO-3166-1 alpha-2 country code for Home recommendations.
 const String kDefaultRecommendationCountryCode = 'PE';
 
-/// Three-tier visual surface style selectable in Settings:
-/// - [ultra]: Full Liquid Glass (`BackdropFilter` + saturation + subtle hairline
-///   rim + clipped outer shadow on floating `regular` and `clear` chrome).
-/// - [standard]: Light Gaussian blur only on primary floating chrome
-///   (`MiniPlayer` & bottom dock); soft hairline bevel without `BackdropFilter` on
-///   secondary controls in `NowPlayingScreen`.
-/// - [darkSolid]: Zero `BackdropFilter`, zero specular rim `CustomPainter`, opaque
-///   high-contrast dark surfaces for lowest GPU & battery usage.
+/// Two-mode visual surface style selectable in Settings:
+/// - [liquidGlass]: Apple Music / iOS 26-inspired Liquid Glass applied strictly
+///   to floating chrome (`MiniPlayer`, bottom dock, modal sheets, and the active
+///   media switcher) with calibrated blur, luminance-preserving saturation,
+///   diagonal specular rim, and subtle internal lens glow.
+/// - [normal]: Ultra-clean opaque dark surfaces with zero `BackdropFilter` and
+///   zero specular rim painter for crisp clarity and lowest GPU usage.
 enum FlumusicVisualStyle {
-  ultra('ultra', 'Ultra'),
-  standard('standard', 'Estándar'),
-  darkSolid('dark_solid', 'Sólido oscuro');
+  liquidGlass('liquid_glass', 'Liquid Glass'),
+  normal('normal', 'Normal');
 
   const FlumusicVisualStyle(this.storageKey, this.label);
 
   final String storageKey;
   final String label;
 
-  /// Whether this style enables translucent glass chrome (either [ultra] or [standard]).
-  bool get usesGlass => this != FlumusicVisualStyle.darkSolid;
+  /// Whether this style enables translucent Liquid Glass on floating chrome.
+  bool get usesGlass => this == FlumusicVisualStyle.liquidGlass;
 
   static FlumusicVisualStyle fromStorageKey(Object? raw) {
     if (raw is String) {
       switch (raw) {
-        case 'ultra':
-        case 'liquid_glass': // Legacy v0.2/M9-A storage key migration.
-          return FlumusicVisualStyle.ultra;
-        case 'standard':
-          return FlumusicVisualStyle.standard;
-        case 'dark_solid':
-          return FlumusicVisualStyle.darkSolid;
+        case 'liquid_glass':
+        case 'ultra': // Legacy v0.2/M9-A storage key migration.
+          return FlumusicVisualStyle.liquidGlass;
+        case 'normal':
+        case 'dark_solid': // Legacy storage key migration.
+        case 'standard': // Removed intermediate blur mode migrates to normal.
+        case 'motion_blur':
+          return FlumusicVisualStyle.normal;
       }
     }
-    return FlumusicVisualStyle.ultra;
+    return FlumusicVisualStyle.liquidGlass;
+  }
+}
+
+/// Two-mode backdrop selectable in Settings for Now Playing & Synced Lyrics:
+/// - [square]: Clean static tonal wash derived from the album palette with the
+///   square artwork as the focal anchor.
+/// - [rotating]: Apple Music-inspired oversized (`~2.0x`), softly blurred cover
+///   art rotating very slowly inside a `ClipRect` + `RepaintBoundary` so corners
+///   and edges are never visible.
+enum PlayerBackgroundStyle {
+  square('square', 'Cuadrado'),
+  rotating('rotating', 'Rotativo (Apple Music)');
+
+  const PlayerBackgroundStyle(this.storageKey, this.label);
+
+  final String storageKey;
+  final String label;
+
+  bool get isRotating => this == PlayerBackgroundStyle.rotating;
+
+  static PlayerBackgroundStyle fromStorageKey(Object? raw) {
+    if (raw is String) {
+      switch (raw) {
+        case 'square':
+        case 'static':
+          return PlayerBackgroundStyle.square;
+        case 'rotating':
+        case 'dynamic':
+        case 'apple_music':
+          return PlayerBackgroundStyle.rotating;
+      }
+    }
+    return PlayerBackgroundStyle.square;
   }
 }
 
@@ -71,33 +103,38 @@ String normalizeRecommendationCountryCode(Object? raw) {
 }
 
 /// Manages persisted lightweight visual & UX preferences ([FlumusicVisualStyle],
-/// `glassTintLevel` Clear ↔ Tinted, `scrollLongText`, dynamic lyrics background,
+/// [PlayerBackgroundStyle], `glassTintLevel` Clear ↔ Tinted, `scrollLongText`,
 /// and `countryCode` for regional Home recommendations).
 class VisualPreferencesService extends ChangeNotifier {
   VisualPreferencesService({
     Directory? storageDirectory,
-    FlumusicVisualStyle initialVisualStyle = FlumusicVisualStyle.ultra,
-    bool initialDynamicLyricsBackground = true,
+    FlumusicVisualStyle initialVisualStyle = FlumusicVisualStyle.liquidGlass,
+    PlayerBackgroundStyle? initialPlayerBackgroundStyle,
+    bool? initialDynamicLyricsBackground,
     double initialGlassTintLevel = kDefaultGlassTintLevel,
     bool initialScrollLongText = true,
     String initialCountryCode = kDefaultRecommendationCountryCode,
   })  : _baseDirectory = storageDirectory,
         _visualStyle = initialVisualStyle,
-        _dynamicLyricsBackground = initialDynamicLyricsBackground,
+        _playerBackgroundStyle = initialPlayerBackgroundStyle ??
+            (initialDynamicLyricsBackground == true
+                ? PlayerBackgroundStyle.rotating
+                : PlayerBackgroundStyle.square),
         _glassTintLevel = initialGlassTintLevel.clamp(0.0, 1.0),
         _scrollLongText = initialScrollLongText,
         _countryCode = normalizeRecommendationCountryCode(initialCountryCode);
 
   Directory? _baseDirectory;
   FlumusicVisualStyle _visualStyle;
-  bool _dynamicLyricsBackground;
+  PlayerBackgroundStyle _playerBackgroundStyle;
   double _glassTintLevel;
   bool _scrollLongText;
   String _countryCode;
   bool _disposed = false;
 
   FlumusicVisualStyle get visualStyle => _visualStyle;
-  bool get dynamicLyricsBackground => _dynamicLyricsBackground;
+  PlayerBackgroundStyle get playerBackgroundStyle => _playerBackgroundStyle;
+  bool get dynamicLyricsBackground => _playerBackgroundStyle.isRotating;
   double get glassTintLevel => _glassTintLevel;
   bool get scrollLongText => _scrollLongText;
   String get countryCode => _countryCode;
@@ -124,9 +161,17 @@ class VisualPreferencesService extends ChangeNotifier {
       if (decoded is Map<Object?, Object?>) {
         _visualStyle =
             FlumusicVisualStyle.fromStorageKey(decoded['visualStyle']);
-        final Object? rawDynamic = decoded['dynamicLyricsBackground'];
-        if (rawDynamic is bool) {
-          _dynamicLyricsBackground = rawDynamic;
+        final Object? rawBgStyle = decoded['playerBackgroundStyle'];
+        if (rawBgStyle is String) {
+          _playerBackgroundStyle =
+              PlayerBackgroundStyle.fromStorageKey(rawBgStyle);
+        } else {
+          final Object? rawDynamic = decoded['dynamicLyricsBackground'];
+          if (rawDynamic is bool) {
+            _playerBackgroundStyle = rawDynamic
+                ? PlayerBackgroundStyle.rotating
+                : PlayerBackgroundStyle.square;
+          }
         }
         final Object? rawTint = decoded['glassTintLevel'];
         if (rawTint is num && rawTint.isFinite) {
@@ -156,13 +201,19 @@ class VisualPreferencesService extends ChangeNotifier {
     _safeNotify();
   }
 
-  Future<void> setDynamicLyricsBackground(bool enabled) async {
-    if (_dynamicLyricsBackground == enabled) {
+  Future<void> setPlayerBackgroundStyle(PlayerBackgroundStyle style) async {
+    if (_playerBackgroundStyle == style) {
       return;
     }
-    _dynamicLyricsBackground = enabled;
+    _playerBackgroundStyle = style;
     _persistBestEffort();
     _safeNotify();
+  }
+
+  Future<void> setDynamicLyricsBackground(bool enabled) {
+    return setPlayerBackgroundStyle(
+      enabled ? PlayerBackgroundStyle.rotating : PlayerBackgroundStyle.square,
+    );
   }
 
   Future<void> setGlassTintLevel(double level) async {
@@ -203,7 +254,8 @@ class VisualPreferencesService extends ChangeNotifier {
       file.parent.createSync(recursive: true);
       final Map<String, Object?> payload = <String, Object?>{
         'visualStyle': _visualStyle.storageKey,
-        'dynamicLyricsBackground': _dynamicLyricsBackground,
+        'playerBackgroundStyle': _playerBackgroundStyle.storageKey,
+        'dynamicLyricsBackground': _playerBackgroundStyle.isRotating,
         'glassTintLevel': _glassTintLevel,
         'scrollLongText': _scrollLongText,
         'countryCode': _countryCode,
@@ -246,7 +298,7 @@ class FlumusicVisualStyleScope extends InheritedWidget {
   static FlumusicVisualStyle of(BuildContext context) {
     final FlumusicVisualStyleScope? scope =
         context.dependOnInheritedWidgetOfExactType<FlumusicVisualStyleScope>();
-    return scope?.style ?? FlumusicVisualStyle.ultra;
+    return scope?.style ?? FlumusicVisualStyle.liquidGlass;
   }
 
   static double glassTintLevelOf(BuildContext context) {

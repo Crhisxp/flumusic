@@ -9,8 +9,8 @@ import '../state/album_palette_service.dart';
 import '../state/visual_preferences_service.dart';
 import '../theme/flumusic_theme.dart';
 import '../theme/flumusic_tokens.dart';
-import '../widgets/ambient_background.dart';
 import '../widgets/artwork_image.dart';
+import '../widgets/dynamic_artwork_background.dart';
 import '../widgets/glass_surface.dart';
 import '../widgets/marquee_text.dart';
 import '../widgets/player_controls.dart';
@@ -52,7 +52,9 @@ class NowPlayingScreen extends StatefulWidget {
     this.ambientColor,
     this.ambientPalette,
     this.isPowerSaveMode = false,
-    this.dynamicLyricsBackground = true,
+    this.backgroundStyle,
+    this.dynamicLyricsBackground = false,
+    this.backgroundImageProvider,
     this.errorTitle = 'Playback error',
     this.errorMessage = 'Unable to play this track right now.',
     this.errorCode,
@@ -106,7 +108,9 @@ class NowPlayingScreen extends StatefulWidget {
   final Color? ambientColor;
   final AlbumPalette? ambientPalette;
   final bool isPowerSaveMode;
+  final PlayerBackgroundStyle? backgroundStyle;
   final bool dynamicLyricsBackground;
+  final ImageProvider? backgroundImageProvider;
   final String errorTitle;
   final String errorMessage;
   final String? errorCode;
@@ -191,7 +195,9 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
             ambientColor: widget.ambientColor,
             ambientPalette: widget.ambientPalette,
             isPowerSaveMode: widget.isPowerSaveMode,
-            dynamicBackgroundEnabled: widget.dynamicLyricsBackground,
+            backgroundStyle: _effectiveBackgroundStyle,
+            dynamicBackgroundEnabled: _effectiveBackgroundStyle.isRotating,
+            backgroundImageProvider: widget.backgroundImageProvider,
             onPlayPause: widget.onPlayPause,
             onRetry: widget.onRetry,
             onClose: () => Navigator.of(routeContext).maybePop(),
@@ -304,19 +310,35 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
     return true;
   }
 
+  PlayerBackgroundStyle get _effectiveBackgroundStyle =>
+      widget.backgroundStyle ??
+      (widget.dynamicLyricsBackground
+          ? PlayerBackgroundStyle.rotating
+          : PlayerBackgroundStyle.square);
+
   @override
   Widget build(BuildContext context) {
+    final PlaybackState? playback = widget.playbackState;
+    final Track? track = playback?.currentTrack;
     final bool showTopMediaToggle = widget.state == FlumusicViewState.active &&
-        widget.playbackState?.currentTrack != null &&
+        track != null &&
         widget.onSwitchMediaMode != null;
+    final bool isRouteCurrent = ModalRoute.of(context)?.isCurrent ?? true;
+    final String? bgArtworkUrl = widget.mediaMode == PlaybackMediaMode.video
+        ? (widget.videoThumbnailUrl ?? track?.artworkUrl)
+        : track?.artworkUrl;
 
     return Scaffold(
       backgroundColor: FlumusicColors.obsidian,
-      body: AmbientBackground(
+      body: DynamicArtworkBackground(
+        artworkUrl: bgArtworkUrl,
+        imageProvider: widget.backgroundImageProvider,
         accentColor: widget.ambientColor,
         palette: widget.ambientPalette,
+        enabled: _effectiveBackgroundStyle.isRotating,
+        isPlaying: playback?.status == PlaybackStatus.playing,
+        isActive: isRouteCurrent,
         isPowerSaveMode: widget.isPowerSaveMode,
-        tonalWash: true,
         child: SafeArea(
           child: Column(
             children: <Widget>[
@@ -609,26 +631,17 @@ class _TopBar extends StatelessWidget {
               child: LivelyPressButton(
                 isPowerSaveMode: isPowerSaveMode,
                 child: SizedBox(
-                  width: 40.0,
-                  height: 40.0,
-                  child: GlassSurface(
-                    key: const ValueKey<String>('now_playing_close_glass_button'),
-                    borderRadius: FlumusicRadius.full,
-                    useBlur: false,
-                    variant: GlassSurfaceVariant.clear,
-                    useLiquidBackdrop: true,
-                    showOuterShadow: true,
-                    isPowerSaveMode: isPowerSaveMode,
-                    backgroundColor: FlumusicColors.obsidian,
-                    child: IconButton(
-                      onPressed: onClose,
-                      tooltip: 'Minimize player',
-                      padding: EdgeInsets.zero,
-                      icon: Icon(
-                        CupertinoIcons.chevron_down,
-                        color: FlumusicColors.onSurface.withValues(alpha: 0.88),
-                        size: 26.0,
-                      ),
+                  key: const ValueKey<String>('now_playing_close_button'),
+                  width: 44.0,
+                  height: 44.0,
+                  child: IconButton(
+                    onPressed: onClose,
+                    tooltip: 'Minimize player',
+                    padding: EdgeInsets.zero,
+                    icon: Icon(
+                      CupertinoIcons.chevron_down,
+                      color: FlumusicColors.onSurface.withValues(alpha: 0.86),
+                      size: 24.0,
                     ),
                   ),
                 ),
@@ -1107,9 +1120,10 @@ class _MetadataRow extends StatelessWidget {
                 enabled: scrollLongText,
                 isPowerSaveMode: isPowerSaveMode,
                 style: FlumusicTypography.headlineLg.copyWith(
-                  fontSize: 22.0,
-                  height: 1.24,
-                  letterSpacing: -0.35,
+                  fontSize: 23.0,
+                  height: 1.22,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: -0.45,
                 ),
               ),
               const SizedBox(height: 3.0),
@@ -1135,46 +1149,55 @@ class _MetadataRow extends StatelessWidget {
             ],
           ),
         ),
-        const SizedBox(width: FlumusicSpacing.xs),
-        LivelyPressButton(
-          isPowerSaveMode: isPowerSaveMode,
-          child: IconButton(
-            onPressed: onToggleFavorite,
-            tooltip: 'Favorite',
-            visualDensity: VisualDensity.compact,
-            icon: Icon(
-              isFavorite
-                  ? CupertinoIcons.heart_fill
-                  : CupertinoIcons.heart,
-              size: 23.0,
-              color: isFavorite
-                  ? FlumusicColors.accent
-                  : FlumusicColors.onSurface.withValues(alpha: 0.72),
-            ),
-          ),
-        ),
-        const SizedBox(width: 2.0),
+        const SizedBox(width: FlumusicSpacing.sm),
         LivelyPressButton(
           isPowerSaveMode: isPowerSaveMode,
           child: SizedBox(
-            width: 34.0,
-            height: 34.0,
-            child: GlassSurface(
-              key: const ValueKey<String>('now_playing_more_glass_button'),
-              borderRadius: FlumusicRadius.full,
-              useBlur: false,
-              variant: GlassSurfaceVariant.clear,
-              useLiquidBackdrop: true,
-              showOuterShadow: true,
-              isPowerSaveMode: isPowerSaveMode,
-              backgroundColor: FlumusicColors.obsidian,
+            width: 40.0,
+            height: 40.0,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: FlumusicColors.onSurface.withValues(
+                  alpha: isFavorite ? 0.14 : 0.09,
+                ),
+              ),
+              child: IconButton(
+                onPressed: onToggleFavorite,
+                tooltip: 'Favorite',
+                padding: EdgeInsets.zero,
+                icon: Icon(
+                  isFavorite
+                      ? CupertinoIcons.heart_fill
+                      : CupertinoIcons.heart,
+                  size: 20.0,
+                  color: isFavorite
+                      ? FlumusicColors.accent
+                      : FlumusicColors.onSurface.withValues(alpha: 0.84),
+                ),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: FlumusicSpacing.sm),
+        LivelyPressButton(
+          isPowerSaveMode: isPowerSaveMode,
+          child: SizedBox(
+            key: const ValueKey<String>('now_playing_more_button'),
+            width: 40.0,
+            height: 40.0,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: FlumusicColors.onSurface.withValues(alpha: 0.09),
+              ),
               child: IconButton(
                 onPressed: onOpenActions,
                 tooltip: 'Track actions',
                 padding: EdgeInsets.zero,
                 icon: Icon(
                   CupertinoIcons.ellipsis,
-                  size: 20.0,
+                  size: 19.0,
                   color: FlumusicColors.onSurface.withValues(alpha: 0.86),
                 ),
               ),
@@ -1283,31 +1306,34 @@ class _QualityBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 240.0),
-      child: GlassSurface(
+      constraints: const BoxConstraints(maxWidth: 220.0),
+      child: DecoratedBox(
         key: const ValueKey<String>('now_playing_quality_badge'),
-        borderRadius: FlumusicRadius.full,
-        useBlur: false,
-        variant: GlassSurfaceVariant.clear,
-        useLiquidBackdrop: true,
-        showOuterShadow: true,
-        isPowerSaveMode: isPowerSaveMode,
-        backgroundColor: FlumusicColors.obsidian,
-        padding: const EdgeInsets.symmetric(
-          horizontal: 11.0,
-          vertical: 4.5,
+        decoration: BoxDecoration(
+          color: FlumusicColors.onSurface.withValues(
+            alpha: isPowerSaveMode ? 0.08 : 0.09,
+          ),
+          borderRadius: FlumusicRadius.smRadius,
         ),
-        child: FittedBox(
-          fit: BoxFit.scaleDown,
-          child: Text(
-            label,
-            maxLines: 1,
-            softWrap: false,
-            style: FlumusicTypography.tabular(
-              FlumusicTypography.labelSm,
-            ).copyWith(
-              fontSize: 11.0,
-              color: FlumusicColors.onSurface.withValues(alpha: 0.76),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: 9.0,
+            vertical: 3.5,
+          ),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              label,
+              maxLines: 1,
+              softWrap: false,
+              style: FlumusicTypography.tabular(
+                FlumusicTypography.labelSm,
+              ).copyWith(
+                fontSize: 10.5,
+                letterSpacing: 0.35,
+                fontWeight: FontWeight.w600,
+                color: FlumusicColors.onSurface.withValues(alpha: 0.72),
+              ),
             ),
           ),
         ),
@@ -1354,11 +1380,11 @@ class _TransportBar extends StatelessWidget {
 
     final List<Shadow>? transportGlyphShadows = isPowerSaveMode
         ? null
-        : const <Shadow>[
+        : <Shadow>[
             Shadow(
-              color: Color(0x48000000),
-              blurRadius: 8.0,
-              offset: Offset(0.0, 2.0),
+              color: FlumusicColors.shadowBase.withValues(alpha: 0.28),
+              blurRadius: 6.0,
+              offset: const Offset(0.0, 2.0),
             ),
           ];
 
@@ -1523,18 +1549,15 @@ class _UtilityRow extends StatelessWidget {
             isPowerSaveMode: isPowerSaveMode,
             child: SizedBox(
               key: const ValueKey<String>('now_playing_lyrics_bubble_button'),
-              width: 42.0,
-              height: 40.0,
-              child: GlassSurface(
-                key: const ValueKey<String>('now_playing_lyrics_glass_surface'),
-                borderRadius: 14.0,
-                useBlur: false,
-                variant: GlassSurfaceVariant.clear,
-                useLiquidBackdrop: true,
-                showOuterShadow: true,
-                isPowerSaveMode: isPowerSaveMode,
-                backgroundColor: FlumusicColors.obsidian,
-                tintColor: hasLyrics ? FlumusicColors.onSurface : null,
+              width: 44.0,
+              height: 44.0,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: hasLyrics
+                      ? FlumusicColors.onSurface.withValues(alpha: 0.14)
+                      : Colors.transparent,
+                ),
                 child: IconButton(
                   onPressed: onOpenLyrics,
                   tooltip: 'Synced Lyrics',
@@ -1543,10 +1566,10 @@ class _UtilityRow extends StatelessWidget {
                     hasLyrics
                         ? FlumusicTransportIcons.lyrics
                         : FlumusicTransportIcons.lyricsOutline,
-                    size: 19.0,
+                    size: 21.0,
                     color: hasLyrics
                         ? FlumusicColors.onSurface
-                        : FlumusicColors.onSurface.withValues(alpha: 0.72),
+                        : FlumusicColors.onSurface.withValues(alpha: 0.70),
                   ),
                 ),
               ),
@@ -1555,7 +1578,8 @@ class _UtilityRow extends StatelessWidget {
           if (qualityBadge != null)
             Flexible(
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: FlumusicSpacing.sm),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: FlumusicSpacing.sm),
                 child: _QualityBadge(
                   label: qualityBadge!,
                   isPowerSaveMode: isPowerSaveMode,
@@ -1567,26 +1591,17 @@ class _UtilityRow extends StatelessWidget {
           LivelyPressButton(
             isPowerSaveMode: isPowerSaveMode,
             child: SizedBox(
-              width: 42.0,
-              height: 40.0,
-              child: GlassSurface(
-                key: const ValueKey<String>('now_playing_queue_glass_surface'),
-                borderRadius: 14.0,
-                useBlur: false,
-                variant: GlassSurfaceVariant.clear,
-                useLiquidBackdrop: true,
-                showOuterShadow: true,
-                isPowerSaveMode: isPowerSaveMode,
-                backgroundColor: FlumusicColors.obsidian,
-                child: IconButton(
-                  onPressed: onOpenQueue,
-                  tooltip: 'Up Next Queue',
-                  padding: EdgeInsets.zero,
-                  icon: Icon(
-                    FlumusicTransportIcons.queue,
-                    size: 20.0,
-                    color: FlumusicColors.onSurface.withValues(alpha: 0.78),
-                  ),
+              key: const ValueKey<String>('now_playing_queue_button'),
+              width: 44.0,
+              height: 44.0,
+              child: IconButton(
+                onPressed: onOpenQueue,
+                tooltip: 'Up Next Queue',
+                padding: EdgeInsets.zero,
+                icon: Icon(
+                  FlumusicTransportIcons.queue,
+                  size: 21.0,
+                  color: FlumusicColors.onSurface.withValues(alpha: 0.76),
                 ),
               ),
             ),

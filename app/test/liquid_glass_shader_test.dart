@@ -51,43 +51,51 @@ Widget _wrapApp(Widget child, {bool withScaffold = true}) => MaterialApp(
     );
 
 void main() {
-  group('3-tier Liquid Glass in GlassSurface (ultra / standard / darkSolid)', () {
-    test('FlumusicVisualStyle.fromStorageKey migra liquid_glass a ultra y resuelve los 3 modos', () {
+  group('2-mode Liquid Glass in GlassSurface (liquidGlass / normal)', () {
+    test('FlumusicVisualStyle.fromStorageKey migra claves heredadas y resuelve los 2 modos', () {
       expect(
         FlumusicVisualStyle.fromStorageKey('liquid_glass'),
-        FlumusicVisualStyle.ultra,
+        FlumusicVisualStyle.liquidGlass,
       );
       expect(
         FlumusicVisualStyle.fromStorageKey('ultra'),
-        FlumusicVisualStyle.ultra,
+        FlumusicVisualStyle.liquidGlass,
       );
       expect(
         FlumusicVisualStyle.fromStorageKey('standard'),
-        FlumusicVisualStyle.standard,
+        FlumusicVisualStyle.normal,
+      );
+      expect(
+        FlumusicVisualStyle.fromStorageKey('motion_blur'),
+        FlumusicVisualStyle.normal,
       );
       expect(
         FlumusicVisualStyle.fromStorageKey('dark_solid'),
-        FlumusicVisualStyle.darkSolid,
+        FlumusicVisualStyle.normal,
+      );
+      expect(
+        FlumusicVisualStyle.fromStorageKey('normal'),
+        FlumusicVisualStyle.normal,
       );
       expect(
         FlumusicVisualStyle.fromStorageKey(null),
-        FlumusicVisualStyle.ultra,
+        FlumusicVisualStyle.liquidGlass,
       );
     });
 
     testWidgets(
-      'Ultra aplica BackdropFilter + bisel 45° + sombra recortada en regular y clear, pero NO en none',
+      'Liquid Glass aplica BackdropFilter + bisel diagonal + sombra recortada en regular y clear, pero NO en none',
       (WidgetTester tester) async {
         // 1. regular
         await tester.pumpWidget(
           _wrapApp(
             const FlumusicVisualStyleScope(
-              style: FlumusicVisualStyle.ultra,
+              style: FlumusicVisualStyle.liquidGlass,
               child: GlassSurface(
                 useBlur: false,
                 variant: GlassSurfaceVariant.regular,
                 showOuterShadow: true,
-                child: Text('Ultra Regular'),
+                child: Text('Liquid Regular'),
               ),
             ),
           ),
@@ -106,12 +114,12 @@ void main() {
         await tester.pumpWidget(
           _wrapApp(
             const FlumusicVisualStyleScope(
-              style: FlumusicVisualStyle.ultra,
+              style: FlumusicVisualStyle.liquidGlass,
               child: GlassSurface(
                 useBlur: false,
                 variant: GlassSurfaceVariant.clear,
                 showOuterShadow: true,
-                child: Text('Ultra Clear'),
+                child: Text('Liquid Clear'),
               ),
             ),
           ),
@@ -130,7 +138,7 @@ void main() {
         await tester.pumpWidget(
           _wrapApp(
             const FlumusicVisualStyleScope(
-              style: FlumusicVisualStyle.ultra,
+              style: FlumusicVisualStyle.liquidGlass,
               child: GlassSurface(
                 useBlur: false,
                 variant: GlassSurfaceVariant.none,
@@ -183,80 +191,18 @@ void main() {
     );
 
     testWidgets(
-      'Estándar aplica BackdropFilter ligero solo en regular y pinta bisel direccional en regular y clear',
+      'normal, isPowerSaveMode y disableAnimations degradan automáticamente a superficie opaca sin blur ni bisel',
       (WidgetTester tester) async {
-        // regular -> BackdropFilter yes, directional optical rim yes
+        // 1. normal -> zero BackdropFilter, zero optical rim
         await tester.pumpWidget(
           _wrapApp(
             const FlumusicVisualStyleScope(
-              style: FlumusicVisualStyle.standard,
-              child: GlassSurface(
-                useBlur: false,
-                variant: GlassSurfaceVariant.regular,
-                child: Text('Standard Regular'),
-              ),
-            ),
-          ),
-        );
-        expect(find.byType(BackdropFilter), findsOneWidget);
-        expect(
-          find.byKey(const ValueKey<String>('liquid_glass_optical_rim')),
-          findsOneWidget,
-        );
-
-        // clear -> zero BackdropFilter, directional optical rim yes
-        await tester.pumpWidget(
-          _wrapApp(
-            const FlumusicVisualStyleScope(
-              style: FlumusicVisualStyle.standard,
-              child: GlassSurface(
-                useBlur: false,
-                variant: GlassSurfaceVariant.clear,
-                child: Text('Standard Clear'),
-              ),
-            ),
-          ),
-        );
-        expect(find.byType(BackdropFilter), findsNothing);
-        expect(
-          find.byKey(const ValueKey<String>('liquid_glass_optical_rim')),
-          findsOneWidget,
-        );
-
-        // none -> zero BackdropFilter, zero optical rim
-        await tester.pumpWidget(
-          _wrapApp(
-            const FlumusicVisualStyleScope(
-              style: FlumusicVisualStyle.standard,
-              child: GlassSurface(
-                useBlur: false,
-                variant: GlassSurfaceVariant.none,
-                child: Text('Standard Content'),
-              ),
-            ),
-          ),
-        );
-        expect(find.byType(BackdropFilter), findsNothing);
-        expect(
-          find.byKey(const ValueKey<String>('liquid_glass_optical_rim')),
-          findsNothing,
-        );
-      },
-    );
-
-    testWidgets(
-      'darkSolid, isPowerSaveMode y disableAnimations degradan automáticamente a standard / darkSolid',
-      (WidgetTester tester) async {
-        // 1. darkSolid -> zero BackdropFilter, zero optical rim
-        await tester.pumpWidget(
-          _wrapApp(
-            const FlumusicVisualStyleScope(
-              style: FlumusicVisualStyle.darkSolid,
+              style: FlumusicVisualStyle.normal,
               child: GlassSurface(
                 useBlur: false,
                 variant: GlassSurfaceVariant.regular,
                 showOuterShadow: true,
-                child: Text('Dark Solid'),
+                child: Text('Normal Surface'),
               ),
             ),
           ),
@@ -267,11 +213,11 @@ void main() {
           findsNothing,
         );
 
-        // 2. isPowerSaveMode -> always degrades to darkSolid
+        // 2. isPowerSaveMode -> always degrades to normal
         await tester.pumpWidget(
           _wrapApp(
             const FlumusicVisualStyleScope(
-              style: FlumusicVisualStyle.ultra,
+              style: FlumusicVisualStyle.liquidGlass,
               child: GlassSurface(
                 useBlur: false,
                 variant: GlassSurfaceVariant.regular,
@@ -287,7 +233,7 @@ void main() {
           findsNothing,
         );
 
-        // 3. disableAnimations: ultra degrades to standard (clear drops BackdropFilter, keeps lightweight optical rim)
+        // 3. disableAnimations -> degrades liquidGlass cleanly to normal
         await tester.pumpWidget(
           MaterialApp(
             theme: FlumusicTheme.dark(),
@@ -295,15 +241,11 @@ void main() {
               data: MediaQueryData(disableAnimations: true),
               child: Scaffold(
                 body: FlumusicVisualStyleScope(
-                  style: FlumusicVisualStyle.ultra,
-                  child: Column(
-                    children: <Widget>[
-                      GlassSurface(
-                        useBlur: false,
-                        variant: GlassSurfaceVariant.clear,
-                        child: Text('Degraded Clear'),
-                      ),
-                    ],
+                  style: FlumusicVisualStyle.liquidGlass,
+                  child: GlassSurface(
+                    useBlur: false,
+                    variant: GlassSurfaceVariant.regular,
+                    child: Text('Reduced Motion'),
                   ),
                 ),
               ),
@@ -313,36 +255,15 @@ void main() {
         expect(find.byType(BackdropFilter), findsNothing);
         expect(
           find.byKey(const ValueKey<String>('liquid_glass_optical_rim')),
-          findsOneWidget,
+          findsNothing,
         );
-
-        // 4. disableAnimations: standard degrades to darkSolid (zero BackdropFilter even on regular)
-        await tester.pumpWidget(
-          MaterialApp(
-            theme: FlumusicTheme.dark(),
-            home: const MediaQuery(
-              data: MediaQueryData(disableAnimations: true),
-              child: Scaffold(
-                body: FlumusicVisualStyleScope(
-                  style: FlumusicVisualStyle.standard,
-                  child: GlassSurface(
-                    useBlur: false,
-                    variant: GlassSurfaceVariant.regular,
-                    child: Text('Degraded Standard'),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        );
-        expect(find.byType(BackdropFilter), findsNothing);
       },
     );
   });
 
-  group('Anti-efecto caja en Home, scroll edge fade en AppShell y selector 3 modos en Ajustes', () {
+  group('Anti-efecto caja en Home, jerarquía limpia en NowPlaying y selector 2 modos en Ajustes', () {
     testWidgets(
-      'MiniPlayer y dock usan regular, NowPlayingScreen usa clear, HomeScreen elimina cajas de cristal y AppShell incluye scroll edge fade',
+      'MiniPlayer y dock usan regular, NowPlayingScreen limita cristal a la píldora media y soporta fondos Cuadrado/Rotativo, HomeScreen sin cajas de cristal',
       (WidgetTester tester) async {
         // 1. MiniPlayer -> regular + outer shadow
         await tester.pumpWidget(
@@ -362,7 +283,7 @@ void main() {
         expect(miniGlass.borderRadius, 26.0);
         expect(find.byType(BackdropFilter), findsOneWidget);
 
-        // 2. AppShell -> floating pill bottom dock (radius 28, margin) + scroll edge fade
+        // 2. AppShell -> floating pill bottom dock + scroll edge fade
         await tester.pumpWidget(
           _wrapApp(
             const AppShell(),
@@ -392,15 +313,16 @@ void main() {
           findsOneWidget,
         );
 
-        // 3. NowPlayingScreen -> clear pills with useLiquidBackdrop: true (BackdropFilter in Ultra, omitted in Standard)
-        //    and Play/Pause + Previous/Next remain clean circle-free glyphs with soft shadows.
+        // 3. NowPlayingScreen -> only 1 GlassSurface (media switcher), clean buttons,
+        //    supports both Rotating (Apple Music) and Square backgrounds.
         await tester.pumpWidget(
           _wrapApp(
             FlumusicVisualStyleScope(
-              style: FlumusicVisualStyle.ultra,
+              style: FlumusicVisualStyle.liquidGlass,
               child: NowPlayingScreen(
                 playbackState: _playback(),
                 ambientPalette: AlbumPalette.fallback,
+                backgroundStyle: PlayerBackgroundStyle.rotating,
                 onSwitchMediaMode: (_) {},
                 onPlayPause: () {},
               ),
@@ -408,20 +330,34 @@ void main() {
             withScaffold: false,
           ),
         );
-        for (final String keyName in const <String>[
-          'now_playing_close_glass_button',
-          'now_playing_media_mode_toggle',
-          'now_playing_quality_badge',
-          'now_playing_more_glass_button',
-          'now_playing_lyrics_glass_surface',
-          'now_playing_queue_glass_surface',
-        ]) {
-          final GlassSurface pill = tester.widget<GlassSurface>(
-            find.byKey(ValueKey<String>(keyName)),
-          );
-          expect(pill.resolvedVariant, GlassSurfaceVariant.clear, reason: keyName);
-          expect(pill.useLiquidBackdrop, isTrue, reason: keyName);
-        }
+        final GlassSurface mediaPill = tester.widget<GlassSurface>(
+          find.byKey(const ValueKey<String>('now_playing_media_mode_toggle')),
+        );
+        expect(mediaPill.resolvedVariant, GlassSurfaceVariant.clear);
+        expect(find.byType(GlassSurface), findsOneWidget);
+        expect(find.byType(BackdropFilter), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey<String>('dynamic_artwork_background_active')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(
+              const ValueKey<String>('dynamic_artwork_repaint_boundary'),
+            ),
+            matching: find.byType(OverflowBox),
+          ),
+          findsNWidgets(3),
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(
+              const ValueKey<String>('dynamic_artwork_repaint_boundary'),
+            ),
+            matching: find.byType(Opacity),
+          ),
+          findsNothing,
+        );
         expect(
           find.descendant(
             of: find.byKey(const ValueKey<String>('now_playing_play_pause_button')),
@@ -429,29 +365,16 @@ void main() {
           ),
           findsNothing,
         );
-        final Icon prevIcon = tester.widget<Icon>(
-          find.descendant(
-            of: find.byTooltip('Previous'),
-            matching: find.byType(Icon),
-          ),
-        );
-        final Icon nextIcon = tester.widget<Icon>(
-          find.descendant(
-            of: find.byTooltip('Next'),
-            matching: find.byType(Icon),
-          ),
-        );
-        expect(prevIcon.shadows, isNotEmpty);
-        expect(nextIcon.shadows, isNotEmpty);
-        expect(find.byType(BackdropFilter), findsWidgets);
 
+        // Switch NowPlayingScreen to Normal visual style + Square background:
         await tester.pumpWidget(
           _wrapApp(
             FlumusicVisualStyleScope(
-              style: FlumusicVisualStyle.standard,
+              style: FlumusicVisualStyle.normal,
               child: NowPlayingScreen(
                 playbackState: _playback(),
                 ambientPalette: AlbumPalette.fallback,
+                backgroundStyle: PlayerBackgroundStyle.square,
                 onSwitchMediaMode: (_) {},
                 onPlayPause: () {},
               ),
@@ -460,6 +383,10 @@ void main() {
           ),
         );
         expect(find.byType(BackdropFilter), findsNothing);
+        expect(
+          find.byKey(const ValueKey<String>('dynamic_artwork_background_static')),
+          findsOneWidget,
+        );
 
         // 4. HomeScreen -> ZERO GlassSurface and ZERO BackdropFilter (anti-efecto caja)
         await tester.pumpWidget(
@@ -478,16 +405,19 @@ void main() {
     );
 
     testWidgets(
-      'SettingsScreen expone los 3 modos de Estilo visual y las atribuciones de diseño y Liquid Glass',
+      'SettingsScreen expone solo 2 modos de Estilo visual (Normal / Liquid Glass), 2 fondos y las atribuciones',
       (WidgetTester tester) async {
         final List<FlumusicVisualStyle> changes = <FlumusicVisualStyle>[];
+        final List<PlayerBackgroundStyle> bgChanges = <PlayerBackgroundStyle>[];
 
         await tester.pumpWidget(
           _wrapApp(
             SettingsScreen(
               state: FlumusicViewState.active,
-              initialVisualStyle: FlumusicVisualStyle.ultra,
+              initialVisualStyle: FlumusicVisualStyle.liquidGlass,
+              initialPlayerBackgroundStyle: PlayerBackgroundStyle.rotating,
               onVisualStyleChanged: changes.add,
+              onPlayerBackgroundStyleChanged: bgChanges.add,
             ),
             withScaffold: false,
           ),
@@ -502,30 +432,43 @@ void main() {
 
         await tester.tap(visualRow);
         await tester.pumpAndSettle();
+        expect(find.text('Normal'), findsOneWidget);
+        expect(find.text('Liquid Glass'), findsWidgets);
+        expect(find.textContaining('Motion Blur'), findsNothing);
+        expect(find.textContaining('Estándar · Blur ligero'), findsNothing);
+
         await tester.tap(
-          find.byKey(const ValueKey<String>('settings_visual_style_standard')),
+          find.byKey(const ValueKey<String>('settings_visual_style_normal')),
         );
         await tester.pumpAndSettle();
 
         await tester.tap(visualRow);
         await tester.pumpAndSettle();
         await tester.tap(
-          find.byKey(const ValueKey<String>('settings_visual_style_dark_solid')),
-        );
-        await tester.pumpAndSettle();
-
-        await tester.tap(visualRow);
-        await tester.pumpAndSettle();
-        await tester.tap(
-          find.byKey(const ValueKey<String>('settings_visual_style_ultra')),
+          find.byKey(const ValueKey<String>('settings_visual_style_liquid_glass')),
         );
         await tester.pumpAndSettle();
 
         expect(changes, <FlumusicVisualStyle>[
-          FlumusicVisualStyle.standard,
-          FlumusicVisualStyle.darkSolid,
-          FlumusicVisualStyle.ultra,
+          FlumusicVisualStyle.normal,
+          FlumusicVisualStyle.liquidGlass,
         ]);
+
+        final Finder bgRow = find.byKey(
+          const ValueKey<String>('settings_lyrics_bg_row'),
+        );
+        await tester.scrollUntilVisible(bgRow, 200.0);
+        await tester.ensureVisible(bgRow);
+        await tester.pumpAndSettle();
+        await tester.tap(bgRow);
+        await tester.pumpAndSettle();
+        expect(find.text('Cuadrado'), findsOneWidget);
+        expect(find.text('Rotativo (Apple Music)'), findsWidgets);
+        await tester.tap(
+          find.byKey(const ValueKey<String>('settings_player_bg_square')),
+        );
+        await tester.pumpAndSettle();
+        expect(bgChanges, <PlayerBackgroundStyle>[PlayerBackgroundStyle.square]);
 
         final Finder creditsRow = find.byKey(
           const ValueKey<String>('settings_credits_row'),

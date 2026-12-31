@@ -128,7 +128,9 @@ class MiniPlayer extends StatelessWidget {
                                   isPowerSaveMode: isPowerSaveMode,
                                   style: FlumusicTypography.titleMd.copyWith(
                                     fontSize: 14.5,
-                                    height: 1.25,
+                                    height: 1.24,
+                                    fontWeight: FontWeight.w600,
+                                    letterSpacing: -0.15,
                                     color: FlumusicColors.onSurface,
                                   ),
                                 ),
@@ -140,7 +142,7 @@ class MiniPlayer extends StatelessWidget {
                                   style: FlumusicTypography.bodySm.copyWith(
                                     fontSize: 12.5,
                                     color: FlumusicColors.onSurface
-                                        .withValues(alpha: 0.68),
+                                        .withValues(alpha: 0.74),
                                   ),
                                 ),
                               ],
@@ -195,44 +197,47 @@ class MiniPlayer extends StatelessWidget {
                       ),
                     ),
                     Positioned(
-                      left: 18,
-                      right: 18,
-                      bottom: 0,
+                      left: 20,
+                      right: 20,
+                      bottom: 2,
                       child: RepaintBoundary(
-                        child: positionMsListenable != null
-                            ? ValueListenableBuilder<int>(
-                                valueListenable: positionMsListenable!,
-                                builder: (
-                                  BuildContext context,
-                                  int positionMs,
-                                  _,
-                                ) {
-                                  return LinearProgressIndicator(
-                                    value: _progressValueFor(positionMs),
-                                    minHeight: 2.0,
-                                    valueColor: AlwaysStoppedAnimation<Color>(
-                                      progressColor,
-                                    ),
-                                    backgroundColor:
-                                        FlumusicColors.onSurface.withValues(
-                                      alpha: 0.09,
-                                    ),
-                                  );
-                                },
-                              )
-                            : LinearProgressIndicator(
-                                value: _progressValueFor(
-                                  playbackState.positionMs.toInt(),
+                        child: ClipRRect(
+                          borderRadius: FlumusicRadius.fullRadius,
+                          child: positionMsListenable != null
+                              ? ValueListenableBuilder<int>(
+                                  valueListenable: positionMsListenable!,
+                                  builder: (
+                                    BuildContext context,
+                                    int positionMs,
+                                    _,
+                                  ) {
+                                    return LinearProgressIndicator(
+                                      value: _progressValueFor(positionMs),
+                                      minHeight: 2.0,
+                                      valueColor: AlwaysStoppedAnimation<Color>(
+                                        progressColor,
+                                      ),
+                                      backgroundColor:
+                                          FlumusicColors.onSurface.withValues(
+                                        alpha: 0.12,
+                                      ),
+                                    );
+                                  },
+                                )
+                              : LinearProgressIndicator(
+                                  value: _progressValueFor(
+                                    playbackState.positionMs.toInt(),
+                                  ),
+                                  minHeight: 2.0,
+                                  valueColor: AlwaysStoppedAnimation<Color>(
+                                    progressColor,
+                                  ),
+                                  backgroundColor:
+                                      FlumusicColors.onSurface.withValues(
+                                    alpha: 0.12,
+                                  ),
                                 ),
-                                minHeight: 2.0,
-                                valueColor: AlwaysStoppedAnimation<Color>(
-                                  progressColor,
-                                ),
-                                backgroundColor:
-                                    FlumusicColors.onSurface.withValues(
-                                  alpha: 0.09,
-                                ),
-                              ),
+                        ),
                       ),
                     ),
                   ],

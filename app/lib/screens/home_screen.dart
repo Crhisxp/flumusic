@@ -361,29 +361,30 @@ class _HomeHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final bool isDarkSolid =
-        FlumusicVisualStyleScope.of(context) == FlumusicVisualStyle.darkSolid ||
-            isPowerSaveMode;
     return Row(
       children: <Widget>[
-        const Expanded(
+        Expanded(
           child: Text(
             'Flumusic',
-            style: FlumusicTypography.headlineLg,
+            style: FlumusicTypography.headlineLg.copyWith(
+              fontSize: 26.0,
+              letterSpacing: -0.45,
+            ),
           ),
         ),
         LivelyPressButton(
           isPowerSaveMode: isPowerSaveMode,
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: FlumusicColors.surfaceContainerLow.withValues(
-                alpha: isDarkSolid ? 0.92 : 0.62,
-              ),
-            ),
+          child: SizedBox(
+            width: 44.0,
+            height: 44.0,
             child: IconButton(
-              icon: const Icon(CupertinoIcons.settings),
+              icon: Icon(
+                CupertinoIcons.settings,
+                size: 22.0,
+                color: FlumusicColors.onSurface.withValues(alpha: 0.86),
+              ),
               tooltip: 'Settings',
+              padding: EdgeInsets.zero,
               onPressed: onSettingsPressed,
             ),
           ),
@@ -410,13 +411,13 @@ class _QuickResumeCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final bool isDarkSolid =
-        FlumusicVisualStyleScope.of(context) == FlumusicVisualStyle.darkSolid ||
+    final bool isNormal =
+        FlumusicVisualStyleScope.of(context) == FlumusicVisualStyle.normal ||
             isPowerSaveMode;
     final BorderRadius radius = FlumusicRadius.lgRadius;
     return Material(
       color: FlumusicColors.surfaceContainerLow.withValues(
-        alpha: isDarkSolid ? 0.94 : 0.62,
+        alpha: isNormal ? 0.94 : 0.68,
       ),
       borderRadius: radius,
       clipBehavior: Clip.antiAlias,
@@ -475,17 +476,18 @@ class _QuickResumeCard extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: FlumusicSpacing.sm),
-              ClipOval(
-                child: ColoredBox(
-                  color: FlumusicColors.primary.withValues(alpha: 0.94),
-                  child: const SizedBox(
-                    width: 40.0,
-                    height: 40.0,
-                    child: Icon(
-                      CupertinoIcons.play_fill,
-                      color: FlumusicColors.onPrimary,
-                      size: 18.0,
-                    ),
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: FlumusicColors.onSurface.withValues(alpha: 0.12),
+                ),
+                child: const SizedBox(
+                  width: 36.0,
+                  height: 36.0,
+                  child: Icon(
+                    CupertinoIcons.play_fill,
+                    color: FlumusicColors.onSurface,
+                    size: 16.0,
                   ),
                 ),
               ),
@@ -625,9 +627,6 @@ class _RecentlyPlayedSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final bool isDarkSolid =
-        FlumusicVisualStyleScope.of(context) == FlumusicVisualStyle.darkSolid ||
-            isPowerSaveMode;
     final int columnCount =
         (tracks.length + _rowsPerColumn - 1) ~/ _rowsPerColumn;
     final int visibleRows =
@@ -647,46 +646,24 @@ class _RecentlyPlayedSection extends StatelessWidget {
               ),
             ),
             const SizedBox(width: FlumusicSpacing.sm),
-            LivelyPressButton(
-              isPowerSaveMode: isPowerSaveMode,
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: FlumusicColors.surfaceContainer.withValues(
-                    alpha: isDarkSolid ? 0.95 : 0.68,
-                  ),
-                  borderRadius: BorderRadius.circular(FlumusicRadius.full),
+            Material(
+              type: MaterialType.transparency,
+              child: InkWell(
+                key: const ValueKey<String>(
+                  'home_recently_played_play_all',
                 ),
-                child: Material(
-                  type: MaterialType.transparency,
-                  child: InkWell(
-                    key: const ValueKey<String>(
-                      'home_recently_played_play_all',
-                    ),
-                    borderRadius: BorderRadius.circular(FlumusicRadius.full),
-                    onTap: onPlayAll,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12.0,
-                        vertical: 7.0,
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          const Icon(
-                            CupertinoIcons.play_fill,
-                            size: 16.0,
-                            color: FlumusicColors.onSurface,
-                          ),
-                          const SizedBox(width: 4.0),
-                          Text(
-                            'Reproducir todo',
-                            style: FlumusicTypography.labelSm.copyWith(
-                              color: FlumusicColors.onSurface,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ],
-                      ),
+                borderRadius: FlumusicRadius.smRadius,
+                onTap: onPlayAll,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: FlumusicSpacing.sm,
+                    vertical: 6.0,
+                  ),
+                  child: Text(
+                    'Reproducir todo',
+                    style: FlumusicTypography.labelMd.copyWith(
+                      color: FlumusicColors.accent,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
                 ),
@@ -778,14 +755,10 @@ class _RecentlyPlayedCompactRow extends StatelessWidget {
   String _subtitleForTrack() {
     final String artist = track.artist.trim();
     final String? album = track.album?.trim();
-    final String duration = _formatDuration(track.durationMs);
     if (album != null &&
         album.isNotEmpty &&
         album.toLowerCase() != track.title.trim().toLowerCase()) {
       return '$artist · $album';
-    }
-    if (duration.isNotEmpty) {
-      return '$artist · $duration';
     }
     return artist;
   }
@@ -1081,20 +1054,23 @@ class _HomeMoodsRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final bool isDarkSolid =
-        FlumusicVisualStyleScope.of(context) == FlumusicVisualStyle.darkSolid ||
+    final bool isNormal =
+        FlumusicVisualStyleScope.of(context) == FlumusicVisualStyle.normal ||
             isPowerSaveMode;
     return Column(
       key: const ValueKey<String>('home_moods_and_genres_section'),
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        const Text(
+        Text(
           'Estados de ánimo y géneros',
-          style: FlumusicTypography.headlineMd,
+          style: FlumusicTypography.titleMd.copyWith(
+            fontSize: 14.5,
+            color: FlumusicColors.onSurfaceVariant,
+          ),
         ),
-        const SizedBox(height: FlumusicSpacing.sm + 4.0),
+        const SizedBox(height: FlumusicSpacing.sm),
         SizedBox(
-          height: 38.0,
+          height: 36.0,
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
             itemCount: kHomeMoodChips.length,
@@ -1107,7 +1083,7 @@ class _HomeMoodsRow extends StatelessWidget {
               return DecoratedBox(
                 decoration: BoxDecoration(
                   color: FlumusicColors.surfaceContainerLow.withValues(
-                    alpha: isDarkSolid ? 0.94 : 0.72,
+                    alpha: isNormal ? 0.94 : 0.72,
                   ),
                   borderRadius: radius,
                 ),

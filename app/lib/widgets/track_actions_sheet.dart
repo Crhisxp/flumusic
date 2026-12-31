@@ -100,7 +100,10 @@ class TrackActionsSheet extends StatelessWidget {
         child: GlassSurface(
           borderRadius: FlumusicRadius.xl,
           useBlur: false,
+          variant: GlassSurfaceVariant.regular,
+          showOuterShadow: true,
           isPowerSaveMode: isPowerSaveMode,
+          backgroundColor: FlumusicColors.surfaceContainer,
           padding: const EdgeInsets.only(
             top: FlumusicSpacing.smMd,
             bottom: FlumusicSpacing.sm,
