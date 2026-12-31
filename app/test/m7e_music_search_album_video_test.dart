@@ -1,5 +1,7 @@
 import 'dart:async';
 
+// ignore: deprecated_member_use
+import 'package:flutter/cupertino.dart' show CupertinoIcons;
 import 'package:flumusic/screens/album_screen.dart';
 import 'package:flumusic/screens/app_shell.dart';
 import 'package:flumusic/screens/artist_screen.dart';
@@ -971,7 +973,7 @@ void main() {
       await tester.pumpAndSettle();
       ratio = tester.widget<AspectRatio>(find.byType(AspectRatio));
       expect(ratio.aspectRatio, closeTo(16.0 / 9.0, 0.001));
-      expect(find.byIcon(Icons.videocam_rounded), findsOneWidget);
+      expect(find.byIcon(CupertinoIcons.videocam_fill), findsOneWidget);
 
       // Render standalone notice state in a fresh root widget.
       await tester.pumpWidget(const SizedBox.shrink());

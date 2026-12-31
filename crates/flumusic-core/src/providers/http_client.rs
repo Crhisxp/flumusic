@@ -82,21 +82,24 @@ impl RustlsHttpClient {
     ) -> Result<RawHttpResponse, PlaybackError> {
         let connect_ms = request.connect_timeout_ms.max(1);
         let read_ms = request.read_timeout_ms.max(1);
-        let temp_agent;
-        let agent =
-            if connect_ms == DEFAULT_CONNECT_TIMEOUT_MS && read_ms == DEFAULT_READ_TIMEOUT_MS {
-                match request.ip_mode {
-                    IpMode::Auto => self.auto_agent.as_ref(),
-                    IpMode::ForceIpv4 => self.ipv4_agent.as_ref(),
-                }
-            } else {
-                temp_agent = build_agent(request.ip_mode, connect_ms, read_ms);
-                &temp_agent
-            };
+        let agent = match request.ip_mode {
+            IpMode::Auto => self.auto_agent.as_ref(),
+            IpMode::ForceIpv4 => self.ipv4_agent.as_ref(),
+        };
+        let custom_timeouts =
+            connect_ms != DEFAULT_CONNECT_TIMEOUT_MS || read_ms != DEFAULT_READ_TIMEOUT_MS;
 
         let response = match method {
             HttpMethod::Get => {
                 let mut builder = agent.get(&request.url);
+                if custom_timeouts {
+                    builder = builder
+                        .config()
+                        .timeout_connect(Some(Duration::from_millis(connect_ms)))
+                        .timeout_recv_response(Some(Duration::from_millis(read_ms)))
+                        .timeout_recv_body(Some(Duration::from_millis(read_ms)))
+                        .build();
+                }
                 for (name, value) in &request.headers {
                     builder = builder.header(name.as_str(), value.as_str());
                 }
@@ -106,6 +109,14 @@ impl RustlsHttpClient {
             }
             HttpMethod::Post => {
                 let mut builder = agent.post(&request.url);
+                if custom_timeouts {
+                    builder = builder
+                        .config()
+                        .timeout_connect(Some(Duration::from_millis(connect_ms)))
+                        .timeout_recv_response(Some(Duration::from_millis(read_ms)))
+                        .timeout_recv_body(Some(Duration::from_millis(read_ms)))
+                        .build();
+                }
                 for (name, value) in &request.headers {
                     builder = builder.header(name.as_str(), value.as_str());
                 }
@@ -790,5 +801,79 @@ mod tests {
             assert!(req1.starts_with("GET /part1 HTTP/1.1"));
             assert!(req2.starts_with("GET /part2 HTTP/1.1"));
         }
+    }
+
+    #[test]
+    fn patch2_custom_timeouts_reuse_keep_alive_connection_pool() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        fn read_one_http_request(stream: &mut std::net::TcpStream) -> Option<String> {
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 512];
+            loop {
+                let n = stream.read(&mut chunk).ok()?;
+                if n == 0 {
+                    return None;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            Some(String::from_utf8_lossy(&buf).into_owned())
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind 127.0.0.1:0");
+        let addr = listener.local_addr().expect("local addr");
+        let accept_count = Arc::new(AtomicUsize::new(0));
+        let accept_count_srv = Arc::clone(&accept_count);
+
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept first keep-alive conn");
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
+            accept_count_srv.fetch_add(1, Ordering::SeqCst);
+
+            let req1 = read_one_http_request(&mut stream).expect("read req1");
+            let resp1 = "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\none";
+            stream.write_all(resp1.as_bytes()).expect("write resp1");
+            stream.flush().expect("flush resp1");
+
+            let req2 = read_one_http_request(&mut stream);
+            if req2.is_some() {
+                let resp2 = "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\ntwo";
+                let _ = stream.write_all(resp2.as_bytes());
+                let _ = stream.flush();
+            } else {
+                // Accept fallback second socket so client doesn't block forever when pool is broken.
+                if let Ok((mut s2, _)) = listener.accept() {
+                    accept_count_srv.fetch_add(1, Ordering::SeqCst);
+                    let _ = read_one_http_request(&mut s2);
+                    let resp2 =
+                        "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\ntwo";
+                    let _ = s2.write_all(resp2.as_bytes());
+                    let _ = s2.flush();
+                }
+            }
+            (req1, req2)
+        });
+
+        let client = RustlsHttpClient::new();
+        let r1 = client
+            .get(&HttpRequest::get(format!("http://{addr}/search")).with_timeouts(3_500, 4_000))
+            .expect("first custom-timeout request succeeds");
+        let r2 = client
+            .get(&HttpRequest::get(format!("http://{addr}/home")).with_timeouts(2_500, 4_500))
+            .expect("second custom-timeout request succeeds");
+
+        let (req1, req2) = handle.join().expect("server thread");
+        assert_eq!(r1.body, "one");
+        assert_eq!(r2.body, "two");
+        assert!(req1.starts_with("GET /search HTTP/1.1"));
+        assert!(
+            req2.is_some(),
+            "second request with custom timeout MUST reuse pooled keep-alive socket"
+        );
+        assert_eq!(accept_count.load(Ordering::SeqCst), 1);
     }
 }

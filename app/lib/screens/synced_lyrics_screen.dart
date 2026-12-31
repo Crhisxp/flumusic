@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:ui' as ui show LineMetrics;
 
+// ignore: deprecated_member_use
+import 'package:flutter/cupertino.dart' show CupertinoIcons;
 import 'package:flutter/foundation.dart' show ValueListenable;
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -1449,7 +1451,7 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
           onVerticalDragEnd: (DragEndDetails details) =>
               _handleHeaderVerticalDragEnd(context, details),
           child: FlumusicEmptyState(
-            icon: Icons.lyrics_outlined,
+            icon: CupertinoIcons.quote_bubble,
             title: 'No synced lyrics available',
             subtitle: 'Synchronized lyrics are not available for this track.',
             actionLabel: 'Back to Player',
@@ -1481,7 +1483,7 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
             onVerticalDragEnd: (DragEndDetails details) =>
                 _handleHeaderVerticalDragEnd(context, details),
             child: FlumusicEmptyState(
-              icon: Icons.lyrics_outlined,
+              icon: CupertinoIcons.quote_bubble,
               title: 'No synced lyrics available',
               subtitle: 'Synchronized lyrics are not available for this track.',
               actionLabel: 'Back to Player',
@@ -1543,10 +1545,10 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
                     begin: Alignment.topCenter,
                     end: Alignment.bottomCenter,
                     colors: <Color>[
-                      Color(0x00FFFFFF),
-                      Color(0xFFFFFFFF),
-                      Color(0xFFFFFFFF),
-                      Color(0x00FFFFFF),
+                      FlumusicColors.maskTransparent,
+                      FlumusicColors.maskOpaque,
+                      FlumusicColors.maskOpaque,
+                      FlumusicColors.maskTransparent,
                     ],
                     stops: <double>[0.0, 0.08, 0.90, 1.0],
                   ).createShader(bounds);
@@ -1610,10 +1612,10 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
                   begin: Alignment.topCenter,
                   end: Alignment.bottomCenter,
                   colors: <Color>[
-                    Color(0x00FFFFFF),
-                    Color(0xFFFFFFFF),
-                    Color(0xFFFFFFFF),
-                    Color(0x00FFFFFF),
+                    FlumusicColors.maskTransparent,
+                    FlumusicColors.maskOpaque,
+                    FlumusicColors.maskOpaque,
+                    FlumusicColors.maskTransparent,
                   ],
                   stops: <double>[0.0, 0.10, 0.88, 1.0],
                 ).createShader(bounds);
@@ -1717,7 +1719,7 @@ class _SyncResumeButton extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: <Widget>[
                 Icon(
-                  Icons.sync_rounded,
+                  CupertinoIcons.arrow_2_circlepath,
                   size: 16.0,
                   color: accentColor,
                 ),
@@ -1949,7 +1951,7 @@ class _CompactHeader extends StatelessWidget {
                     onPressed: onOpenAppearance,
                     tooltip: 'Apariencia de letras',
                     icon: const Icon(
-                      Icons.more_horiz_rounded,
+                      CupertinoIcons.ellipsis,
                       size: 20.0,
                       color: FlumusicColors.onSurface,
                     ),
@@ -2008,7 +2010,7 @@ class _HeaderArtwork extends StatelessWidget {
         border: Border.all(color: FlumusicColors.glassBorder),
       ),
       child: const Icon(
-        Icons.music_note_rounded,
+        CupertinoIcons.music_note,
         size: 19.0,
         color: FlumusicColors.onSurfaceVariant,
       ),
@@ -2185,12 +2187,18 @@ class _EnhancedKaraokeSweepLineState extends State<_EnhancedKaraokeSweepLine> {
   Shader _buildSweepShader(Rect bounds, double lineProgress) {
     if (lineProgress <= 0.0) {
       return const LinearGradient(
-        colors: <Color>[Color(0x00FFFFFF), Color(0x00FFFFFF)],
+        colors: <Color>[
+          FlumusicColors.maskTransparent,
+          FlumusicColors.maskTransparent,
+        ],
       ).createShader(bounds);
     }
     if (lineProgress >= 1.0) {
       return const LinearGradient(
-        colors: <Color>[Color(0xFFFFFFFF), Color(0xFFFFFFFF)],
+        colors: <Color>[
+          FlumusicColors.maskOpaque,
+          FlumusicColors.maskOpaque,
+        ],
       ).createShader(bounds);
     }
 
@@ -2201,8 +2209,8 @@ class _EnhancedKaraokeSweepLineState extends State<_EnhancedKaraokeSweepLine> {
       begin: Alignment(start * 2.0 - 1.0, 0.0),
       end: Alignment(end * 2.0 - 1.0, 0.0),
       colors: const <Color>[
-        Color(0xFFFFFFFF),
-        Color(0x00FFFFFF),
+        FlumusicColors.maskOpaque,
+        FlumusicColors.maskTransparent,
       ],
       stops: const <double>[0.0, 1.0],
     ).createShader(bounds);

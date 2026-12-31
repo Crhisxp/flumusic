@@ -1,3 +1,4 @@
+import '../src/rust/api.dart' as rust_api;
 import '../src/rust/third_party/flumusic_core/domain/error.dart';
 
 /// Canonical English UI error messages matching the existing strings in `app/lib/`.
@@ -10,12 +11,13 @@ const String defaultLyricsErrorMessage =
 const String defaultLibraryErrorMessage =
     'Failed to read your local library. Please retry.';
 
-/// Mirrors the 11 variants of Rust `flumusic_core::domain::error::PlaybackError`.
-///
-/// The generated FRB binding (`error.dart`) currently exposes `PlaybackError` as
-/// an opaque `RustOpaqueInterface`, so Dart cannot destructure variants directly
-/// without regenerating Rust FFI bindings.
+/// Mirrors Rust `flumusic_core::domain::error::PlaybackErrorCode` and `PlaybackError`.
 enum PlaybackErrorKind {
+  loginRequired,
+  premiumRequired,
+  ageRestricted,
+  geoBlocked,
+  botCheck,
   networkUnavailable,
   streamExpired,
   sourceResolutionFailed,
@@ -57,6 +59,16 @@ String formatPlaybackErrorKind(
   String? codec,
 }) {
   switch (kind) {
+    case PlaybackErrorKind.loginRequired:
+      return 'Sign in to YouTube Music in Settings to play this track.';
+    case PlaybackErrorKind.premiumRequired:
+      return 'This track requires a YouTube Music Premium subscription.';
+    case PlaybackErrorKind.ageRestricted:
+      return 'This track is age-restricted. Sign in with a verified account to play it.';
+    case PlaybackErrorKind.geoBlocked:
+      return 'This track is not available in your country or region.';
+    case PlaybackErrorKind.botCheck:
+      return 'YouTube requested verification. Wait a moment or sign in via Settings.';
     case PlaybackErrorKind.networkUnavailable:
       return 'No network connection available. Check your internet and try again.';
     case PlaybackErrorKind.streamExpired:
@@ -90,7 +102,62 @@ String formatPlaybackErrorKind(
   }
 }
 
-/// Converts a [PlaybackError] (opaque FRB type) or general thrown error into a
+/// Maps a transparent FFI [PlaybackErrorCode] into [PlaybackErrorKind].
+PlaybackErrorKind mapPlaybackErrorCode(PlaybackErrorCode code) {
+  switch (code) {
+    case PlaybackErrorCode.loginRequired:
+      return PlaybackErrorKind.loginRequired;
+    case PlaybackErrorCode.premiumRequired:
+      return PlaybackErrorKind.premiumRequired;
+    case PlaybackErrorCode.ageRestricted:
+      return PlaybackErrorKind.ageRestricted;
+    case PlaybackErrorCode.geoBlocked:
+      return PlaybackErrorKind.geoBlocked;
+    case PlaybackErrorCode.botCheck:
+      return PlaybackErrorKind.botCheck;
+    case PlaybackErrorCode.rateLimited:
+      return PlaybackErrorKind.rateLimited;
+    case PlaybackErrorCode.streamExpired:
+      return PlaybackErrorKind.streamExpired;
+    case PlaybackErrorCode.networkUnavailable:
+      return PlaybackErrorKind.networkUnavailable;
+    case PlaybackErrorCode.sourceResolutionFailed:
+      return PlaybackErrorKind.sourceResolutionFailed;
+    case PlaybackErrorCode.decodeFailed:
+      return PlaybackErrorKind.decodeFailed;
+    case PlaybackErrorCode.audioOutputUnavailable:
+      return PlaybackErrorKind.audioOutputUnavailable;
+    case PlaybackErrorCode.audioFocusDenied:
+      return PlaybackErrorKind.audioFocusDenied;
+    case PlaybackErrorCode.invalidQueueIndex:
+      return PlaybackErrorKind.invalidQueueIndex;
+    case PlaybackErrorCode.storageFailure:
+      return PlaybackErrorKind.storageFailure;
+    case PlaybackErrorCode.lyricsUnavailable:
+      return PlaybackErrorKind.lyricsUnavailable;
+    case PlaybackErrorCode.internalInvariantViolation:
+      return PlaybackErrorKind.internalInvariantViolation;
+  }
+}
+
+/// Formats a transparent FFI [PlaybackErrorDto] into a clear, actionable UI message.
+String formatPlaybackErrorDto(PlaybackErrorDto dto) {
+  return formatPlaybackErrorKind(
+    mapPlaybackErrorCode(dto.code),
+    retryAfterMs: dto.retryAfterMs?.toInt(),
+    codec: dto.codec,
+  );
+}
+
+PlaybackErrorDto? _tryDescribeOpaquePlaybackError(PlaybackError error) {
+  try {
+    return rust_api.describePlaybackError(error: error);
+  } catch (_) {
+    return null;
+  }
+}
+
+/// Converts a [PlaybackErrorDto], a Rust [PlaybackError], or general thrown error into a
 /// concise, human-readable message suitable for UI display.
 ///
 /// Never returns `Instance of 'PlaybackErrorImpl'` or other opaque object
@@ -103,9 +170,15 @@ String formatPlaybackError(
     return fallback;
   }
 
-  // Never call .toString() on the opaque FRB PlaybackError wrapper, as it
-  // produces "Instance of 'PlaybackErrorImpl'".
+  if (error is PlaybackErrorDto) {
+    return formatPlaybackErrorDto(error);
+  }
+
   if (error is PlaybackError) {
+    final PlaybackErrorDto? dto = _tryDescribeOpaquePlaybackError(error);
+    if (dto != null) {
+      return formatPlaybackErrorDto(dto);
+    }
     return fallback;
   }
 
@@ -178,7 +251,40 @@ String _redactSensitive(String input) {
 }
 
 String? _matchPlaybackErrorText(String text) {
-  final String lower = text.toLowerCase();
+  final String lower = text.replaceAll('\u2019', "'").toLowerCase();
+
+  if (lower.contains('[code:bot]') ||
+      lower.contains('not a bot') ||
+      lower.contains('unusual traffic') ||
+      lower.contains('captcha') ||
+      lower.contains('botcheck')) {
+    return formatPlaybackErrorKind(PlaybackErrorKind.botCheck);
+  }
+  if (lower.contains('[code:age]') ||
+      lower.contains('confirm your age') ||
+      lower.contains('age-restricted') ||
+      lower.contains('age restricted') ||
+      lower.contains('agerestricted')) {
+    return formatPlaybackErrorKind(PlaybackErrorKind.ageRestricted);
+  }
+  if (lower.contains('[code:premium]') ||
+      lower.contains('music premium') ||
+      lower.contains('youtube premium') ||
+      lower.contains('members-only') ||
+      lower.contains('premiumrequired')) {
+    return formatPlaybackErrorKind(PlaybackErrorKind.premiumRequired);
+  }
+  if (lower.contains('[code:geo]') ||
+      lower.contains('not available in your country') ||
+      lower.contains('blocked it in your country') ||
+      lower.contains('geoblocked')) {
+    return formatPlaybackErrorKind(PlaybackErrorKind.geoBlocked);
+  }
+  if (lower.contains('[code:login]') ||
+      lower.contains('login_required') ||
+      lower.contains('loginrequired')) {
+    return formatPlaybackErrorKind(PlaybackErrorKind.loginRequired);
+  }
 
   if (lower.contains('network unavailable') ||
       lower.contains('networkunavailable')) {

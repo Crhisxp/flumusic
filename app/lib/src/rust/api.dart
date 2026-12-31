@@ -8,7 +8,23 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'third_party/flumusic_core/domain/error.dart';
 import 'third_party/flumusic_core/domain/types.dart';
 
-// These functions are ignored because they are not marked as `pub`: `observe_api`
+// These functions are ignored because they are not marked as `pub`: `last_error_slot`, `observe_api`, `parse_clen_from_url`, `record_last_error_dto`
+
+/// Converts an opaque [`PlaybackError`] into a transparent, redacted-safe [`PlaybackErrorDto`]
+/// (`LoginRequired`, `PremiumRequired`, `AgeRestricted`, `GeoBlocked`, `BotCheck`, `RateLimited`,
+/// `StreamExpired`, `NetworkUnavailable`, etc.) without collapsing into a generic error.
+PlaybackErrorDto describePlaybackError({required PlaybackError error}) =>
+    RustLib.instance.api.crateApiDescribePlaybackError(error: error);
+
+/// Returns the most recent typed [`PlaybackErrorDto`] recorded by the FFI runtime, if any.
+PlaybackErrorDto? lastPlaybackErrorInfo() =>
+    RustLib.instance.api.crateApiLastPlaybackErrorInfo();
+
+/// Updates the active `(hl, gl)` content locale propagated to InnerTube `/player` and `/search`.
+Future<void> setContentLocale(
+        {required String languageCode, required String countryCode}) =>
+    RustLib.instance.api.crateApiSetContentLocale(
+        languageCode: languageCode, countryCode: countryCode);
 
 /// Initializes the global runtime with an on-disk SQLite database and default providers.
 Future<void> initRuntime({required String dbPath}) =>
@@ -66,7 +82,8 @@ Future<ArtistDetail> fetchArtistDetail(
         .crateApiFetchArtistDetail(artistName: artistName, browseId: browseId);
 
 /// Searches YouTube Music (`WEB_REMIX`) with filters (`All`, `Songs`, `Artists`, `Albums`, `Videos`)
-/// without holding the runtime mutex across network I/O.
+/// using the runtime's persistent search cache, dynamic `(hl, gl)` locale, and active
+/// `SAPISIDHASH` session cookies without holding the runtime mutex across network I/O.
 Future<MusicSearchResult> searchMusic(
         {required String query, required MusicSearchFilter filter}) =>
     RustLib.instance.api.crateApiSearchMusic(query: query, filter: filter);
@@ -217,13 +234,82 @@ Future<PlaybackState> playTrack({required Track track}) =>
 /// Resolves a playable media stream and clean HTTP headers for platform-native players
 /// (e.g. Android Media3/ExoPlayer) without starting the local Symphonia/AAudio playback worker.
 ///
-/// Releases the global runtime mutex before performing any network I/O.
+/// Checks local downloaded files first (offline-first precedence) and releases the global
+/// runtime mutex before performing any network I/O.
 Future<ResolvedStreamSource> resolveStreamSource(
         {required TrackId trackId,
         required PlaybackMediaMode mode,
         required List<String> excludeClients}) =>
     RustLib.instance.api.crateApiResolveStreamSource(
         trackId: trackId, mode: mode, excludeClients: excludeClients);
+
+/// Returns persisted application preferences (`AppPreferences`).
+Future<AppPreferences> getAppPreferences() =>
+    RustLib.instance.api.crateApiGetAppPreferences();
+
+/// Validates, persists, and applies updated [`AppPreferences`].
+Future<AppPreferences> setAppPreferences({required AppPreferences prefs}) =>
+    RustLib.instance.api.crateApiSetAppPreferences(prefs: prefs);
+
+/// Persists the current queue and scalar `position_ms` snapshot to SQLite.
+Future<void> saveQueueSnapshot({required BigInt positionMs}) =>
+    RustLib.instance.api.crateApiSaveQueueSnapshot(positionMs: positionMs);
+
+/// Updates only the scalar `position_ms` column of the persisted queue snapshot.
+Future<void> updateQueuePositionMs({required BigInt positionMs}) =>
+    RustLib.instance.api.crateApiUpdateQueuePositionMs(positionMs: positionMs);
+
+/// Restores the last persisted queue snapshot from SQLite, if any.
+Future<QueueSnapshot?> restoreQueueSnapshot() =>
+    RustLib.instance.api.crateApiRestoreQueueSnapshot();
+
+/// Returns real local cache and download storage statistics.
+Future<StorageStats> getStorageStats() =>
+    RustLib.instance.api.crateApiGetStorageStats();
+
+/// Clears cached entries for the requested [`CacheClearScope`].
+Future<BigInt> clearCache({required CacheClearScope scope}) =>
+    RustLib.instance.api.crateApiClearCache(scope: scope);
+
+/// Exports the bounded in-memory redacted diagnostic log without cookies, tokens, or signed URLs.
+Future<String> exportRedactedDiagnostics() =>
+    RustLib.instance.api.crateApiExportRedactedDiagnostics();
+
+/// Downloads a track atomically (`.part` -> rename) in bounded 512 KiB chunks for offline playback.
+Future<DownloadedTrackInfo> downloadTrackOffline(
+        {required Track track, required bool isAutoDownload}) =>
+    RustLib.instance.api.crateApiDownloadTrackOffline(
+        track: track, isAutoDownload: isAutoDownload);
+
+/// Cancels an active offline download for `track_id`.
+Future<bool> cancelTrackDownload({required TrackId trackId}) =>
+    RustLib.instance.api.crateApiCancelTrackDownload(trackId: trackId);
+
+/// Deletes a downloaded track from local storage and SQLite metadata.
+Future<bool> deleteDownloadedTrack({required TrackId trackId}) =>
+    RustLib.instance.api.crateApiDeleteDownloadedTrack(trackId: trackId);
+
+/// Lists all offline downloads tracked in SQLite.
+Future<List<DownloadedTrackInfo>> listDownloadedTracks() =>
+    RustLib.instance.api.crateApiListDownloadedTracks();
+
+/// Plans frequency-based smart auto-downloads and LRU evictions under `smart_download_limit_mb`.
+Future<SmartDownloadPlan> planSmartDownloads() =>
+    RustLib.instance.api.crateApiPlanSmartDownloads();
+
+/// Evicts least-recently-played auto-downloaded tracks exceeding `smart_download_limit_mb`.
+Future<BigInt> applySmartDownloadEviction() =>
+    RustLib.instance.api.crateApiApplySmartDownloadEviction();
+
+/// Non-disruptively pre-resolves and caches the native stream URL for the next queued track (`N+1`)
+/// without cancelling the active track or holding the global runtime mutex across network I/O.
+Future<bool> prefetchStreamSource({required TrackId trackId}) =>
+    RustLib.instance.api.crateApiPrefetchStreamSource(trackId: trackId);
+
+/// Cancels any superseded in-flight stream resolutions when the user skips rapidly across tracks
+/// so stale InnerTube cascades abort promptly and release `ResolutionLimiter` slots.
+Future<BigInt> cancelPendingStreamResolutions() =>
+    RustLib.instance.api.crateApiCancelPendingStreamResolutions();
 
 /// Replaces the queue with `tracks` starting at `start_index` and starts playback.
 Future<PlaybackState> playTracks(

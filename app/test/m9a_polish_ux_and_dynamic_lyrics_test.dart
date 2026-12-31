@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+// ignore: deprecated_member_use
+import 'package:flutter/cupertino.dart' show CupertinoIcons;
 import 'package:flumusic/screens/app_shell.dart';
 import 'package:flumusic/screens/home_screen.dart';
 import 'package:flumusic/screens/now_playing_screen.dart';
@@ -606,7 +608,7 @@ void main() {
         expect(find.text('Álbumes'), findsOneWidget);
 
         // Clear text -> filter chips disappear and genres return directly.
-        await tester.tap(find.byIcon(Icons.close_rounded));
+        await tester.tap(find.byIcon(CupertinoIcons.xmark));
         await tester.pump();
 
         expect(
@@ -755,7 +757,7 @@ void main() {
     );
 
     testWidgets(
-      'SettingsScreen expone toggles de Estilo visual (Ultra / Estándar / Sólido oscuro) y Fondo de letras (Dinámico / Estático)',
+      'SettingsScreen expone selector de Estilo visual (Ultra / Estándar / Sólido oscuro) y Fondo de letras (Dinámico / Estático)',
       (WidgetTester tester) async {
         final List<FlumusicVisualStyle> styles = <FlumusicVisualStyle>[];
         final List<bool> dynamicBgValues = <bool>[];
@@ -773,33 +775,38 @@ void main() {
           ),
         );
 
-        final Finder darkSolidFinder = find.byKey(
-          const ValueKey<String>('settings_visual_style_dark_solid'),
+        final Finder visualRow = find.byKey(
+          const ValueKey<String>('settings_visual_style_row'),
         );
-        await tester.scrollUntilVisible(darkSolidFinder, 200.0);
-        await tester.ensureVisible(darkSolidFinder);
+        await tester.scrollUntilVisible(visualRow, 200.0);
+        await tester.ensureVisible(visualRow);
         await tester.pumpAndSettle();
 
         expect(find.text('Estilo visual'), findsOneWidget);
-        expect(find.text('Ultra · Liquid Glass'), findsOneWidget);
+        await tester.tap(visualRow);
+        await tester.pumpAndSettle();
+
+        expect(find.text('Ultra · Liquid Glass'), findsWidgets);
         expect(find.text('Estándar · Blur ligero'), findsOneWidget);
         expect(find.text('Sólido oscuro · Bajo consumo'), findsOneWidget);
 
-        await tester.tap(darkSolidFinder);
-        await tester.pumpAndSettle();
-
-        final Finder staticBgFinder = find.byKey(
-          const ValueKey<String>('settings_lyrics_bg_static'),
+        await tester.tap(
+          find.byKey(const ValueKey<String>('settings_visual_style_dark_solid')),
         );
-        await tester.scrollUntilVisible(staticBgFinder, 200.0);
-        await tester.ensureVisible(staticBgFinder);
         await tester.pumpAndSettle();
 
-        expect(find.text('Fondo de letras'), findsOneWidget);
-        expect(find.text('Dinámico'), findsOneWidget);
-        expect(find.text('Estático'), findsOneWidget);
+        final Finder lyricsBgRow = find.byKey(
+          const ValueKey<String>('settings_lyrics_bg_row'),
+        );
+        await tester.scrollUntilVisible(lyricsBgRow, 200.0);
+        await tester.ensureVisible(lyricsBgRow);
+        await tester.pumpAndSettle();
+        await tester.tap(lyricsBgRow);
+        await tester.pumpAndSettle();
 
-        await tester.tap(staticBgFinder);
+        await tester.tap(
+          find.byKey(const ValueKey<String>('settings_lyrics_bg_static')),
+        );
         await tester.pumpAndSettle();
 
         expect(styles, <FlumusicVisualStyle>[FlumusicVisualStyle.darkSolid]);
@@ -1049,25 +1056,33 @@ void main() {
         expect(controller.visualStyle, FlumusicVisualStyle.ultra);
         expect(controller.dynamicLyricsBackground, isTrue);
 
-        await tester.tap(find.byIcon(Icons.settings_rounded));
+        await tester.tap(find.byIcon(CupertinoIcons.settings));
         await tester.pumpAndSettle();
 
-        final Finder darkSolidFinder = find.byKey(
-          const ValueKey<String>('settings_visual_style_dark_solid'),
+        final Finder visualRow = find.byKey(
+          const ValueKey<String>('settings_visual_style_row'),
         );
-        await tester.scrollUntilVisible(darkSolidFinder, 200.0);
-        await tester.ensureVisible(darkSolidFinder);
+        await tester.scrollUntilVisible(visualRow, 200.0);
+        await tester.ensureVisible(visualRow);
         await tester.pumpAndSettle();
-        await tester.tap(darkSolidFinder);
+        await tester.tap(visualRow);
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('settings_visual_style_dark_solid')),
+        );
         await tester.pumpAndSettle();
 
-        final Finder staticBgFinder = find.byKey(
-          const ValueKey<String>('settings_lyrics_bg_static'),
+        final Finder lyricsBgRow = find.byKey(
+          const ValueKey<String>('settings_lyrics_bg_row'),
         );
-        await tester.scrollUntilVisible(staticBgFinder, 200.0);
-        await tester.ensureVisible(staticBgFinder);
+        await tester.scrollUntilVisible(lyricsBgRow, 200.0);
+        await tester.ensureVisible(lyricsBgRow);
         await tester.pumpAndSettle();
-        await tester.tap(staticBgFinder);
+        await tester.tap(lyricsBgRow);
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('settings_lyrics_bg_static')),
+        );
         await tester.pumpAndSettle();
 
         expect(controller.visualStyle, FlumusicVisualStyle.darkSolid);

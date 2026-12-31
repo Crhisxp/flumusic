@@ -1,6 +1,8 @@
 import 'dart:async';
 
 // ignore: deprecated_member_use
+import 'package:flutter/cupertino.dart' show CupertinoIcons;
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
 import '../state/lyrics_font_service.dart';
@@ -289,7 +291,7 @@ class _LyricsAppearanceSheetState extends State<LyricsAppearanceSheet> {
             tooltip: 'Cerrar',
             onPressed: () => Navigator.of(context).maybePop(),
             icon: const Icon(
-              Icons.close_rounded,
+              CupertinoIcons.xmark,
               color: FlumusicColors.onSurfaceVariant,
               size: 20.0,
             ),
@@ -521,7 +523,7 @@ class _LyricsAppearanceSheetState extends State<LyricsAppearanceSheet> {
                   onPressed: () =>
                       unawaited(fontService.deleteImportedFont(imported.id)),
                   icon: const Icon(
-                    Icons.delete_outline_rounded,
+                    CupertinoIcons.trash,
                     size: 20.0,
                     color: FlumusicColors.onSurfaceVariant,
                   ),
@@ -565,12 +567,12 @@ class _LyricsAppearanceSheetState extends State<LyricsAppearanceSheet> {
           textInputAction: TextInputAction.search,
           decoration: InputDecoration(
             hintText: 'Buscar fuente...',
-            prefixIcon: const Icon(Icons.search_rounded, size: 20.0),
+            prefixIcon: const Icon(CupertinoIcons.search, size: 20.0),
             suffixIcon: _fontSearchQuery.isNotEmpty
                 ? IconButton(
                     tooltip: 'Limpiar búsqueda',
                     onPressed: _clearFontSearch,
-                    icon: const Icon(Icons.clear_rounded, size: 18.0),
+                    icon: const Icon(CupertinoIcons.xmark_circle_fill, size: 18.0),
                   )
                 : null,
             isDense: true,
@@ -596,7 +598,7 @@ class _LyricsAppearanceSheetState extends State<LyricsAppearanceSheet> {
               mainAxisSize: MainAxisSize.min,
               children: <Widget>[
                 const Icon(
-                  Icons.search_off_rounded,
+                  CupertinoIcons.search,
                   size: 28.0,
                   color: FlumusicColors.onSurfaceVariant,
                 ),
@@ -641,7 +643,7 @@ class _LyricsAppearanceSheetState extends State<LyricsAppearanceSheet> {
                   height: 16.0,
                   child: CircularProgressIndicator(strokeWidth: 2.0),
                 )
-              : const Icon(Icons.upload_file_rounded, size: 18.0),
+              : const Icon(CupertinoIcons.arrow_up_doc, size: 18.0),
           label: const Text('Importar fuente (.ttf / .otf)'),
         ),
       ],
@@ -669,27 +671,26 @@ class _FontSelectionTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final BorderRadius radius = FlumusicRadius.baseRadius;
     return Material(
-      type: MaterialType.transparency,
+      color: isSelected
+          ? FlumusicColors.accent.withValues(alpha: 0.12)
+          : FlumusicColors.surfaceContainer.withValues(alpha: 0.65),
+      shape: RoundedRectangleBorder(
+        borderRadius: radius,
+        side: BorderSide(
+          color: isSelected ? FlumusicColors.accent : FlumusicColors.glassBorder,
+          width: isSelected ? 1.4 : 1.0,
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(FlumusicRadius.base),
-        child: Container(
+        borderRadius: radius,
+        child: Padding(
           padding: const EdgeInsets.symmetric(
             horizontal: FlumusicSpacing.md,
-            vertical: FlumusicSpacing.sm + 4.0,
-          ),
-          decoration: BoxDecoration(
-            color: isSelected
-                ? FlumusicColors.accent.withValues(alpha: 0.12)
-                : FlumusicColors.surfaceContainer.withValues(alpha: 0.65),
-            borderRadius: BorderRadius.circular(FlumusicRadius.base),
-            border: Border.all(
-              color: isSelected
-                  ? FlumusicColors.accent
-                  : FlumusicColors.glassBorder,
-              width: isSelected ? 1.4 : 1.0,
-            ),
+            vertical: FlumusicSpacing.smMd,
           ),
           child: Row(
             children: <Widget>[
@@ -711,25 +712,23 @@ class _FontSelectionTile extends StatelessWidget {
                         ),
                         if (badge != null) ...<Widget>[
                           const SizedBox(width: FlumusicSpacing.sm),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6.0,
-                              vertical: 2.0,
-                            ),
-                            decoration: BoxDecoration(
+                          ClipRRect(
+                            borderRadius: FlumusicRadius.smRadius,
+                            child: ColoredBox(
                               color: FlumusicColors.obsidian
                                   .withValues(alpha: 0.55),
-                              borderRadius:
-                                  BorderRadius.circular(FlumusicRadius.sm),
-                              border: Border.all(
-                                color: FlumusicColors.glassBorder,
-                              ),
-                            ),
-                            child: Text(
-                              badge!,
-                              style: FlumusicTypography.labelSm.copyWith(
-                                fontSize: 10.0,
-                                color: FlumusicColors.onSurfaceVariant,
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6.0,
+                                  vertical: 2.0,
+                                ),
+                                child: Text(
+                                  badge!,
+                                  style: FlumusicTypography.labelSm.copyWith(
+                                    fontSize: 10.0,
+                                    color: FlumusicColors.onSurfaceVariant,
+                                  ),
+                                ),
                               ),
                             ),
                           ),
@@ -799,7 +798,7 @@ class _CatalogFontTile extends StatelessWidget {
             tooltip: 'Eliminar ${font.displayName}',
             onPressed: onDelete,
             icon: const Icon(
-              Icons.delete_outline_rounded,
+              CupertinoIcons.trash,
               size: 20.0,
               color: FlumusicColors.onSurfaceVariant,
             ),

@@ -80,12 +80,30 @@ pub fn mime_type_for_codec(codec: AudioCodec) -> &'static str {
     }
 }
 
+/// Returns `true` when `url` points to an HLS playlist (`m3u8` / YouTube HLS manifest).
+pub fn is_hls_stream_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    lower.contains(".m3u8")
+        || lower.contains("/manifest/hls_playlist/")
+        || lower.contains("/manifest/hls_variant/")
+}
+
 impl ResolvedStreamSource {
     /// Converts a provider [`StreamSource`] into a [`ResolvedStreamSource`] with a mapped MIME type,
     /// extracted winning InnerTube client, and internal `X-Flumusic-*` headers stripped.
     pub fn from_stream_source(source: StreamSource, duration_ms: u64) -> Self {
         let winning_client = stream_winning_client(&source).map(str::to_string);
-        let mime_type = mime_type_for_codec(source.codec).to_string();
+        let ip_mode = match stream_ip_mode(&source) {
+            IpMode::Auto => IP_MODE_AUTO_VALUE.to_string(),
+            IpMode::ForceIpv4 => IP_MODE_FORCE_IPV4_VALUE.to_string(),
+        };
+        let mime_type = if winning_client.as_deref() == Some("VISIONOS_HLS")
+            || is_hls_stream_url(&source.uri)
+        {
+            "application/x-mpegURL".to_string()
+        } else {
+            mime_type_for_codec(source.codec).to_string()
+        };
         let headers = source
             .headers
             .into_iter()
@@ -105,6 +123,7 @@ impl ResolvedStreamSource {
             duration_ms,
             expires_at_epoch_ms: source.expires_at_epoch_ms,
             winning_client,
+            ip_mode,
         }
     }
 }
@@ -464,6 +483,7 @@ mod tests {
         assert_eq!(resolved.duration_ms, 215_000);
         assert_eq!(resolved.expires_at_epoch_ms, Some(1_800_000_000_000));
         assert_eq!(resolved.winning_client.as_deref(), Some("WEB_REMIX"));
+        assert_eq!(resolved.ip_mode, "force_ipv4");
         assert_eq!(
             resolved.headers,
             vec![
@@ -504,6 +524,7 @@ mod tests {
         assert_eq!(resolved.mime_type, "audio/webm");
         assert_eq!(resolved.duration_ms, 0);
         assert_eq!(resolved.winning_client, None);
+        assert_eq!(resolved.ip_mode, "auto");
         assert_eq!(
             resolved.headers,
             vec![("User-Agent".to_string(), "AndroidVR".to_string())]

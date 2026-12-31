@@ -493,36 +493,32 @@ void main() {
           ),
         );
 
-        final Finder ultraBtn = find.byKey(
-          const ValueKey<String>('settings_visual_style_ultra'),
+        final Finder visualRow = find.byKey(
+          const ValueKey<String>('settings_visual_style_row'),
         );
-        final Finder standardBtn = find.byKey(
-          const ValueKey<String>('settings_visual_style_standard'),
+        await tester.scrollUntilVisible(visualRow, 200.0);
+        await tester.ensureVisible(visualRow);
+        await tester.pumpAndSettle();
+
+        await tester.tap(visualRow);
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('settings_visual_style_standard')),
         );
-        final Finder darkSolidBtn = find.byKey(
-          const ValueKey<String>('settings_visual_style_dark_solid'),
+        await tester.pumpAndSettle();
+
+        await tester.tap(visualRow);
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('settings_visual_style_dark_solid')),
         );
-        await tester.scrollUntilVisible(darkSolidBtn, 200.0);
-        await tester.ensureVisible(darkSolidBtn);
         await tester.pumpAndSettle();
 
-        expect(find.text('Ultra · Liquid Glass'), findsOneWidget);
-        expect(find.text('Estándar · Blur ligero'), findsOneWidget);
-        expect(find.text('Sólido oscuro · Bajo consumo'), findsOneWidget);
-
-        await tester.ensureVisible(standardBtn);
+        await tester.tap(visualRow);
         await tester.pumpAndSettle();
-        await tester.tap(standardBtn);
-        await tester.pumpAndSettle();
-
-        await tester.ensureVisible(darkSolidBtn);
-        await tester.pumpAndSettle();
-        await tester.tap(darkSolidBtn);
-        await tester.pumpAndSettle();
-
-        await tester.ensureVisible(ultraBtn);
-        await tester.pumpAndSettle();
-        await tester.tap(ultraBtn);
+        await tester.tap(
+          find.byKey(const ValueKey<String>('settings_visual_style_ultra')),
+        );
         await tester.pumpAndSettle();
 
         expect(changes, <FlumusicVisualStyle>[
@@ -531,15 +527,22 @@ void main() {
           FlumusicVisualStyle.ultra,
         ]);
 
+        final Finder creditsRow = find.byKey(
+          const ValueKey<String>('settings_credits_row'),
+        );
+        await tester.scrollUntilVisible(creditsRow, 200.0);
+        await tester.ensureVisible(creditsRow);
+        await tester.pumpAndSettle();
+        await tester.tap(creditsRow);
+        await tester.pumpAndSettle();
+
         for (final String credit in const <String>[
-          'dickwu/apple-design-skill (MIT)',
-          'Kyant0/AndroidLiquidGlass (Apache-2.0)',
-          'Clash-Projects/LastWave-Native (GPL-3.0)',
-          'ybouane/liquidglass (MIT)',
+          'apple-design-skill (MIT)',
+          'AndroidLiquidGlass (Apache-2.0)',
+          'LastWave-Native (GPL-3.0)',
+          'liquidglass (MIT)',
         ]) {
-          final Finder creditFinder = find.text(credit);
-          await tester.scrollUntilVisible(creditFinder, 200.0);
-          expect(creditFinder, findsOneWidget);
+          expect(find.textContaining(credit), findsOneWidget);
         }
       },
     );

@@ -215,7 +215,7 @@ class GlassSurface extends StatelessWidget {
         ? backgroundColor!.withValues(alpha: 0.96)
         : FlumusicColors.surfaceContainer.withValues(alpha: 0.96);
     final Color solidBorder = borderColor == FlumusicColors.glassBorder
-        ? const Color(0x18FFFFFF)
+        ? FlumusicColors.glassSpecular.withValues(alpha: 0.09)
         : borderColor;
 
     return Container(
@@ -242,7 +242,7 @@ class GlassSurface extends StatelessWidget {
           alpha: isUltra ? 0.78 : 0.86,
         );
     final Color hairline = borderColor == FlumusicColors.glassBorder
-        ? Color.fromRGBO(255, 255, 255, isUltra ? 0.08 : 0.06)
+        ? FlumusicColors.glassSpecular.withValues(alpha: isUltra ? 0.08 : 0.06)
         : borderColor;
 
     return Container(
@@ -533,13 +533,13 @@ class _ClippedOuterShadowPainter extends CustomPainter {
 
     // 1. Soft ambient lift shadow.
     final Paint ambientPaint = Paint()
-      ..color = Color.fromRGBO(0, 0, 0, isClear ? 0.24 : 0.30)
+      ..color = FlumusicColors.shadowBase.withValues(alpha: isClear ? 0.24 : 0.30)
       ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 12.0);
     canvas.drawRRect(innerRRect.shift(const Offset(0.0, 6.0)), ambientPaint);
 
     // 2. Crisp contact shadow immediately under the glass edge.
     final Paint contactPaint = Paint()
-      ..color = Color.fromRGBO(0, 0, 0, isClear ? 0.18 : 0.24)
+      ..color = FlumusicColors.shadowBase.withValues(alpha: isClear ? 0.18 : 0.24)
       ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3.0);
     canvas.drawRRect(innerRRect.shift(const Offset(0.0, 1.0)), contactPaint);
 
@@ -553,12 +553,12 @@ class _ClippedOuterShadowPainter extends CustomPainter {
   }
 }
 
-/// Paints vitreous directional corner optics for Ultra & Standard Liquid Glass
-/// without `BlendMode.plus` or uniform chalky borders:
-/// 1. Subtle upper sheen (`white 0.08 -> 0.0` over the top `38%`, scaled gently
-///    by `1.0 - glassTintLevel * 0.4` so `Clear` gleams more than `Tinted`).
-/// 2. Directional `0.75 px` corner rim (`0.30` top-left -> `0.03–0.04` along
-///    straight mid-edges -> `0.16` bottom-right Fresnel bounce).
+/// Paints vitreous directional corner optics and subtle internal lens glow
+/// for floating Liquid Glass surfaces (`regular` and `clear`) in a single
+/// lightweight pass (zero extra offscreen layers, safe at 60/120 Hz):
+/// 1. Upper specular sheen scaled smoothly across `Clear <-> Tinted`.
+/// 2. Soft internal convex lens glow (top-left caustics + faint bottom-right bounce).
+/// 3. Directional diagonal `0.5–1 px` specular rim + delicate inner refractive lip.
 class _LiquidGlassOpticalRimPainter extends CustomPainter {
   const _LiquidGlassOpticalRimPainter({
     required this.borderRadius,
@@ -589,11 +589,13 @@ class _LiquidGlassOpticalRimPainter extends CustomPainter {
       rect,
       Radius.circular(clampedRadius),
     );
+    final bool isClear = variant == GlassSurfaceVariant.clear;
+    final double clarityFactor = 1.0 - tintLevel.clamp(0.0, 1.0) * 0.42;
 
     canvas.save();
     canvas.clipRRect(outerRRect);
 
-    // 1. Subtle upper specular sheen (0% -> 38% height, normal blending).
+    // 1. Subtle upper specular sheen (0% -> 38% height).
     final double sheenAlpha = computeGlassUpperSheenAlpha(tintLevel);
     final Rect sheenRect = Rect.fromLTWH(
       0.0,
@@ -606,31 +608,85 @@ class _LiquidGlassOpticalRimPainter extends CustomPainter {
         begin: Alignment.topCenter,
         end: Alignment.bottomCenter,
         colors: <Color>[
-          const Color(0xFFFFFFFF).withValues(alpha: sheenAlpha),
-          const Color(0xFFFFFFFF).withValues(alpha: 0.0),
+          FlumusicColors.glassSpecular.withValues(alpha: sheenAlpha),
+          FlumusicColors.glassSpecular.withValues(alpha: 0.0),
         ],
       ).createShader(sheenRect);
     canvas.drawRect(sheenRect, sheenPaint);
 
-    // 2. Directional corner rim (0.75 px default, normal blending):
-    //    bright top-left catchlight (0.30), whisper-soft straight mid-edges
-    //    (0.03-0.04), subtle bottom-right bounce (0.16).
+    // 2. Internal convex lens glow: soft top-left refraction + subtle bottom-right caustic.
+    final Color lensBase = tintColor != null
+        ? Color.lerp(FlumusicColors.glassSpecular, tintColor!, 0.28)!
+        : FlumusicColors.glassSpecular;
+    final Paint upperLensPaint = Paint()
+      ..shader = RadialGradient(
+        center: const Alignment(-0.58, -1.18),
+        radius: 1.35,
+        colors: <Color>[
+          lensBase.withValues(alpha: (isClear ? 0.11 : 0.085) * clarityFactor),
+          lensBase.withValues(alpha: (isClear ? 0.03 : 0.02) * clarityFactor),
+          lensBase.withValues(alpha: 0.0),
+        ],
+        stops: const <double>[0.0, 0.45, 1.0],
+      ).createShader(rect);
+    canvas.drawRect(rect, upperLensPaint);
+
+    final Paint lowerBouncePaint = Paint()
+      ..shader = RadialGradient(
+        center: const Alignment(0.72, 1.24),
+        radius: 1.05,
+        colors: <Color>[
+          FlumusicColors.glassSpecular.withValues(
+            alpha: (isClear ? 0.06 : 0.045) * clarityFactor,
+          ),
+          FlumusicColors.glassSpecular.withValues(alpha: 0.0),
+        ],
+      ).createShader(rect);
+    canvas.drawRect(rect, lowerBouncePaint);
+
+    // 3. Subtle inner refractive lip (0.5 px) giving curved glass thickness.
+    final double innerInset = (strokeWidth + 0.6).clamp(1.0, 2.0);
+    if (size.width > innerInset * 4 && size.height > innerInset * 4) {
+      final Paint innerLipPaint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 0.5
+        ..shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          stops: const <double>[0.0, 0.35, 0.72, 1.0],
+          colors: <Color>[
+            FlumusicColors.glassSpecular.withValues(alpha: 0.10 * clarityFactor),
+            FlumusicColors.glassSpecular.withValues(alpha: 0.0),
+            FlumusicColors.glassSpecular.withValues(alpha: 0.0),
+            FlumusicColors.glassSpecular.withValues(alpha: 0.05 * clarityFactor),
+          ],
+        ).createShader(rect);
+      canvas.drawRRect(outerRRect.deflate(innerInset), innerLipPaint);
+    }
+
+    // 4. Directional diagonal specular border (0.5–1 px):
+    //    crisp top-left catchlight -> quiet mid-edges -> Fresnel bottom-right bounce.
+    final double clampedStroke = strokeWidth.clamp(0.5, 1.0);
     final Paint rimStrokePaint = Paint()
       ..style = PaintingStyle.stroke
-      ..strokeWidth = strokeWidth
+      ..strokeWidth = clampedStroke
       ..shader = LinearGradient(
         begin: Alignment.topLeft,
         end: Alignment.bottomRight,
-        stops: const <double>[0.0, 0.24, 0.50, 0.78, 1.0],
+        stops: const <double>[0.0, 0.22, 0.50, 0.76, 1.0],
         colors: <Color>[
-          const Color(0xFFFFFFFF).withValues(alpha: 0.30),
-          const Color(0xFFFFFFFF).withValues(alpha: 0.04),
-          const Color(0xFFFFFFFF).withValues(alpha: 0.03),
-          const Color(0xFFFFFFFF).withValues(alpha: 0.04),
-          const Color(0xFFFFFFFF).withValues(alpha: 0.16),
+          FlumusicColors.glassSpecular.withValues(
+            alpha: (isClear ? 0.38 : 0.34) * (0.75 + 0.25 * clarityFactor),
+          ),
+          FlumusicColors.glassSpecular.withValues(alpha: 0.05),
+          FlumusicColors.glassSpecular.withValues(alpha: 0.03),
+          FlumusicColors.glassSpecular.withValues(alpha: 0.05),
+          FlumusicColors.glassSpecular.withValues(
+            alpha: (isClear ? 0.22 : 0.18) * (0.75 + 0.25 * clarityFactor),
+          ),
         ],
       ).createShader(rect);
-    canvas.drawRRect(outerRRect.deflate(strokeWidth * 0.5), rimStrokePaint);
+    canvas.drawRRect(outerRRect.deflate(clampedStroke * 0.5), rimStrokePaint);
 
     canvas.restore();
   }

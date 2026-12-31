@@ -1,4 +1,6 @@
 // ignore: deprecated_member_use
+import 'package:flutter/cupertino.dart' show CupertinoIcons;
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
 import '../src/rust/third_party/flumusic_core/domain/types.dart';
@@ -58,6 +60,8 @@ class HomeScreen extends StatelessWidget {
     this.isPowerSaveMode = false,
     this.quickResumeTrack,
     this.recentlyPlayed = const <Track>[],
+    this.downloadedTracks = const <DownloadedTrackInfo>[],
+    this.isTrackDownloaded,
     this.playlists = const <Playlist>[],
     this.playlistArtworkUrls = const <String, List<String>>{},
     this.homeFeed,
@@ -69,6 +73,7 @@ class HomeScreen extends StatelessWidget {
     this.onOpenSearch,
     this.onMoodTap,
     this.onTrackTap,
+    this.onTrackMenuTap,
     this.onPlayTracks,
     this.onPlayAllRecentlyPlayed,
     this.onCollectionTap,
@@ -80,6 +85,8 @@ class HomeScreen extends StatelessWidget {
   final bool isPowerSaveMode;
   final Track? quickResumeTrack;
   final List<Track> recentlyPlayed;
+  final List<DownloadedTrackInfo> downloadedTracks;
+  final bool Function(TrackId trackId)? isTrackDownloaded;
   final List<Playlist> playlists;
   final Map<String, List<String>> playlistArtworkUrls;
   final HomeFeed? homeFeed;
@@ -91,6 +98,7 @@ class HomeScreen extends StatelessWidget {
   final VoidCallback? onOpenSearch;
   final ValueChanged<String>? onMoodTap;
   final ValueChanged<Track>? onTrackTap;
+  final ValueChanged<Track>? onTrackMenuTap;
   final void Function(List<Track> tracks, int startIndex)? onPlayTracks;
   final ValueChanged<List<Track>>? onPlayAllRecentlyPlayed;
   final ValueChanged<HomePlaylistItem>? onCollectionTap;
@@ -132,7 +140,7 @@ class HomeScreen extends StatelessWidget {
         );
       case FlumusicViewState.empty:
         return FlumusicEmptyState(
-          icon: Icons.library_music_outlined,
+          icon: CupertinoIcons.music_albums,
           title: 'Welcome to Flumusic',
           subtitle:
               'Search for tracks, artists, or albums to start building your library.',
@@ -163,11 +171,44 @@ class HomeScreen extends StatelessWidget {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
+            _HomeMoodsRow(
+              isPowerSaveMode: isPowerSaveMode,
+              onMoodTap: (String mood) {
+                if (onMoodTap != null) {
+                  onMoodTap!(mood);
+                } else {
+                  onOpenSearch?.call();
+                }
+              },
+            ),
+            const SizedBox(height: FlumusicSpacing.lg),
             if (quickResumeTrack != null) ...<Widget>[
               _QuickResumeCard(
                 track: quickResumeTrack!,
                 isPowerSaveMode: isPowerSaveMode,
+                downloaded:
+                    isTrackDownloaded?.call(quickResumeTrack!.id) ?? false,
                 onTap: () => onTrackTap?.call(quickResumeTrack!),
+                onLongPress: onTrackMenuTap == null
+                    ? null
+                    : () => onTrackMenuTap!(quickResumeTrack!),
+              ),
+              const SizedBox(height: FlumusicSpacing.lg),
+            ],
+            if (downloadedTracks.isNotEmpty) ...<Widget>[
+              _OfflineDownloadsShelf(
+                downloads: downloadedTracks,
+                onTrackTap: (int idx) {
+                  final List<Track> tracks = downloadedTracks
+                      .map((DownloadedTrackInfo d) => d.track)
+                      .toList(growable: false);
+                  if (onPlayTracks != null) {
+                    onPlayTracks!(tracks, idx);
+                  } else {
+                    onTrackTap?.call(tracks[idx]);
+                  }
+                },
+                onTrackLongPress: onTrackMenuTap,
               ),
               const SizedBox(height: FlumusicSpacing.lg),
             ],
@@ -175,7 +216,9 @@ class HomeScreen extends StatelessWidget {
               _RecentlyPlayedSection(
                 tracks: uniqueRecent,
                 isPowerSaveMode: isPowerSaveMode,
+                isTrackDownloaded: isTrackDownloaded,
                 onTrackTap: onTrackTap,
+                onTrackLongPress: onTrackMenuTap,
                 onPlayAll: () {
                   if (onPlayAllRecentlyPlayed != null) {
                     onPlayAllRecentlyPlayed!(uniqueRecent);
@@ -192,6 +235,7 @@ class HomeScreen extends StatelessWidget {
               _BasedOnListeningSection(
                 seedTitle: homeFeed!.basedOnSeedTitle,
                 tracks: homeFeed!.basedOnTracks,
+                isTrackDownloaded: isTrackDownloaded,
                 onTrackTap: (int idx) {
                   if (onPlayTracks != null) {
                     onPlayTracks!(homeFeed!.basedOnTracks, idx);
@@ -199,6 +243,7 @@ class HomeScreen extends StatelessWidget {
                     onTrackTap?.call(homeFeed!.basedOnTracks[idx]);
                   }
                 },
+                onTrackLongPress: onTrackMenuTap,
               ),
               const SizedBox(height: FlumusicSpacing.lg),
             ],
@@ -214,20 +259,10 @@ class HomeScreen extends StatelessWidget {
                     onTrackTap?.call(homeFeed!.trendingTracks[idx]);
                   }
                 },
+                onTrackLongPress: onTrackMenuTap,
               ),
               const SizedBox(height: FlumusicSpacing.lg),
             ],
-            _HomeMoodsRow(
-              isPowerSaveMode: isPowerSaveMode,
-              onMoodTap: (String mood) {
-                if (onMoodTap != null) {
-                  onMoodTap!(mood);
-                } else {
-                  onOpenSearch?.call();
-                }
-              },
-            ),
-            const SizedBox(height: FlumusicSpacing.lg),
             if (featuredAlbums.isNotEmpty) ...<Widget>[
               _RecommendedCollectionsSection(
                 sectionKey: const ValueKey<String>(
@@ -256,6 +291,7 @@ class HomeScreen extends StatelessWidget {
               _BasedOnListeningSection(
                 seedTitle: homeFeed!.basedOnSeedTitle,
                 tracks: homeFeed!.basedOnTracks,
+                isTrackDownloaded: isTrackDownloaded,
                 onTrackTap: (int idx) {
                   if (onPlayTracks != null) {
                     onPlayTracks!(homeFeed!.basedOnTracks, idx);
@@ -263,6 +299,7 @@ class HomeScreen extends StatelessWidget {
                     onTrackTap?.call(homeFeed!.basedOnTracks[idx]);
                   }
                 },
+                onTrackLongPress: onTrackMenuTap,
               ),
               const SizedBox(height: FlumusicSpacing.lg),
             ],
@@ -345,7 +382,7 @@ class _HomeHeader extends StatelessWidget {
               ),
             ),
             child: IconButton(
-              icon: const Icon(Icons.settings_rounded),
+              icon: const Icon(CupertinoIcons.settings),
               tooltip: 'Settings',
               onPressed: onSettingsPressed,
             ),
@@ -360,85 +397,207 @@ class _QuickResumeCard extends StatelessWidget {
   const _QuickResumeCard({
     required this.track,
     required this.isPowerSaveMode,
+    this.downloaded = false,
     required this.onTap,
+    this.onLongPress,
   });
 
   final Track track;
   final bool isPowerSaveMode;
+  final bool downloaded;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
 
   @override
   Widget build(BuildContext context) {
     final bool isDarkSolid =
         FlumusicVisualStyleScope.of(context) == FlumusicVisualStyle.darkSolid ||
             isPowerSaveMode;
-    final BorderRadius radius = BorderRadius.circular(FlumusicRadius.lg);
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        borderRadius: radius,
-        color: FlumusicColors.surfaceContainerLow.withValues(
-          alpha: isDarkSolid ? 0.94 : 0.56,
-        ),
+    final BorderRadius radius = FlumusicRadius.lgRadius;
+    return Material(
+      color: FlumusicColors.surfaceContainerLow.withValues(
+        alpha: isDarkSolid ? 0.94 : 0.62,
       ),
-      child: Material(
-        type: MaterialType.transparency,
-        child: InkWell(
-          borderRadius: radius,
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.all(FlumusicSpacing.sm + 4.0),
-            child: Row(
-              children: <Widget>[
-                _ArtworkBox(
-                  artworkUrl: track.artworkUrl,
-                  size: 52.0,
-                  borderRadius: FlumusicRadius.sm + 2.0,
-                ),
-                const SizedBox(width: FlumusicSpacing.md),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Text(
-                        'Quick Resume',
-                        style: FlumusicTypography.labelSm.copyWith(
-                          color: FlumusicColors.onSurfaceVariant,
+      borderRadius: radius,
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        borderRadius: radius,
+        onTap: onTap,
+        onLongPress: onLongPress,
+        child: Padding(
+          padding: const EdgeInsets.all(FlumusicSpacing.smMd),
+          child: Row(
+            children: <Widget>[
+              _ArtworkBox(
+                artworkUrl: track.artworkUrl,
+                size: 52.0,
+                borderRadius: FlumusicRadius.sm + 2.0,
+              ),
+              const SizedBox(width: FlumusicSpacing.md),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      'Quick Resume',
+                      style: FlumusicTypography.labelSm.copyWith(
+                        color: FlumusicColors.onSurfaceVariant,
+                      ),
+                    ),
+                    const SizedBox(height: FlumusicSpacing.xs),
+                    Text(
+                      track.title,
+                      style: FlumusicTypography.titleMd,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    Row(
+                      children: <Widget>[
+                        if (downloaded) ...<Widget>[
+                          const Icon(
+                            CupertinoIcons.arrow_down_circle_fill,
+                            size: 12.0,
+                            color: FlumusicColors.accent,
+                          ),
+                          const SizedBox(width: 4.0),
+                        ],
+                        Expanded(
+                          child: Text(
+                            track.artist,
+                            style: FlumusicTypography.bodySm,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
-                      ),
-                      const SizedBox(height: FlumusicSpacing.xs),
-                      Text(
-                        track.title,
-                        style: FlumusicTypography.titleMd,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      Text(
-                        track.artist,
-                        style: FlumusicTypography.bodySm,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ],
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: FlumusicSpacing.sm),
+              ClipOval(
+                child: ColoredBox(
+                  color: FlumusicColors.primary.withValues(alpha: 0.94),
+                  child: const SizedBox(
+                    width: 40.0,
+                    height: 40.0,
+                    child: Icon(
+                      CupertinoIcons.play_fill,
+                      color: FlumusicColors.onPrimary,
+                      size: 18.0,
+                    ),
                   ),
                 ),
-                const SizedBox(width: FlumusicSpacing.sm),
-                Container(
-                  width: 40.0,
-                  height: 40.0,
-                  decoration: BoxDecoration(
-                    color: FlumusicColors.primary.withValues(alpha: 0.94),
-                    borderRadius: BorderRadius.circular(FlumusicRadius.full),
-                  ),
-                  child: const Icon(
-                    Icons.play_arrow_rounded,
-                    color: FlumusicColors.onPrimary,
-                  ),
-                ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
       ),
+    );
+  }
+}
+
+class _OfflineDownloadsShelf extends StatelessWidget {
+  const _OfflineDownloadsShelf({
+    required this.downloads,
+    required this.onTrackTap,
+    this.onTrackLongPress,
+  });
+
+  final List<DownloadedTrackInfo> downloads;
+  final ValueChanged<int> onTrackTap;
+  final ValueChanged<Track>? onTrackLongPress;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      key: const ValueKey<String>('home_offline_downloads_section'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Row(
+          children: <Widget>[
+            const Expanded(
+              child: Text(
+                'Descargas sin conexión',
+                style: FlumusicTypography.headlineMd,
+              ),
+            ),
+            Text(
+              '${downloads.length}',
+              style: FlumusicTypography.tabular(FlumusicTypography.labelSm)
+                  .copyWith(color: FlumusicColors.muted),
+            ),
+          ],
+        ),
+        const SizedBox(height: FlumusicSpacing.smMd),
+        SizedBox(
+          height: 174.0,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            itemCount: downloads.length,
+            separatorBuilder: (BuildContext context, int index) =>
+                const SizedBox(width: FlumusicSpacing.smMd),
+            itemBuilder: (BuildContext context, int index) {
+              final Track track = downloads[index].track;
+              return SizedBox(
+                width: 124.0,
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: InkWell(
+                    borderRadius: FlumusicRadius.baseRadius,
+                    onTap: () => onTrackTap(index),
+                    onLongPress: onTrackLongPress == null
+                        ? null
+                        : () => onTrackLongPress!(track),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        _ArtworkBox(
+                          artworkUrl: track.artworkUrl,
+                          size: 124.0,
+                          borderRadius: 12.0,
+                        ),
+                        const SizedBox(height: 6.0),
+                        Text(
+                          track.title,
+                          style: FlumusicTypography.titleMd.copyWith(
+                            fontSize: 13.0,
+                            height: 1.2,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        const SizedBox(height: 2.0),
+                        Row(
+                          children: <Widget>[
+                            const Icon(
+                              CupertinoIcons.arrow_down_circle_fill,
+                              size: 12.0,
+                              color: FlumusicColors.accent,
+                            ),
+                            const SizedBox(width: 4.0),
+                            Expanded(
+                              child: Text(
+                                track.artist,
+                                style: FlumusicTypography.bodySm.copyWith(
+                                  fontSize: 11.5,
+                                  color: FlumusicColors.onSurfaceVariant,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ],
     );
   }
 }
@@ -447,7 +606,9 @@ class _RecentlyPlayedSection extends StatelessWidget {
   const _RecentlyPlayedSection({
     required this.tracks,
     required this.isPowerSaveMode,
+    this.isTrackDownloaded,
     required this.onTrackTap,
+    this.onTrackLongPress,
     required this.onPlayAll,
   });
 
@@ -457,7 +618,9 @@ class _RecentlyPlayedSection extends StatelessWidget {
 
   final List<Track> tracks;
   final bool isPowerSaveMode;
+  final bool Function(TrackId trackId)? isTrackDownloaded;
   final ValueChanged<Track>? onTrackTap;
+  final ValueChanged<Track>? onTrackLongPress;
   final VoidCallback onPlayAll;
 
   @override
@@ -510,7 +673,7 @@ class _RecentlyPlayedSection extends StatelessWidget {
                         mainAxisSize: MainAxisSize.min,
                         children: <Widget>[
                           const Icon(
-                            Icons.play_arrow_rounded,
+                            CupertinoIcons.play_fill,
                             size: 16.0,
                             color: FlumusicColors.onSurface,
                           ),
@@ -565,7 +728,13 @@ class _RecentlyPlayedSection extends StatelessWidget {
                           _RecentlyPlayedCompactRow(
                             track: columnTracks[i],
                             isPowerSaveMode: isPowerSaveMode,
+                            downloaded:
+                                isTrackDownloaded?.call(columnTracks[i].id) ??
+                                    false,
                             onTap: () => onTrackTap?.call(columnTracks[i]),
+                            onLongPress: onTrackLongPress == null
+                                ? null
+                                : () => onTrackLongPress!(columnTracks[i]),
                           ),
                         ],
                       ],
@@ -585,12 +754,16 @@ class _RecentlyPlayedCompactRow extends StatelessWidget {
   const _RecentlyPlayedCompactRow({
     required this.track,
     required this.isPowerSaveMode,
+    this.downloaded = false,
     required this.onTap,
+    this.onLongPress,
   });
 
   final Track track;
   final bool isPowerSaveMode;
+  final bool downloaded;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
 
   static String _formatDuration(BigInt durationMs) {
     final int totalSeconds = durationMs.toInt() ~/ 1000;
@@ -629,6 +802,7 @@ class _RecentlyPlayedCompactRow extends StatelessWidget {
         child: InkWell(
           borderRadius: radius,
           onTap: onTap,
+          onLongPress: onLongPress,
           child: Padding(
             padding: const EdgeInsets.symmetric(
               horizontal: 2.0,
@@ -657,14 +831,28 @@ class _RecentlyPlayedCompactRow extends StatelessWidget {
                         overflow: TextOverflow.ellipsis,
                       ),
                       const SizedBox(height: 2.0),
-                      Text(
-                        _subtitleForTrack(),
-                        style: FlumusicTypography.bodySm.copyWith(
-                          fontSize: 12.0,
-                          color: FlumusicColors.onSurfaceVariant,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+                      Row(
+                        children: <Widget>[
+                          if (downloaded) ...<Widget>[
+                            const Icon(
+                              CupertinoIcons.arrow_down_circle_fill,
+                              size: 12.0,
+                              color: FlumusicColors.accent,
+                            ),
+                            const SizedBox(width: 4.0),
+                          ],
+                          Expanded(
+                            child: Text(
+                              _subtitleForTrack(),
+                              style: FlumusicTypography.bodySm.copyWith(
+                                fontSize: 12.0,
+                                color: FlumusicColors.onSurfaceVariant,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
                       ),
                     ],
                   ),
@@ -874,7 +1062,7 @@ class _ArtworkPlaceholder extends StatelessWidget {
       color: FlumusicColors.surfaceContainer,
       alignment: Alignment.center,
       child: Icon(
-        Icons.music_note_rounded,
+        CupertinoIcons.music_note,
         color: FlumusicColors.onSurfaceVariant,
         size: iconSize,
       ),
@@ -959,12 +1147,16 @@ class _BasedOnListeningSection extends StatelessWidget {
   const _BasedOnListeningSection({
     required this.seedTitle,
     required this.tracks,
+    this.isTrackDownloaded,
     required this.onTrackTap,
+    this.onTrackLongPress,
   });
 
   final String? seedTitle;
   final List<Track> tracks;
+  final bool Function(TrackId trackId)? isTrackDownloaded;
   final ValueChanged<int> onTrackTap;
+  final ValueChanged<Track>? onTrackLongPress;
 
   @override
   Widget build(BuildContext context) {
@@ -1009,6 +1201,9 @@ class _BasedOnListeningSection extends StatelessWidget {
                   child: InkWell(
                     borderRadius: radius,
                     onTap: () => onTrackTap(index),
+                    onLongPress: onTrackLongPress == null
+                        ? null
+                        : () => onTrackLongPress!(track),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
@@ -1028,14 +1223,29 @@ class _BasedOnListeningSection extends StatelessWidget {
                           overflow: TextOverflow.ellipsis,
                         ),
                         const SizedBox(height: 2.0),
-                        Text(
-                          track.artist,
-                          style: FlumusicTypography.bodySm.copyWith(
-                            fontSize: 12.0,
-                            color: FlumusicColors.onSurfaceVariant,
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                        Row(
+                          children: <Widget>[
+                            if (isTrackDownloaded?.call(track.id) ??
+                                false) ...<Widget>[
+                              const Icon(
+                                CupertinoIcons.arrow_down_circle_fill,
+                                size: 12.0,
+                                color: FlumusicColors.accent,
+                              ),
+                              const SizedBox(width: 4.0),
+                            ],
+                            Expanded(
+                              child: Text(
+                                track.artist,
+                                style: FlumusicTypography.bodySm.copyWith(
+                                  fontSize: 12.0,
+                                  color: FlumusicColors.onSurfaceVariant,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ],
                         ),
                       ],
                     ),
@@ -1055,11 +1265,13 @@ class _RegionalTrendingSection extends StatelessWidget {
     required this.countryCode,
     required this.tracks,
     required this.onTrackTap,
+    this.onTrackLongPress,
   });
 
   final String countryCode;
   final List<Track> tracks;
   final ValueChanged<int> onTrackTap;
+  final ValueChanged<Track>? onTrackLongPress;
 
   static String _regionHeading(String code) {
     switch (code.toUpperCase()) {
@@ -1110,6 +1322,9 @@ class _RegionalTrendingSection extends StatelessWidget {
                   child: InkWell(
                     borderRadius: radius,
                     onTap: () => onTrackTap(index),
+                    onLongPress: onTrackLongPress == null
+                        ? null
+                        : () => onTrackLongPress!(track),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
@@ -1133,7 +1348,8 @@ class _RegionalTrendingSection extends StatelessWidget {
                                         begin: Alignment.topCenter,
                                         end: Alignment.bottomCenter,
                                         colors: <Color>[
-                                          const Color(0x00000000),
+                                          FlumusicColors.obsidian
+                                              .withValues(alpha: 0.0),
                                           FlumusicColors.obsidian
                                               .withValues(alpha: 0.65),
                                         ],

@@ -1,6 +1,8 @@
 import 'dart:async';
 
 // ignore: deprecated_member_use
+import 'package:flutter/cupertino.dart' show CupertinoIcons;
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
 import '../src/rust/third_party/flumusic_core/domain/types.dart';
@@ -27,6 +29,9 @@ class AlbumScreen extends StatefulWidget {
     this.detail,
     this.onPlayAll,
     this.onShufflePlay,
+    this.onDownloadAll,
+    this.trackDownloadStatus,
+    this.onToggleTrackDownload,
     this.onTrackTap,
     this.onArtistTap,
     this.isPowerSaveMode = false,
@@ -42,6 +47,9 @@ class AlbumScreen extends StatefulWidget {
   final AlbumDetail? detail;
   final ValueChanged<List<Track>>? onPlayAll;
   final ValueChanged<List<Track>>? onShufflePlay;
+  final ValueChanged<List<Track>>? onDownloadAll;
+  final DownloadStatus Function(TrackId trackId)? trackDownloadStatus;
+  final ValueChanged<Track>? onToggleTrackDownload;
   final void Function(List<Track> tracks, int index)? onTrackTap;
   final void Function(String artistName, String? browseId)? onArtistTap;
   final bool isPowerSaveMode;
@@ -253,7 +261,7 @@ class _AlbumScreenState extends State<AlbumScreen> {
             ),
             const Expanded(
               child: FlumusicEmptyState(
-                icon: Icons.album_outlined,
+                icon: CupertinoIcons.music_albums,
                 title: 'Álbum sin pistas',
                 subtitle: 'No se encontraron canciones para este lanzamiento.',
               ),
@@ -288,13 +296,24 @@ class _AlbumScreenState extends State<AlbumScreen> {
                 onShufflePlay: tracks.isNotEmpty
                     ? () => widget.onShufflePlay?.call(tracks)
                     : null,
+                onDownloadAll:
+                    (tracks.isNotEmpty && widget.onDownloadAll != null)
+                        ? () => widget.onDownloadAll!(tracks)
+                        : null,
+                allDownloaded: tracks.isNotEmpty &&
+                    widget.trackDownloadStatus != null &&
+                    tracks.every(
+                      (Track t) =>
+                          widget.trackDownloadStatus!(t.id) ==
+                          DownloadStatus.downloaded,
+                    ),
               ),
             ),
             if (tracks.isEmpty)
               const SliverFillRemaining(
                 hasScrollBody: false,
                 child: FlumusicEmptyState(
-                  icon: Icons.album_outlined,
+                  icon: CupertinoIcons.music_albums,
                   title: 'Álbum sin pistas',
                   subtitle: 'No se encontraron canciones para este lanzamiento.',
                 ),
@@ -310,9 +329,16 @@ class _AlbumScreenState extends State<AlbumScreen> {
                 sliver: SliverList.builder(
                   itemCount: tracks.length,
                   itemBuilder: (BuildContext context, int index) {
+                    final Track track = tracks[index];
                     return _AlbumTrackRow(
                       trackNumber: index + 1,
-                      track: tracks[index],
+                      track: track,
+                      downloadStatus:
+                          widget.trackDownloadStatus?.call(track.id) ??
+                              DownloadStatus.available,
+                      onToggleDownload: widget.onToggleTrackDownload == null
+                          ? null
+                          : () => widget.onToggleTrackDownload!(track),
                       onTap: () => widget.onTrackTap?.call(tracks, index),
                     );
                   },
@@ -336,6 +362,8 @@ class _AlbumHeader extends StatelessWidget {
     required this.onArtistTap,
     required this.onPlayAll,
     required this.onShufflePlay,
+    this.onDownloadAll,
+    this.allDownloaded = false,
   });
 
   final String title;
@@ -348,6 +376,8 @@ class _AlbumHeader extends StatelessWidget {
   final VoidCallback? onArtistTap;
   final VoidCallback? onPlayAll;
   final VoidCallback? onShufflePlay;
+  final VoidCallback? onDownloadAll;
+  final bool allDownloaded;
 
   @override
   Widget build(BuildContext context) {
@@ -385,7 +415,7 @@ class _AlbumHeader extends StatelessWidget {
                 tooltip: 'Atrás',
                 padding: EdgeInsets.zero,
                 icon: const Icon(
-                  Icons.arrow_back_rounded,
+                  CupertinoIcons.chevron_back,
                   color: FlumusicColors.onSurface,
                   size: 22.0,
                 ),
@@ -436,7 +466,7 @@ class _AlbumHeader extends StatelessWidget {
                           ),
                           const SizedBox(width: 2.0),
                           const Icon(
-                            Icons.chevron_right_rounded,
+                            CupertinoIcons.chevron_forward,
                             size: 18.0,
                             color: FlumusicColors.accent,
                           ),
@@ -486,7 +516,7 @@ class _AlbumHeader extends StatelessWidget {
                   ),
                   shape: const StadiumBorder(),
                 ),
-                icon: const Icon(Icons.play_arrow_rounded, size: 22.0),
+                icon: const Icon(CupertinoIcons.play_fill, size: 22.0),
                 label: const Text('Reproducir todo'),
               ),
               OutlinedButton.icon(
@@ -504,9 +534,31 @@ class _AlbumHeader extends StatelessWidget {
                   ),
                   shape: const StadiumBorder(),
                 ),
-                icon: const Icon(Icons.shuffle_rounded, size: 20.0),
+                icon: const Icon(CupertinoIcons.shuffle, size: 20.0),
                 label: const Text('Aleatorio'),
               ),
+              if (onDownloadAll != null)
+                IconButton(
+                  key: const ValueKey<String>('album_download_all_button'),
+                  onPressed: onDownloadAll,
+                  tooltip: allDownloaded
+                      ? 'Álbum descargado'
+                      : 'Descargar álbum sin conexión',
+                  style: IconButton.styleFrom(
+                    foregroundColor: allDownloaded
+                        ? FlumusicColors.accent
+                        : FlumusicColors.onSurface,
+                    backgroundColor:
+                        FlumusicColors.surfaceContainerLow.withValues(alpha: 0.7),
+                    side: const BorderSide(color: FlumusicColors.glassBorder),
+                  ),
+                  icon: Icon(
+                    allDownloaded
+                        ? CupertinoIcons.checkmark_circle_fill
+                        : CupertinoIcons.arrow_down_circle,
+                    size: 22.0,
+                  ),
+                ),
             ],
           ),
         ],
@@ -564,7 +616,7 @@ class _AlbumArtworkPlaceholder extends StatelessWidget {
       color: FlumusicColors.surfaceContainer,
       alignment: Alignment.center,
       child: const Icon(
-        Icons.album_rounded,
+        CupertinoIcons.music_albums_fill,
         size: 72.0,
         color: FlumusicColors.onSurfaceVariant,
       ),
@@ -576,11 +628,15 @@ class _AlbumTrackRow extends StatelessWidget {
   const _AlbumTrackRow({
     required this.trackNumber,
     required this.track,
+    this.downloadStatus = DownloadStatus.available,
+    this.onToggleDownload,
     required this.onTap,
   });
 
   final int trackNumber;
   final Track track;
+  final DownloadStatus downloadStatus;
+  final VoidCallback? onToggleDownload;
   final VoidCallback onTap;
 
   @override
@@ -624,7 +680,41 @@ class _AlbumTrackRow extends StatelessWidget {
                   ],
                 ),
               ),
-              const SizedBox(width: FlumusicSpacing.sm),
+              if (onToggleDownload != null)
+                IconButton(
+                  onPressed: onToggleDownload,
+                  visualDensity: VisualDensity.compact,
+                  tooltip: switch (downloadStatus) {
+                    DownloadStatus.downloaded => 'Eliminar descarga',
+                    DownloadStatus.downloading => 'Cancelar descarga',
+                    DownloadStatus.available ||
+                    DownloadStatus.failed =>
+                      'Descargar',
+                  },
+                  icon: switch (downloadStatus) {
+                    DownloadStatus.downloading => const SizedBox(
+                        width: 18.0,
+                        height: 18.0,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2.0,
+                          color: FlumusicColors.accent,
+                        ),
+                      ),
+                    DownloadStatus.downloaded => const Icon(
+                        CupertinoIcons.checkmark_circle_fill,
+                        size: 20.0,
+                        color: FlumusicColors.accent,
+                      ),
+                    DownloadStatus.available || DownloadStatus.failed => Icon(
+                        CupertinoIcons.arrow_down_circle,
+                        size: 20.0,
+                        color: downloadStatus == DownloadStatus.failed
+                            ? FlumusicColors.error
+                            : FlumusicColors.muted,
+                      ),
+                  },
+                ),
+              const SizedBox(width: FlumusicSpacing.xs),
               Text(
                 _formatDuration(track.durationMs),
                 style: FlumusicTypography.tabular(FlumusicTypography.bodySm),

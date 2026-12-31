@@ -3,6 +3,8 @@ import 'dart:io';
 import 'dart:typed_data';
 
 // ignore: deprecated_member_use
+import 'package:flutter/cupertino.dart' show CupertinoIcons;
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart' hide RepeatMode;
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
     show Uint64List;
@@ -527,7 +529,7 @@ void main() {
         expect(find.text('Predeterminada'), findsNothing);
 
         // Clear with suffix clear icon restores default & imported entries.
-        await tester.tap(find.byIcon(Icons.clear_rounded));
+        await tester.tap(find.byIcon(CupertinoIcons.xmark_circle_fill));
         await tester.pumpAndSettle();
         expect(find.text('Predeterminada'), findsOneWidget);
 

@@ -103,6 +103,40 @@ pub fn normalize_title_for_lyrics(title: &str) -> String {
     current
 }
 
+/// Normalizes a track title for lyrics lookup using the known artist name as context.
+///
+/// In addition to [`normalize_title_for_lyrics`], strips a redundant leading `"Artist - "`
+/// prefix commonly found on YouTube video uploads (e.g. `"Daft Punk - Instant Crush"` ->
+/// `"Instant Crush"`) and trailing `" | ..."` channel/label suffixes (e.g. `"| VEVO"`).
+pub fn normalize_title_for_lyrics_with_artist(title: &str, artist: &str) -> String {
+    let mut current = strip_trailing_pipe_channel_suffix(title);
+    let norm_artist = normalize_artist_for_lyrics(artist);
+    if !norm_artist.is_empty() {
+        let lower_artist = norm_artist.to_ascii_lowercase();
+        for sep in [" - ", " – ", " — "] {
+            if let Some((prefix, rest)) = current.split_once(sep) {
+                let norm_prefix = normalize_artist_for_lyrics(prefix).to_ascii_lowercase();
+                if norm_prefix == lower_artist && !rest.trim().is_empty() {
+                    current = rest.trim().to_string();
+                    break;
+                }
+            }
+        }
+    }
+    normalize_title_for_lyrics(&current)
+}
+
+fn strip_trailing_pipe_channel_suffix(input: &str) -> String {
+    let trimmed = input.trim();
+    if let Some((head, _tail)) = trimmed.split_once(" | ") {
+        let cleaned = head.trim();
+        if !cleaned.is_empty() {
+            return cleaned.to_string();
+        }
+    }
+    trimmed.to_string()
+}
+
 /// Normalizes an artist name for lyrics lookup and canonical caching.
 ///
 /// Applies [`normalize_artist`] (stripping ` - Topic`) and removes collaborator

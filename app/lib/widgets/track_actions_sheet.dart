@@ -1,4 +1,6 @@
 // ignore: deprecated_member_use
+import 'package:flutter/cupertino.dart' show CupertinoIcons;
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
 import '../src/rust/third_party/flumusic_core/domain/types.dart';
@@ -12,6 +14,8 @@ Future<void> showTrackActionsSheet(
   BuildContext context, {
   required Track track,
   bool isPowerSaveMode = false,
+  DownloadStatus downloadStatus = DownloadStatus.available,
+  VoidCallback? onToggleDownload,
   VoidCallback? onPlayNext,
   VoidCallback? onAddToQueue,
   VoidCallback? onAddToPlaylist,
@@ -26,6 +30,8 @@ Future<void> showTrackActionsSheet(
       return TrackActionsSheet(
         track: track,
         isPowerSaveMode: isPowerSaveMode,
+        downloadStatus: downloadStatus,
+        onToggleDownload: onToggleDownload,
         onPlayNext: onPlayNext,
         onAddToQueue: onAddToQueue,
         onAddToPlaylist: onAddToPlaylist,
@@ -42,6 +48,8 @@ class TrackActionsSheet extends StatelessWidget {
     super.key,
     required this.track,
     this.isPowerSaveMode = false,
+    this.downloadStatus = DownloadStatus.available,
+    this.onToggleDownload,
     this.onPlayNext,
     this.onAddToQueue,
     this.onAddToPlaylist,
@@ -51,6 +59,8 @@ class TrackActionsSheet extends StatelessWidget {
 
   final Track track;
   final bool isPowerSaveMode;
+  final DownloadStatus downloadStatus;
+  final VoidCallback? onToggleDownload;
   final VoidCallback? onPlayNext;
   final VoidCallback? onAddToQueue;
   final VoidCallback? onAddToPlaylist;
@@ -75,7 +85,7 @@ class TrackActionsSheet extends StatelessWidget {
           useBlur: false,
           isPowerSaveMode: isPowerSaveMode,
           padding: const EdgeInsets.only(
-            top: FlumusicSpacing.sm + 4.0,
+            top: FlumusicSpacing.smMd,
             bottom: FlumusicSpacing.sm,
           ),
           child: Material(
@@ -85,12 +95,11 @@ class TrackActionsSheet extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
                 Center(
-                  child: Container(
-                    width: 36.0,
-                    height: 4.0,
-                    decoration: BoxDecoration(
+                  child: ClipRRect(
+                    borderRadius: FlumusicRadius.fullRadius,
+                    child: ColoredBox(
                       color: FlumusicColors.muted.withValues(alpha: 0.6),
-                      borderRadius: BorderRadius.circular(FlumusicRadius.full),
+                      child: const SizedBox(width: 36.0, height: 4.0),
                     ),
                   ),
                 ),
@@ -136,28 +145,48 @@ class TrackActionsSheet extends StatelessWidget {
                   color: FlumusicColors.glassBorder,
                 ),
                 const SizedBox(height: FlumusicSpacing.xs),
+                if (onToggleDownload != null)
+                  _ActionRow(
+                    icon: switch (downloadStatus) {
+                      DownloadStatus.downloaded =>
+                        CupertinoIcons.checkmark_circle_fill,
+                      DownloadStatus.downloading =>
+                        CupertinoIcons.xmark_circle,
+                      DownloadStatus.available ||
+                      DownloadStatus.failed =>
+                        CupertinoIcons.arrow_down_circle,
+                    },
+                    label: switch (downloadStatus) {
+                      DownloadStatus.downloaded => 'Eliminar descarga',
+                      DownloadStatus.downloading => 'Cancelar descarga',
+                      DownloadStatus.available ||
+                      DownloadStatus.failed =>
+                        'Descargar sin conexión',
+                    },
+                    onTap: () => _handleAction(context, onToggleDownload),
+                  ),
                 _ActionRow(
-                  icon: Icons.playlist_play_rounded,
+                  icon: CupertinoIcons.text_insert,
                   label: 'Play Next',
                   onTap: () => _handleAction(context, onPlayNext),
                 ),
                 _ActionRow(
-                  icon: Icons.queue_music_rounded,
+                  icon: CupertinoIcons.music_note_list,
                   label: 'Add to Queue',
                   onTap: () => _handleAction(context, onAddToQueue),
                 ),
                 _ActionRow(
-                  icon: Icons.playlist_add_rounded,
+                  icon: CupertinoIcons.text_badge_plus,
                   label: 'Add to Playlist',
                   onTap: () => _handleAction(context, onAddToPlaylist),
                 ),
                 _ActionRow(
-                  icon: Icons.person_outline_rounded,
+                  icon: CupertinoIcons.person,
                   label: 'Go to Artist',
                   onTap: () => _handleAction(context, onGoToArtist),
                 ),
                 _ActionRow(
-                  icon: Icons.share_rounded,
+                  icon: CupertinoIcons.share,
                   label: 'Share',
                   onTap: () => _handleAction(context, onShare),
                 ),
@@ -239,7 +268,7 @@ class _TrackArtwork extends StatelessWidget {
         border: Border.all(color: FlumusicColors.glassBorder),
       ),
       child: const Icon(
-        Icons.music_note_rounded,
+        CupertinoIcons.music_note,
         size: 22.0,
         color: FlumusicColors.onSurfaceVariant,
       ),

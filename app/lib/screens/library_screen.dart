@@ -1,4 +1,6 @@
 // ignore: deprecated_member_use
+import 'package:flutter/cupertino.dart' show CupertinoIcons;
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
 import '../src/rust/third_party/flumusic_core/domain/types.dart';
@@ -164,7 +166,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
             FlumusicEmptyState(
-              icon: Icons.queue_music_rounded,
+              icon: CupertinoIcons.music_note_list,
               title: 'Create your first playlist',
               subtitle: 'Organize your tracks into local playlists.',
               actionLabel: '+ New Playlist',
@@ -175,7 +177,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
               OutlinedButton.icon(
                 key: const ValueKey<String>('library_import_url_button'),
                 onPressed: widget.onImportPlaylist,
-                icon: const Icon(Icons.link_rounded, size: 16.0),
+                icon: const Icon(CupertinoIcons.link, size: 16.0),
                 label: const Text('Importar por URL'),
               ),
             ],
@@ -183,7 +185,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
         );
       case LibraryTab.history:
         return const FlumusicEmptyState(
-          icon: Icons.history_rounded,
+          icon: CupertinoIcons.clock,
           title: 'No listening history yet',
           subtitle: 'Tracks you play will appear here.',
         );
@@ -221,7 +223,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     ),
                     onPressed: widget.onImportPlaylist,
-                    icon: const Icon(Icons.link_rounded, size: 16.0),
+                    icon: const Icon(CupertinoIcons.link, size: 16.0),
                     label: const Text('Importar por URL'),
                   ),
                   FilledButton(
@@ -409,7 +411,7 @@ class _PlaylistCard extends StatelessWidget {
                   PopupMenuButton<String>(
                     tooltip: 'Playlist actions',
                     icon: const Icon(
-                      Icons.more_vert_rounded,
+                      CupertinoIcons.ellipsis,
                       color: FlumusicColors.onSurfaceVariant,
                     ),
                     color: FlumusicColors.surfaceContainer,
@@ -435,7 +437,7 @@ class _PlaylistCard extends StatelessWidget {
                   )
                 else
                   const Icon(
-                    Icons.chevron_right_rounded,
+                    CupertinoIcons.chevron_forward,
                     color: FlumusicColors.onSurfaceVariant,
                   ),
               ],
@@ -612,7 +614,7 @@ class _ArtworkPlaceholder extends StatelessWidget {
       color: FlumusicColors.surfaceContainer,
       alignment: Alignment.center,
       child: Icon(
-        Icons.music_note_rounded,
+        CupertinoIcons.music_note,
         color: FlumusicColors.onSurfaceVariant,
         size: iconSize,
       ),

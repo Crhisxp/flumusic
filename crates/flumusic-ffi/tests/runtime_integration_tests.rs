@@ -1679,3 +1679,212 @@ fn ffi_api_list_and_browse_music_genres_caches_and_falls_back() {
         "Obscure Niche hits playlist"
     );
 }
+
+#[test]
+fn ffi_api_resolve_stream_source_hits_cache_and_accepts_visionos_opus_fast_path() {
+    let _guard = GLOBAL_API_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    let db = TempDbPath::new("patch1_cache_opus_ffi");
+    let store: Arc<dyn MetadataSyncProvider> =
+        Arc::new(SqliteMetadataStore::open_file(db.as_str()).unwrap());
+    let lyrics: Arc<dyn LyricsProvider> = Arc::new(CountingLyricsProvider::new(Duration::ZERO));
+
+    let future_expire_secs = (flumusic_ffi::runtime::wall_clock_epoch_ms() / 1_000) + 3_600;
+    let opus_url = format!("https://cdn.example/visionos-251?itag=251&expire={future_expire_secs}");
+    let hls_master =
+        format!("https://manifest.googlevideo.com/api/manifest/hls_variant/expire/{future_expire_secs}/index.m3u8");
+    let hls_234 =
+        format!("https://manifest.googlevideo.com/api/manifest/hls_playlist/expire/{future_expire_secs}/itag/234/index.m3u8");
+
+    let mock_http: Arc<dyn HttpClient> = Arc::new(ScriptedMockHttpClient::new(vec![
+        // 1. Primary VISIONOS fast-path returns Opus itag 251 directly (no /visitor_id pre-fetch)
+        Ok(HttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: format!(
+                r#"{{"playabilityStatus":{{"status":"OK"}},"streamingData":{{"hlsManifestUrl":"{hls_master}","adaptiveFormats":[{{"itag":251,"url":"{opus_url}","mimeType":"audio/webm; codecs=\"opus\"","bitrate":160000,"audioSampleRate":"48000","audioChannels":2}}]}}}}"#
+            ),
+        }),
+        // 2. When VISIONOS progressive is excluded, VISIONOS HLS fetches /player + master m3u8
+        Ok(HttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: format!(
+                r#"{{"playabilityStatus":{{"status":"OK"}},"streamingData":{{"hlsManifestUrl":"{hls_master}"}}}}"#
+            ),
+        }),
+        Ok(HttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: format!(
+                "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"234\",DEFAULT=YES,URI=\"{hls_234}\"\n"
+            ),
+        }),
+    ]));
+
+    let provider: Arc<dyn AudioSourceProvider> = Arc::new(
+        flumusic_core::providers::YouTubeAudioSourceProvider::new(Arc::clone(&mock_http))
+            .with_base_url("https://yt.test"),
+    );
+
+    with_runtime_result(|rt| {
+        rt.configure_providers(store, provider, lyrics);
+        Ok(())
+    })
+    .unwrap();
+
+    let track_id = TrackId {
+        provider: ProviderId::YouTube,
+        external_id: "fast-opus-1".to_string(),
+    };
+
+    // Call 1: hits VISIONOS once, accepts Opus immediately
+    let first = resolve_stream_source(track_id.clone(), PlaybackMediaMode::Song, Vec::new()).unwrap();
+    assert_eq!(first.codec, AudioCodec::Opus);
+    assert_eq!(first.mime_type, "audio/webm");
+    assert_eq!(first.url, opus_url);
+    assert_eq!(first.winning_client.as_deref(), Some("VISIONOS"));
+
+    // Call 2: hits in-memory StreamSource cache (0 extra network calls; ScriptedHttpClient has only HLS responses left)
+    let second = resolve_stream_source(track_id.clone(), PlaybackMediaMode::Song, Vec::new()).unwrap();
+    assert_eq!(second, first);
+
+    // Call 3: excluding VISIONOS invalidates cache and switches to VISIONOS_HLS group "234"
+    let hls = resolve_stream_source(
+        track_id,
+        PlaybackMediaMode::Song,
+        vec!["VISIONOS".to_string()],
+    )
+    .unwrap();
+    assert_eq!(hls.winning_client.as_deref(), Some("VISIONOS_HLS"));
+    assert_eq!(hls.mime_type, "application/x-mpegURL");
+    assert_eq!(hls.url, hls_234);
+}
+
+#[test]
+fn patch5_autoplay_persists_across_runtime_restart() {
+    let db = TempDbPath::new("patch5_autoplay_persist");
+    let mut rt1 = FfiRuntime::new();
+    rt1.init_runtime(db.as_str()).unwrap();
+    assert!(!rt1.is_autoplay_enabled());
+    assert!(rt1.set_autoplay_enabled(true));
+    assert!(rt1.is_autoplay_enabled());
+    drop(rt1);
+
+    let mut rt2 = FfiRuntime::new();
+    rt2.init_runtime(db.as_str()).unwrap();
+    assert!(
+        rt2.is_autoplay_enabled(),
+        "autoplay_enabled MUST persist in SQLite across runtime restarts"
+    );
+}
+
+#[test]
+fn patch5_queue_snapshot_storage_stats_diagnostics_and_offline_smart_downloads_work_end_to_end() {
+    let _guard = GLOBAL_API_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    let db = TempDbPath::new("patch5_full_e2e");
+    flumusic_ffi::api::init_runtime(db.as_str().to_string()).unwrap();
+
+    // 1. Preferences round-trip + clamping + lyrics provider order
+    let mut prefs = flumusic_ffi::api::get_app_preferences().unwrap();
+    prefs.audio_quality_wifi = AudioQuality::Lossless;
+    prefs.audio_quality_cellular = AudioQuality::Standard;
+    prefs.autoplay_enabled = true;
+    prefs.audio_cache_limit_mb = 1024;
+    prefs.smart_download_enabled = true;
+    prefs.smart_download_wifi_only = true;
+    prefs.smart_download_limit_mb = 128;
+    prefs.lyrics_provider_order = vec!["unison".to_string(), "lrclib".to_string()];
+    let saved = flumusic_ffi::api::set_app_preferences(prefs).unwrap();
+    assert_eq!(saved.audio_cache_limit_mb, 1024);
+    assert_eq!(saved.lyrics_provider_order, vec!["unison", "lrclib"]);
+    assert!(flumusic_ffi::api::is_autoplay_enabled().unwrap());
+
+    // 2. Persistent queue snapshot with separated scalar position_ms update
+    let t1 = sample_track("dl-1", "Offline Song One");
+    let t2 = sample_track("dl-2", "Frequent Song Two");
+    let _ = select_queue_tracks(vec![t1.clone(), t2.clone()], 0).unwrap();
+    flumusic_ffi::api::save_queue_snapshot(12_345).unwrap();
+    flumusic_ffi::api::update_queue_position_ms(67_890).unwrap();
+    let restored = flumusic_ffi::api::restore_queue_snapshot()
+        .unwrap()
+        .expect("queue snapshot must restore");
+    assert_eq!(restored.queue.items.len(), 2);
+    assert_eq!(restored.queue.current_index, Some(0));
+    assert_eq!(restored.position_ms, 67_890);
+
+    // 3. Redacted diagnostics never leak cookies/tokens
+    flumusic_core::logging::warn(
+        "Cookie: SID=SUPER_SECRET_SID; SAPISID=TOP_SECRET_SAP https://cdn.test/v?sig=SIG123&pot=POT456",
+    );
+    let diag = flumusic_ffi::api::export_redacted_diagnostics();
+    assert!(diag.contains("Flumusic Redacted Diagnostics"));
+    assert!(!diag.contains("SUPER_SECRET_SID"));
+    assert!(!diag.contains("TOP_SECRET_SAP"));
+    assert!(!diag.contains("SIG123"));
+    assert!(!diag.contains("POT456"));
+
+    // 4. Offline download MVP (manual 1-tap -> local file -> offline-first resolve_stream_source!)
+    let store: Arc<dyn MetadataSyncProvider> =
+        Arc::new(SqliteMetadataStore::open_file(db.as_str()).unwrap());
+    let lyrics: Arc<dyn LyricsProvider> = Arc::new(CountingLyricsProvider::new(Duration::ZERO));
+    let audio_bytes = b"OggS_FAKE_OPUS_OFFLINE_PAYLOAD_1234567890".to_vec();
+    let mock_http: Arc<dyn HttpClient> = Arc::new(ScriptedMockHttpClient::new(vec![
+        // Single 200 OK payload for download_track_offline
+        Ok(HttpResponse {
+            status: 200,
+            headers: vec![("Content-Type".to_string(), "audio/webm".to_string())],
+            body: String::from_utf8(audio_bytes.clone()).unwrap(),
+        }),
+    ]));
+    let provider: Arc<dyn AudioSourceProvider> = Arc::new(MockStreamResolverProvider::new());
+    with_runtime_result(|rt| {
+        rt.configure_providers(Arc::clone(&store), provider, lyrics);
+        rt.set_http_client(mock_http);
+        Ok(())
+    })
+    .unwrap();
+
+    let downloaded = flumusic_ffi::api::download_track_offline(t1.clone(), false).unwrap();
+    assert_eq!(downloaded.status, flumusic_core::domain::DownloadStatus::Downloaded);
+    assert_eq!(downloaded.progress_percent, 100);
+    assert_eq!(downloaded.size_bytes, audio_bytes.len() as u64);
+    let local_path = downloaded.file_path.as_deref().unwrap();
+    assert!(std::path::Path::new(local_path).is_file());
+
+    // Offline-first precedence: resolve_stream_source returns OFFLINE_LOCAL without network!
+    let offline_stream =
+        resolve_stream_source(t1.id.clone(), PlaybackMediaMode::Song, Vec::new()).unwrap();
+    assert_eq!(
+        offline_stream.winning_client.as_deref(),
+        Some("OFFLINE_LOCAL")
+    );
+    assert_eq!(offline_stream.url, local_path);
+
+    let stats = flumusic_ffi::api::get_storage_stats().unwrap();
+    assert_eq!(stats.downloaded_tracks, 1);
+    assert_eq!(stats.downloads_bytes, audio_bytes.len() as u64);
+
+    // 5. Smart auto-download frequency planner picks t2 after >= 2 plays (skips already-downloaded t1)
+    for ts in [1_000_u64, 2_000_u64, 3_000_u64] {
+        flumusic_ffi::api::record_play(t2.clone(), ts).unwrap();
+    }
+    let plan = flumusic_ffi::api::plan_smart_downloads().unwrap();
+    assert_eq!(plan.candidates_to_download.len(), 1);
+    assert_eq!(plan.candidates_to_download[0].id, t2.id);
+
+    // Cleanup downloaded file
+    assert!(flumusic_ffi::api::delete_downloaded_track(t1.id.clone()).unwrap());
+    assert!(!std::path::Path::new(local_path).exists());
+    assert_eq!(
+        flumusic_ffi::api::get_storage_stats()
+            .unwrap()
+            .downloaded_tracks,
+        0
+    );
+}

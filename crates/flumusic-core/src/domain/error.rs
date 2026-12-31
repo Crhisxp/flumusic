@@ -2,6 +2,39 @@ use std::fmt;
 
 use super::types::{AudioCodec, ProviderId, TrackId};
 
+/// Transparent, FFI-safe classification of playback and source resolution failures.
+///
+/// Prevents opaque Rust errors from collapsing into a generic `"track error"` in UI layers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlaybackErrorCode {
+    LoginRequired,
+    PremiumRequired,
+    AgeRestricted,
+    GeoBlocked,
+    BotCheck,
+    RateLimited,
+    StreamExpired,
+    NetworkUnavailable,
+    SourceResolutionFailed,
+    DecodeFailed,
+    AudioOutputUnavailable,
+    AudioFocusDenied,
+    InvalidQueueIndex,
+    StorageFailure,
+    LyricsUnavailable,
+    InternalInvariantViolation,
+}
+
+/// Transparent FFI DTO describing a [`PlaybackError`] with structured cause and retry hints.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlaybackErrorDto {
+    pub code: PlaybackErrorCode,
+    pub message: String,
+    pub recoverable: bool,
+    pub retry_after_ms: Option<u64>,
+    pub codec: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlaybackError {
     NetworkUnavailable {

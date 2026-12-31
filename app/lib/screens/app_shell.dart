@@ -1,6 +1,8 @@
 import 'dart:async';
 
 // ignore: deprecated_member_use
+import 'package:flutter/cupertino.dart' show CupertinoIcons;
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
 
@@ -361,6 +363,11 @@ class _AppShellState extends State<AppShell> {
                   unawaited(controller.playTracks(tracks, startIndex: 0)),
               onShufflePlay: (List<Track> tracks) =>
                   unawaited(controller.playTracksShuffled(tracks)),
+              onDownloadAll: (List<Track> tracks) =>
+                  unawaited(controller.downloadTracksBatch(tracks)),
+              trackDownloadStatus: controller.downloadStatusFor,
+              onToggleTrackDownload: (Track track) =>
+                  unawaited(controller.toggleDownloadTrack(track)),
               onTrackTap: (List<Track> tracks, int index) =>
                   unawaited(controller.playTracks(tracks, startIndex: index)),
               onArtistTap: (String artistName, String? artistBrowseId) =>
@@ -506,6 +513,8 @@ class _AppShellState extends State<AppShell> {
     BuildContext context,
     FlumusicController controller,
   ) {
+    unawaited(controller.refreshStorageStats());
+    unawaited(controller.refreshPowerSaveMode());
     Navigator.of(context, rootNavigator: true).push(
       MaterialPageRoute<void>(
         builder: (_) => ListenableBuilder(
@@ -515,13 +524,18 @@ class _AppShellState extends State<AppShell> {
                 formatLyricsOffsetMs(controller.lyricsOffsetMs);
             final String fontLabel =
                 controller.lyricsFontService.activeFontDisplayName;
-            final String fontSubtitle = fontLabel == 'Predeterminada'
-                ? 'Fuente predeterminada'
-                : 'Fuente $fontLabel';
+            final String lyricsSummary = fontLabel == 'Predeterminada'
+                ? offsetLabel
+                : '$offsetLabel · $fontLabel';
             return SettingsScreen(
               isPowerSaveMode: controller.isPowerSaveMode,
-              isBatteryOptimizationExempt: !controller.isPowerSaveMode,
+              isBatteryOptimizationExempt:
+                  controller.isBatteryOptimizationExempt,
               initialQuality: controller.selectedQuality,
+              initialAppPreferences: controller.appPreferences,
+              storageStats: controller.storageStats,
+              audioCacheUsedBytes: controller.audioCacheUsedBytes,
+              downloadedTrackCount: controller.downloadedTrackCount,
               initialAppIcon: controller.selectedAppIcon,
               initialVisualStyle: controller.visualStyle,
               initialDynamicLyricsBackground:
@@ -533,8 +547,11 @@ class _AppShellState extends State<AppShell> {
               isUpdatingYouTubeAuth: controller.isUpdatingYouTubeAuth,
               ambientColor: widget.ambientColor,
               allowClearWhenZero: true,
-              lyricsAppearanceSubtitle: 'Offset $offsetLabel · $fontSubtitle',
+              lyricsAppearanceSubtitle: lyricsSummary,
               onQualityChanged: controller.setStreamingQuality,
+              onAppPreferencesChanged: (AppPreferences next) async {
+                await controller.updateAppPreferences(next);
+              },
               onAppIconChanged: (AppIconOption icon) =>
                   unawaited(controller.setAppIcon(icon)),
               onVisualStyleChanged: (FlumusicVisualStyle style) =>
@@ -551,21 +568,24 @@ class _AppShellState extends State<AppShell> {
               onClearYouTubeAuthCookies: controller.clearYouTubeAuthCookies,
               onOpenLyricsAppearance: () =>
                   _openWiredLyricsAppearance(settingsContext, controller),
+              onClearCacheScope: controller.clearCacheScope,
+              onExportDiagnostics: controller.exportRedactedDiagnostics,
               onClearCache: () async {
-                final int cleared = await controller.clearExpiredCache();
+                final int cleared =
+                    await controller.clearCacheScope(CacheClearScope.all);
                 if (!settingsContext.mounted) return;
                 ScaffoldMessenger.of(settingsContext).showSnackBar(
                   SnackBar(
-                    content: Text('Cleared $cleared expired cache entries'),
+                    content: Text('Caché limpiado ($cleared elementos)'),
                   ),
                 );
               },
               onReviewBatteryOptimization: () async {
-                await controller.refreshPowerSaveMode();
+                await controller.openBatteryOptimizationSettings();
                 if (!settingsContext.mounted) return;
-                final String statusText = controller.isPowerSaveMode
-                    ? 'Power save mode is active; visual effects reduced'
-                    : 'Battery optimization status refreshed';
+                final String statusText = controller.isBatteryOptimizationExempt
+                    ? 'Optimización de batería exenta'
+                    : 'Revisa los ajustes de batería de Android para reproducción sin cortes';
                 ScaffoldMessenger.of(settingsContext).showSnackBar(
                   SnackBar(content: Text(statusText)),
                 );
@@ -619,6 +639,8 @@ class _AppShellState extends State<AppShell> {
       context,
       track: track,
       isPowerSaveMode: controller.isPowerSaveMode,
+      downloadStatus: controller.downloadStatusFor(track.id),
+      onToggleDownload: () => unawaited(controller.toggleDownloadTrack(track)),
       onPlayNext: () => unawaited(controller.insertNext(track)),
       onAddToQueue: () => unawaited(controller.addToQueue(track)),
       onAddToPlaylist: () => _showPlaylistPicker(context, controller, track),
@@ -794,7 +816,7 @@ class _AppShellState extends State<AppShell> {
                         const SizedBox(height: FlumusicSpacing.sm),
                         ListTile(
                           leading: const Icon(
-                            Icons.add_rounded,
+                            CupertinoIcons.add,
                             color: FlumusicColors.accent,
                           ),
                           title: const Text('+ New Playlist'),
@@ -823,7 +845,7 @@ class _AppShellState extends State<AppShell> {
                         for (final Playlist playlist in playlists)
                           ListTile(
                             leading: const Icon(
-                              Icons.queue_music_rounded,
+                              CupertinoIcons.music_note_list,
                               color: FlumusicColors.onSurfaceVariant,
                             ),
                             title: Text(playlist.name),
@@ -892,6 +914,8 @@ class _AppShellState extends State<AppShell> {
                 isPowerSaveMode: isPowerSaveMode,
                 quickResumeTrack: controller.quickResumeTrack,
                 recentlyPlayed: controller.recentHistory,
+                downloadedTracks: controller.downloadedTracks,
+                isTrackDownloaded: controller.isTrackDownloaded,
                 playlists: controller.playlists,
                 playlistArtworkUrls: controller.playlistArtworkUrls,
                 homeFeed: controller.homeFeed,
@@ -900,6 +924,8 @@ class _AppShellState extends State<AppShell> {
                 onRetry: () => unawaited(controller.refreshLibrary()),
                 onTrackTap: (Track track) =>
                     unawaited(controller.playTrack(track)),
+                onTrackMenuTap: (Track track) =>
+                    _showWiredTrackActions(context, controller, track),
                 onPlayTracks: (List<Track> tracks, int startIndex) =>
                     unawaited(controller.playTracks(tracks, startIndex: startIndex)),
                 onPlayAllRecentlyPlayed: (List<Track> tracks) =>
@@ -1297,7 +1323,7 @@ class _BottomNavBar extends StatelessWidget {
                 child: Row(
                   children: <Widget>[
                     _NavItem(
-                      icon: Icons.home_rounded,
+                      icon: CupertinoIcons.house_fill,
                       label: 'Home',
                       selected: currentTab == AppTab.home,
                       isGlass: isGlass,
@@ -1306,7 +1332,7 @@ class _BottomNavBar extends StatelessWidget {
                     ),
                     const SizedBox(width: 4.0),
                     _NavItem(
-                      icon: Icons.library_music_rounded,
+                      icon: CupertinoIcons.music_albums_fill,
                       label: 'Library',
                       selected: currentTab == AppTab.library,
                       isGlass: isGlass,
@@ -1364,7 +1390,7 @@ class _BottomNavBar extends StatelessWidget {
                           ),
                           alignment: Alignment.center,
                           child: Icon(
-                            Icons.search_rounded,
+                            CupertinoIcons.search,
                             size: 24.0,
                             color: isSearchActive
                                 ? FlumusicColors.accent

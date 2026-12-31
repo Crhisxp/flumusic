@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -7,8 +7,9 @@ use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::{
-    LyricsKind, LyricsLine, LyricsPayload, LyricsSource, LyricsWord, PlaybackError, Playlist,
-    ProviderId, Track, TrackId,
+    AppPreferences, AudioQuality, AudioQueue, CacheClearScope, DownloadStatus,
+    DownloadedTrackInfo, LyricsKind, LyricsLine, LyricsPayload, LyricsSource, LyricsWord,
+    PlaybackError, Playlist, ProviderId, QueueSnapshot, RepeatMode, StorageStats, Track, TrackId,
 };
 use crate::providers::lyrics::lyrics_kind_rank;
 use crate::storage::{
@@ -122,15 +123,77 @@ CREATE INDEX IF NOT EXISTS idx_home_feed_cache_expires_at
     ON home_feed_cache (expires_at_epoch_ms);
 "#;
 
+const MIGRATION_005: &str = r#"
+CREATE TABLE IF NOT EXISTS queue_state (
+    singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
+    queue_json TEXT NOT NULL,
+    current_index INTEGER,
+    position_ms INTEGER NOT NULL DEFAULT 0,
+    updated_at_epoch_ms INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS downloads (
+    provider TEXT NOT NULL,
+    external_id TEXT NOT NULL,
+    status TEXT NOT NULL,
+    progress_percent INTEGER NOT NULL DEFAULT 0,
+    file_path TEXT,
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    is_auto_download INTEGER NOT NULL DEFAULT 0,
+    downloaded_at_epoch_ms INTEGER NOT NULL DEFAULT 0,
+    last_played_at_epoch_ms INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (provider, external_id),
+    FOREIGN KEY (provider, external_id) REFERENCES tracks (provider, external_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_downloads_auto_lru
+    ON downloads (is_auto_download, last_played_at_epoch_ms ASC);
+"#;
+
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, MIGRATION_001),
     (2, MIGRATION_002),
     (3, MIGRATION_003),
     (4, MIGRATION_004),
+    (5, MIGRATION_005),
 ];
 
 const SETTING_LYRICS_OFFSET_MS: &str = "lyrics_offset_ms";
 const SETTING_YOUTUBE_AUTH_COOKIES: &str = "ytm_auth_cookies";
+const SETTING_APP_PREFERENCES_JSON: &str = "app_preferences_json";
+
+#[derive(Debug, Serialize, Deserialize)]
+struct AppPreferencesDto {
+    audio_quality_wifi: String,
+    audio_quality_cellular: String,
+    autoplay_enabled: bool,
+    lyrics_provider_order: Vec<String>,
+    audio_cache_limit_mb: u32,
+    offline_only_mode: bool,
+    smart_download_enabled: bool,
+    smart_download_wifi_only: bool,
+    smart_download_limit_mb: u32,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct TrackDto {
+    provider: String,
+    external_id: String,
+    title: String,
+    artist: String,
+    album: Option<String>,
+    duration_ms: u64,
+    artwork_url: Option<String>,
+    explicit: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct QueuePayloadDto {
+    items: Vec<TrackDto>,
+    repeat_mode: String,
+    shuffle_enabled: bool,
+    shuffle_order: Vec<usize>,
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 struct LyricsWordDto {
@@ -150,6 +213,7 @@ struct LyricsLineDto {
 /// SQLite-backed implementation of [`MetadataSyncProvider`].
 pub struct SqliteMetadataStore {
     conn: Mutex<Connection>,
+    db_path: Option<PathBuf>,
 }
 
 impl SqliteMetadataStore {
@@ -160,16 +224,19 @@ impl SqliteMetadataStore {
         configure_and_migrate(&mut conn, "open_in_memory")?;
         Ok(Self {
             conn: Mutex::new(conn),
+            db_path: None,
         })
     }
 
     /// Opens (or creates) a file-backed SQLite metadata store and runs migrations.
     pub fn open_file(path: impl AsRef<Path>) -> Result<Self, PlaybackError> {
-        let mut conn = Connection::open(path.as_ref())
+        let path_buf = path.as_ref().to_path_buf();
+        let mut conn = Connection::open(&path_buf)
             .map_err(|err| storage_error("open_file", err.to_string()))?;
         configure_and_migrate(&mut conn, "open_file")?;
         Ok(Self {
             conn: Mutex::new(conn),
+            db_path: Some(path_buf),
         })
     }
 
@@ -1049,6 +1116,569 @@ impl MetadataSyncProvider for SqliteMetadataStore {
             .map_err(|err| storage_error(op, err.to_string()))?;
         Ok(Some(payload_json))
     }
+
+    fn load_app_preferences(&self) -> Result<AppPreferences, PlaybackError> {
+        let op = "load_app_preferences";
+        let conn = self.lock_conn(op)?;
+        let value_opt: Option<String> = conn
+            .query_row(
+                "SELECT value FROM app_settings WHERE key = ?1",
+                params![SETTING_APP_PREFERENCES_JSON],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|err| storage_error(op, err.to_string()))?;
+
+        let Some(raw) = value_opt else {
+            return Ok(AppPreferences::default());
+        };
+        let Ok(dto) = serde_json::from_str::<AppPreferencesDto>(&raw) else {
+            return Ok(AppPreferences::default());
+        };
+        Ok(AppPreferences {
+            audio_quality_wifi: str_to_audio_quality(&dto.audio_quality_wifi),
+            audio_quality_cellular: str_to_audio_quality(&dto.audio_quality_cellular),
+            autoplay_enabled: dto.autoplay_enabled,
+            lyrics_provider_order: dto.lyrics_provider_order,
+            audio_cache_limit_mb: dto.audio_cache_limit_mb,
+            offline_only_mode: dto.offline_only_mode,
+            smart_download_enabled: dto.smart_download_enabled,
+            smart_download_wifi_only: dto.smart_download_wifi_only,
+            smart_download_limit_mb: dto.smart_download_limit_mb,
+        }
+        .sanitized())
+    }
+
+    fn save_app_preferences(&self, prefs: &AppPreferences) -> Result<AppPreferences, PlaybackError> {
+        let op = "save_app_preferences";
+        let clean = prefs.sanitized();
+        let dto = AppPreferencesDto {
+            audio_quality_wifi: audio_quality_to_str(clean.audio_quality_wifi).to_string(),
+            audio_quality_cellular: audio_quality_to_str(clean.audio_quality_cellular).to_string(),
+            autoplay_enabled: clean.autoplay_enabled,
+            lyrics_provider_order: clean.lyrics_provider_order.clone(),
+            audio_cache_limit_mb: clean.audio_cache_limit_mb,
+            offline_only_mode: clean.offline_only_mode,
+            smart_download_enabled: clean.smart_download_enabled,
+            smart_download_wifi_only: clean.smart_download_wifi_only,
+            smart_download_limit_mb: clean.smart_download_limit_mb,
+        };
+        let json = serde_json::to_string(&dto).map_err(|err| storage_error(op, err.to_string()))?;
+        let conn = self.lock_conn(op)?;
+        conn.execute(
+            "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![SETTING_APP_PREFERENCES_JSON, json],
+        )
+        .map_err(|err| storage_error(op, err.to_string()))?;
+        Ok(clean)
+    }
+
+    fn save_queue_snapshot(
+        &self,
+        queue: &AudioQueue,
+        position_ms: u64,
+        now_epoch_ms: u64,
+    ) -> Result<(), PlaybackError> {
+        let op = "save_queue_snapshot";
+        let payload = QueuePayloadDto {
+            items: queue.items.iter().map(TrackDto::from).collect(),
+            repeat_mode: repeat_mode_to_str(queue.repeat_mode).to_string(),
+            shuffle_enabled: queue.shuffle_enabled,
+            shuffle_order: queue.shuffle_order.clone(),
+        };
+        let queue_json =
+            serde_json::to_string(&payload).map_err(|err| storage_error(op, err.to_string()))?;
+        let current_idx = queue
+            .current_index
+            .map(|idx| i64::try_from(idx).map_err(|e| storage_error(op, e.to_string())))
+            .transpose()?;
+        let pos_i64 = u64_to_i64(position_ms, op)?;
+        let updated_i64 = u64_to_i64(now_epoch_ms, op)?;
+
+        let conn = self.lock_conn(op)?;
+        conn.execute(
+            "INSERT INTO queue_state (singleton_id, queue_json, current_index, position_ms, updated_at_epoch_ms)
+             VALUES (1, ?1, ?2, ?3, ?4)
+             ON CONFLICT(singleton_id) DO UPDATE SET
+                 queue_json = excluded.queue_json,
+                 current_index = excluded.current_index,
+                 position_ms = excluded.position_ms,
+                 updated_at_epoch_ms = excluded.updated_at_epoch_ms",
+            params![queue_json, current_idx, pos_i64, updated_i64],
+        )
+        .map_err(|err| storage_error(op, err.to_string()))?;
+        Ok(())
+    }
+
+    fn update_queue_position_ms(
+        &self,
+        position_ms: u64,
+        now_epoch_ms: u64,
+    ) -> Result<(), PlaybackError> {
+        let op = "update_queue_position_ms";
+        let pos_i64 = u64_to_i64(position_ms, op)?;
+        let updated_i64 = u64_to_i64(now_epoch_ms, op)?;
+        let conn = self.lock_conn(op)?;
+        conn.execute(
+            "UPDATE queue_state
+             SET position_ms = ?1, updated_at_epoch_ms = ?2
+             WHERE singleton_id = 1",
+            params![pos_i64, updated_i64],
+        )
+        .map_err(|err| storage_error(op, err.to_string()))?;
+        Ok(())
+    }
+
+    fn load_queue_snapshot(&self) -> Result<Option<QueueSnapshot>, PlaybackError> {
+        let op = "load_queue_snapshot";
+        let conn = self.lock_conn(op)?;
+        let row_opt: Option<(String, Option<i64>, i64, i64)> = conn
+            .query_row(
+                "SELECT queue_json, current_index, position_ms, updated_at_epoch_ms
+                 FROM queue_state
+                 WHERE singleton_id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()
+            .map_err(|err| storage_error(op, err.to_string()))?;
+
+        let Some((queue_json, current_idx_opt, pos_i64, updated_i64)) = row_opt else {
+            return Ok(None);
+        };
+        let payload: QueuePayloadDto =
+            serde_json::from_str(&queue_json).map_err(|err| storage_error(op, err.to_string()))?;
+        let mut items = Vec::with_capacity(payload.items.len());
+        for dto in payload.items {
+            items.push(dto.into_track(op)?);
+        }
+        let current_index = current_idx_opt
+            .and_then(|v| usize::try_from(v).ok())
+            .filter(|&idx| idx < items.len());
+        let repeat_mode = str_to_repeat_mode(&payload.repeat_mode);
+        let shuffle_order = if payload.shuffle_order.len() == items.len() {
+            payload.shuffle_order
+        } else {
+            Vec::new()
+        };
+        let shuffle_enabled = payload.shuffle_enabled && !shuffle_order.is_empty();
+        let queue = AudioQueue {
+            items,
+            current_index,
+            repeat_mode,
+            shuffle_enabled,
+            shuffle_order,
+        };
+        Ok(Some(QueueSnapshot {
+            queue,
+            position_ms: i64_to_u64(pos_i64, op)?,
+            updated_at_epoch_ms: i64_to_u64(updated_i64, op)?,
+        }))
+    }
+
+    fn get_storage_stats(&self) -> Result<StorageStats, PlaybackError> {
+        let op = "get_storage_stats";
+        let conn = self.lock_conn(op)?;
+        let lyrics_v1: i64 = conn
+            .query_row("SELECT COUNT(*) FROM lyrics_cache", [], |r| r.get(0))
+            .map_err(|e| storage_error(op, e.to_string()))?;
+        let lyrics_v2: i64 = conn
+            .query_row("SELECT COUNT(*) FROM lyrics_cache_v2", [], |r| r.get(0))
+            .map_err(|e| storage_error(op, e.to_string()))?;
+        let artwork_entries: i64 = conn
+            .query_row("SELECT COUNT(*) FROM artwork_cache", [], |r| r.get(0))
+            .map_err(|e| storage_error(op, e.to_string()))?;
+        let home_feed_entries: i64 = conn
+            .query_row("SELECT COUNT(*) FROM home_feed_cache", [], |r| r.get(0))
+            .map_err(|e| storage_error(op, e.to_string()))?;
+        let (downloaded_tracks, downloads_bytes): (i64, i64) = conn
+            .query_row(
+                "SELECT COUNT(*), COALESCE(SUM(size_bytes), 0)
+                 FROM downloads
+                 WHERE status = 'downloaded'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(|e| storage_error(op, e.to_string()))?;
+
+        let database_bytes = self
+            .db_path
+            .as_deref()
+            .and_then(|p| std::fs::metadata(p).ok())
+            .map_or(0, |m| m.len());
+
+        Ok(StorageStats {
+            lyrics_entries: i64_to_u64(lyrics_v1.saturating_add(lyrics_v2), op)?,
+            artwork_entries: i64_to_u64(artwork_entries, op)?,
+            home_feed_entries: i64_to_u64(home_feed_entries, op)?,
+            downloaded_tracks: i64_to_u64(downloaded_tracks, op)?,
+            downloads_bytes: i64_to_u64(downloads_bytes, op)?,
+            database_bytes,
+        })
+    }
+
+    fn clear_cache(&self, scope: CacheClearScope) -> Result<u64, PlaybackError> {
+        let op = "clear_cache";
+        let mut conn = self.lock_conn(op)?;
+        let tx = conn
+            .transaction()
+            .map_err(|err| storage_error(op, err.to_string()))?;
+        let mut deleted: usize = 0;
+
+        match scope {
+            CacheClearScope::All => {
+                deleted += tx
+                    .execute("DELETE FROM lyrics_cache", [])
+                    .map_err(|e| storage_error(op, e.to_string()))?;
+                deleted += tx
+                    .execute("DELETE FROM lyrics_cache_v2", [])
+                    .map_err(|e| storage_error(op, e.to_string()))?;
+                deleted += tx
+                    .execute("DELETE FROM artwork_cache", [])
+                    .map_err(|e| storage_error(op, e.to_string()))?;
+                deleted += tx
+                    .execute("DELETE FROM home_feed_cache", [])
+                    .map_err(|e| storage_error(op, e.to_string()))?;
+            }
+            CacheClearScope::Lyrics => {
+                deleted += tx
+                    .execute("DELETE FROM lyrics_cache", [])
+                    .map_err(|e| storage_error(op, e.to_string()))?;
+                deleted += tx
+                    .execute("DELETE FROM lyrics_cache_v2", [])
+                    .map_err(|e| storage_error(op, e.to_string()))?;
+            }
+            CacheClearScope::Artwork => {
+                deleted += tx
+                    .execute("DELETE FROM artwork_cache", [])
+                    .map_err(|e| storage_error(op, e.to_string()))?;
+            }
+            CacheClearScope::HomeFeed => {
+                deleted += tx
+                    .execute("DELETE FROM home_feed_cache", [])
+                    .map_err(|e| storage_error(op, e.to_string()))?;
+            }
+            CacheClearScope::StreamUrls => {}
+            CacheClearScope::Downloads => {
+                deleted += tx
+                    .execute("DELETE FROM downloads", [])
+                    .map_err(|e| storage_error(op, e.to_string()))?;
+            }
+        }
+
+        tx.commit()
+            .map_err(|err| storage_error(op, err.to_string()))?;
+        u64::try_from(deleted).map_err(|err| storage_error(op, err.to_string()))
+    }
+
+    fn upsert_download(&self, info: &DownloadedTrackInfo) -> Result<(), PlaybackError> {
+        let op = "upsert_download";
+        let size_i64 = u64_to_i64(info.size_bytes, op)?;
+        let downloaded_i64 = u64_to_i64(info.downloaded_at_epoch_ms, op)?;
+        let last_played_i64 = u64_to_i64(info.last_played_at_epoch_ms, op)?;
+        let mut conn = self.lock_conn(op)?;
+        let tx = conn
+            .transaction()
+            .map_err(|err| storage_error(op, err.to_string()))?;
+        upsert_track(&tx, &info.track, op)?;
+        tx.execute(
+            "INSERT INTO downloads (
+                 provider, external_id, status, progress_percent, file_path,
+                 size_bytes, is_auto_download, downloaded_at_epoch_ms, last_played_at_epoch_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(provider, external_id) DO UPDATE SET
+                 status = excluded.status,
+                 progress_percent = excluded.progress_percent,
+                 file_path = excluded.file_path,
+                 size_bytes = excluded.size_bytes,
+                 is_auto_download = excluded.is_auto_download,
+                 downloaded_at_epoch_ms = excluded.downloaded_at_epoch_ms,
+                 last_played_at_epoch_ms = excluded.last_played_at_epoch_ms",
+            params![
+                provider_to_str(&info.track.id.provider),
+                info.track.id.external_id,
+                download_status_to_str(info.status),
+                i64::from(info.progress_percent.min(100)),
+                info.file_path,
+                size_i64,
+                i64::from(info.is_auto_download),
+                downloaded_i64,
+                last_played_i64,
+            ],
+        )
+        .map_err(|err| storage_error(op, err.to_string()))?;
+        tx.commit()
+            .map_err(|err| storage_error(op, err.to_string()))?;
+        Ok(())
+    }
+
+    fn get_download(
+        &self,
+        track_id: &TrackId,
+    ) -> Result<Option<DownloadedTrackInfo>, PlaybackError> {
+        let op = "get_download";
+        let conn = self.lock_conn(op)?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT t.provider, t.external_id, t.title, t.artist, t.album,
+                        t.duration_ms, t.artwork_url, t.explicit,
+                        d.status, d.progress_percent, d.file_path, d.size_bytes,
+                        d.is_auto_download, d.downloaded_at_epoch_ms, d.last_played_at_epoch_ms
+                 FROM downloads d
+                 INNER JOIN tracks t
+                    ON t.provider = d.provider AND t.external_id = d.external_id
+                 WHERE d.provider = ?1 AND d.external_id = ?2",
+            )
+            .map_err(|err| storage_error(op, err.to_string()))?;
+        stmt.query_row(
+            params![provider_to_str(&track_id.provider), track_id.external_id],
+            |row| read_download_row(row),
+        )
+        .optional()
+        .map_err(|err| storage_error(op, err.to_string()))?
+        .transpose()
+    }
+
+    fn list_downloads(&self) -> Result<Vec<DownloadedTrackInfo>, PlaybackError> {
+        let op = "list_downloads";
+        let conn = self.lock_conn(op)?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT t.provider, t.external_id, t.title, t.artist, t.album,
+                        t.duration_ms, t.artwork_url, t.explicit,
+                        d.status, d.progress_percent, d.file_path, d.size_bytes,
+                        d.is_auto_download, d.downloaded_at_epoch_ms, d.last_played_at_epoch_ms
+                 FROM downloads d
+                 INNER JOIN tracks t
+                    ON t.provider = d.provider AND t.external_id = d.external_id
+                 ORDER BY d.downloaded_at_epoch_ms DESC",
+            )
+            .map_err(|err| storage_error(op, err.to_string()))?;
+        let rows = stmt
+            .query_map([], read_download_row)
+            .map_err(|err| storage_error(op, err.to_string()))?;
+        let mut out = Vec::new();
+        for item in rows {
+            out.push(item.map_err(|err| storage_error(op, err.to_string()))??);
+        }
+        Ok(out)
+    }
+
+    fn delete_download(&self, track_id: &TrackId) -> Result<Option<String>, PlaybackError> {
+        let op = "delete_download";
+        let mut conn = self.lock_conn(op)?;
+        let tx = conn
+            .transaction()
+            .map_err(|err| storage_error(op, err.to_string()))?;
+        let existing_path: Option<Option<String>> = tx
+            .query_row(
+                "SELECT file_path FROM downloads WHERE provider = ?1 AND external_id = ?2",
+                params![provider_to_str(&track_id.provider), track_id.external_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|err| storage_error(op, err.to_string()))?;
+        tx.execute(
+            "DELETE FROM downloads WHERE provider = ?1 AND external_id = ?2",
+            params![provider_to_str(&track_id.provider), track_id.external_id],
+        )
+        .map_err(|err| storage_error(op, err.to_string()))?;
+        tx.commit()
+            .map_err(|err| storage_error(op, err.to_string()))?;
+        Ok(existing_path.flatten())
+    }
+
+    fn touch_download_last_played(
+        &self,
+        track_id: &TrackId,
+        now_epoch_ms: u64,
+    ) -> Result<(), PlaybackError> {
+        let op = "touch_download_last_played";
+        let now_i64 = u64_to_i64(now_epoch_ms, op)?;
+        let conn = self.lock_conn(op)?;
+        conn.execute(
+            "UPDATE downloads
+             SET last_played_at_epoch_ms = ?1
+             WHERE provider = ?2 AND external_id = ?3",
+            params![
+                now_i64,
+                provider_to_str(&track_id.provider),
+                track_id.external_id
+            ],
+        )
+        .map_err(|err| storage_error(op, err.to_string()))?;
+        Ok(())
+    }
+
+    fn list_most_played_tracks(&self, limit: usize) -> Result<Vec<(Track, u64)>, PlaybackError> {
+        let op = "list_most_played_tracks";
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let limit_i64 = i64::try_from(limit).map_err(|e| storage_error(op, e.to_string()))?;
+        let conn = self.lock_conn(op)?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT t.provider, t.external_id, t.title, t.artist, t.album,
+                        t.duration_ms, t.artwork_url, t.explicit,
+                        COUNT(h.id) AS play_count
+                 FROM playback_history h
+                 INNER JOIN tracks t
+                    ON t.provider = h.provider AND t.external_id = h.external_id
+                 GROUP BY h.provider, h.external_id
+                 ORDER BY play_count DESC, MAX(h.played_at_epoch_ms) DESC
+                 LIMIT ?1",
+            )
+            .map_err(|err| storage_error(op, err.to_string()))?;
+        let rows = stmt
+            .query_map(params![limit_i64], |row| {
+                let track = row_to_track(row, op);
+                let count: i64 = row.get(8)?;
+                Ok((track, count))
+            })
+            .map_err(|err| storage_error(op, err.to_string()))?;
+        let mut out = Vec::new();
+        for item in rows {
+            let (track_res, count_i64) =
+                item.map_err(|err| storage_error(op, err.to_string()))?;
+            out.push((track_res?, i64_to_u64(count_i64, op)?));
+        }
+        Ok(out)
+    }
+
+    fn list_auto_downloads_lru(&self) -> Result<Vec<DownloadedTrackInfo>, PlaybackError> {
+        let op = "list_auto_downloads_lru";
+        let conn = self.lock_conn(op)?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT t.provider, t.external_id, t.title, t.artist, t.album,
+                        t.duration_ms, t.artwork_url, t.explicit,
+                        d.status, d.progress_percent, d.file_path, d.size_bytes,
+                        d.is_auto_download, d.downloaded_at_epoch_ms, d.last_played_at_epoch_ms
+                 FROM downloads d
+                 INNER JOIN tracks t
+                    ON t.provider = d.provider AND t.external_id = d.external_id
+                 WHERE d.is_auto_download = 1 AND d.status = 'downloaded'
+                 ORDER BY d.last_played_at_epoch_ms ASC, d.downloaded_at_epoch_ms ASC",
+            )
+            .map_err(|err| storage_error(op, err.to_string()))?;
+        let rows = stmt
+            .query_map([], read_download_row)
+            .map_err(|err| storage_error(op, err.to_string()))?;
+        let mut out = Vec::new();
+        for item in rows {
+            out.push(item.map_err(|err| storage_error(op, err.to_string()))??);
+        }
+        Ok(out)
+    }
+}
+
+fn read_download_row(row: &Row<'_>) -> rusqlite::Result<Result<DownloadedTrackInfo, PlaybackError>> {
+    let op = "read_download_row";
+    let track_res = row_to_track(row, op);
+    let status_str: String = row.get(8)?;
+    let progress_i64: i64 = row.get(9)?;
+    let file_path: Option<String> = row.get(10)?;
+    let size_i64: i64 = row.get(11)?;
+    let is_auto_i64: i64 = row.get(12)?;
+    let downloaded_i64: i64 = row.get(13)?;
+    let last_played_i64: i64 = row.get(14)?;
+
+    Ok((|| {
+        Ok(DownloadedTrackInfo {
+            track: track_res?,
+            status: str_to_download_status(&status_str),
+            progress_percent: u8::try_from(progress_i64.clamp(0, 100)).unwrap_or(0),
+            file_path,
+            size_bytes: i64_to_u64(size_i64, op)?,
+            is_auto_download: is_auto_i64 != 0,
+            downloaded_at_epoch_ms: i64_to_u64(downloaded_i64, op)?,
+            last_played_at_epoch_ms: i64_to_u64(last_played_i64, op)?,
+        })
+    })())
+}
+
+impl From<&Track> for TrackDto {
+    fn from(track: &Track) -> Self {
+        Self {
+            provider: provider_to_str(&track.id.provider).to_string(),
+            external_id: track.id.external_id.clone(),
+            title: track.title.clone(),
+            artist: track.artist.clone(),
+            album: track.album.clone(),
+            duration_ms: track.duration_ms,
+            artwork_url: track.artwork_url.clone(),
+            explicit: track.explicit,
+        }
+    }
+}
+
+impl TrackDto {
+    fn into_track(self, op: &str) -> Result<Track, PlaybackError> {
+        Ok(Track {
+            id: TrackId {
+                provider: str_to_provider(&self.provider, op)?,
+                external_id: self.external_id,
+            },
+            title: self.title,
+            artist: self.artist,
+            album: self.album,
+            duration_ms: self.duration_ms,
+            artwork_url: self.artwork_url,
+            explicit: self.explicit,
+        })
+    }
+}
+
+fn audio_quality_to_str(q: AudioQuality) -> &'static str {
+    match q {
+        AudioQuality::Standard => "standard",
+        AudioQuality::High => "high",
+        AudioQuality::Lossless => "lossless",
+    }
+}
+
+fn str_to_audio_quality(s: &str) -> AudioQuality {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "standard" => AudioQuality::Standard,
+        "lossless" => AudioQuality::Lossless,
+        _ => AudioQuality::High,
+    }
+}
+
+fn repeat_mode_to_str(r: RepeatMode) -> &'static str {
+    match r {
+        RepeatMode::Off => "off",
+        RepeatMode::One => "one",
+        RepeatMode::All => "all",
+    }
+}
+
+fn str_to_repeat_mode(s: &str) -> RepeatMode {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "one" => RepeatMode::One,
+        "all" => RepeatMode::All,
+        _ => RepeatMode::Off,
+    }
+}
+
+fn download_status_to_str(s: DownloadStatus) -> &'static str {
+    match s {
+        DownloadStatus::Available => "available",
+        DownloadStatus::Downloading => "downloading",
+        DownloadStatus::Downloaded => "downloaded",
+        DownloadStatus::Failed => "failed",
+    }
+}
+
+fn str_to_download_status(s: &str) -> DownloadStatus {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "downloading" => DownloadStatus::Downloading,
+        "downloaded" => DownloadStatus::Downloaded,
+        "failed" => DownloadStatus::Failed,
+        _ => DownloadStatus::Available,
+    }
 }
 
 impl From<&LyricsWord> for LyricsWordDto {
@@ -1517,7 +2147,7 @@ mod tests {
                     row.get(0)
                 })
                 .expect("count migrations");
-            assert_eq!(migration_count, 4);
+            assert_eq!(migration_count, 5);
             drop(conn);
 
             store.add_favorite(&track, 1000).expect("add favorite");

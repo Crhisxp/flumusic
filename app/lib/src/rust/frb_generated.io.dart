@@ -34,6 +34,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PlaybackError
+      dco_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPlaybackError(
+          dynamic raw);
+
+  @protected
+  PlaybackError
       dco_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPlaybackError(
           dynamic raw);
 
@@ -49,6 +54,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   AlbumSearchItem dco_decode_album_search_item(dynamic raw);
+
+  @protected
+  AppPreferences dco_decode_app_preferences(dynamic raw);
 
   @protected
   ArtistAlbum dco_decode_artist_album(dynamic raw);
@@ -80,6 +88,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   AlbumSearchItem dco_decode_box_autoadd_album_search_item(dynamic raw);
 
   @protected
+  AppPreferences dco_decode_box_autoadd_app_preferences(dynamic raw);
+
+  @protected
   ArtistSearchItem dco_decode_box_autoadd_artist_search_item(dynamic raw);
 
   @protected
@@ -95,7 +106,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   LyricsLine dco_decode_box_autoadd_lyrics_line(dynamic raw);
 
   @protected
+  PlaybackErrorDto dco_decode_box_autoadd_playback_error_dto(dynamic raw);
+
+  @protected
   Playlist dco_decode_box_autoadd_playlist(dynamic raw);
+
+  @protected
+  QueueSnapshot dco_decode_box_autoadd_queue_snapshot(dynamic raw);
 
   @protected
   SearchResult dco_decode_box_autoadd_search_result(dynamic raw);
@@ -125,6 +142,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BigInt dco_decode_box_autoadd_usize(dynamic raw);
 
   @protected
+  CacheClearScope dco_decode_cache_clear_scope(dynamic raw);
+
+  @protected
+  DownloadStatus dco_decode_download_status(dynamic raw);
+
+  @protected
+  DownloadedTrackInfo dco_decode_downloaded_track_info(dynamic raw);
+
+  @protected
   GenreBrowseResult dco_decode_genre_browse_result(dynamic raw);
 
   @protected
@@ -150,6 +176,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<ArtistSearchItem> dco_decode_list_artist_search_item(dynamic raw);
+
+  @protected
+  List<DownloadedTrackInfo> dco_decode_list_downloaded_track_info(dynamic raw);
 
   @protected
   List<GenrePlaylistItem> dco_decode_list_genre_playlist_item(dynamic raw);
@@ -232,6 +261,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   AudioQuality? dco_decode_opt_box_autoadd_audio_quality(dynamic raw);
 
   @protected
+  PlaybackErrorDto? dco_decode_opt_box_autoadd_playback_error_dto(dynamic raw);
+
+  @protected
+  QueueSnapshot? dco_decode_opt_box_autoadd_queue_snapshot(dynamic raw);
+
+  @protected
   TopSearchResult? dco_decode_opt_box_autoadd_top_search_result(dynamic raw);
 
   @protected
@@ -253,6 +288,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<LyricsWord>? dco_decode_opt_list_lyrics_word(dynamic raw);
 
   @protected
+  PlaybackErrorCode dco_decode_playback_error_code(dynamic raw);
+
+  @protected
+  PlaybackErrorDto dco_decode_playback_error_dto(dynamic raw);
+
+  @protected
   PlaybackMediaMode dco_decode_playback_media_mode(dynamic raw);
 
   @protected
@@ -271,6 +312,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ProviderId dco_decode_provider_id(dynamic raw);
 
   @protected
+  QueueSnapshot dco_decode_queue_snapshot(dynamic raw);
+
+  @protected
   (List<LyricsLine>, LyricsSource)
       dco_decode_record_list_lyrics_line_lyrics_source(dynamic raw);
 
@@ -285,6 +329,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SearchResult dco_decode_search_result(dynamic raw);
+
+  @protected
+  SmartDownloadPlan dco_decode_smart_download_plan(dynamic raw);
+
+  @protected
+  StorageStats dco_decode_storage_stats(dynamic raw);
 
   @protected
   StreamSource dco_decode_stream_source(dynamic raw);
@@ -332,6 +382,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PlaybackError
+      sse_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPlaybackError(
+          SseDeserializer deserializer);
+
+  @protected
+  PlaybackError
       sse_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPlaybackError(
           SseDeserializer deserializer);
 
@@ -347,6 +402,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   AlbumSearchItem sse_decode_album_search_item(SseDeserializer deserializer);
+
+  @protected
+  AppPreferences sse_decode_app_preferences(SseDeserializer deserializer);
 
   @protected
   ArtistAlbum sse_decode_artist_album(SseDeserializer deserializer);
@@ -379,6 +437,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
       SseDeserializer deserializer);
 
   @protected
+  AppPreferences sse_decode_box_autoadd_app_preferences(
+      SseDeserializer deserializer);
+
+  @protected
   ArtistSearchItem sse_decode_box_autoadd_artist_search_item(
       SseDeserializer deserializer);
 
@@ -396,7 +458,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   LyricsLine sse_decode_box_autoadd_lyrics_line(SseDeserializer deserializer);
 
   @protected
+  PlaybackErrorDto sse_decode_box_autoadd_playback_error_dto(
+      SseDeserializer deserializer);
+
+  @protected
   Playlist sse_decode_box_autoadd_playlist(SseDeserializer deserializer);
+
+  @protected
+  QueueSnapshot sse_decode_box_autoadd_queue_snapshot(
+      SseDeserializer deserializer);
 
   @protected
   SearchResult sse_decode_box_autoadd_search_result(
@@ -430,6 +500,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BigInt sse_decode_box_autoadd_usize(SseDeserializer deserializer);
 
   @protected
+  CacheClearScope sse_decode_cache_clear_scope(SseDeserializer deserializer);
+
+  @protected
+  DownloadStatus sse_decode_download_status(SseDeserializer deserializer);
+
+  @protected
+  DownloadedTrackInfo sse_decode_downloaded_track_info(
+      SseDeserializer deserializer);
+
+  @protected
   GenreBrowseResult sse_decode_genre_browse_result(
       SseDeserializer deserializer);
 
@@ -458,6 +538,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<ArtistSearchItem> sse_decode_list_artist_search_item(
+      SseDeserializer deserializer);
+
+  @protected
+  List<DownloadedTrackInfo> sse_decode_list_downloaded_track_info(
       SseDeserializer deserializer);
 
   @protected
@@ -553,6 +637,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
       SseDeserializer deserializer);
 
   @protected
+  PlaybackErrorDto? sse_decode_opt_box_autoadd_playback_error_dto(
+      SseDeserializer deserializer);
+
+  @protected
+  QueueSnapshot? sse_decode_opt_box_autoadd_queue_snapshot(
+      SseDeserializer deserializer);
+
+  @protected
   TopSearchResult? sse_decode_opt_box_autoadd_top_search_result(
       SseDeserializer deserializer);
 
@@ -577,6 +669,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
       SseDeserializer deserializer);
 
   @protected
+  PlaybackErrorCode sse_decode_playback_error_code(
+      SseDeserializer deserializer);
+
+  @protected
+  PlaybackErrorDto sse_decode_playback_error_dto(SseDeserializer deserializer);
+
+  @protected
   PlaybackMediaMode sse_decode_playback_media_mode(
       SseDeserializer deserializer);
 
@@ -597,6 +696,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ProviderId sse_decode_provider_id(SseDeserializer deserializer);
 
   @protected
+  QueueSnapshot sse_decode_queue_snapshot(SseDeserializer deserializer);
+
+  @protected
   (List<LyricsLine>, LyricsSource)
       sse_decode_record_list_lyrics_line_lyrics_source(
           SseDeserializer deserializer);
@@ -614,6 +716,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SearchResult sse_decode_search_result(SseDeserializer deserializer);
+
+  @protected
+  SmartDownloadPlan sse_decode_smart_download_plan(
+      SseDeserializer deserializer);
+
+  @protected
+  StorageStats sse_decode_storage_stats(SseDeserializer deserializer);
 
   @protected
   StreamSource sse_decode_stream_source(SseDeserializer deserializer);
@@ -663,6 +772,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void
+      sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPlaybackError(
+          PlaybackError self, SseSerializer serializer);
+
+  @protected
+  void
       sse_encode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPlaybackError(
           PlaybackError self, SseSerializer serializer);
 
@@ -679,6 +793,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_album_search_item(
       AlbumSearchItem self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_app_preferences(
+      AppPreferences self, SseSerializer serializer);
 
   @protected
   void sse_encode_artist_album(ArtistAlbum self, SseSerializer serializer);
@@ -712,6 +830,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
       AlbumSearchItem self, SseSerializer serializer);
 
   @protected
+  void sse_encode_box_autoadd_app_preferences(
+      AppPreferences self, SseSerializer serializer);
+
+  @protected
   void sse_encode_box_autoadd_artist_search_item(
       ArtistSearchItem self, SseSerializer serializer);
 
@@ -732,7 +854,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
       LyricsLine self, SseSerializer serializer);
 
   @protected
+  void sse_encode_box_autoadd_playback_error_dto(
+      PlaybackErrorDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_box_autoadd_playlist(Playlist self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_queue_snapshot(
+      QueueSnapshot self, SseSerializer serializer);
 
   @protected
   void sse_encode_box_autoadd_search_result(
@@ -766,6 +896,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_box_autoadd_usize(BigInt self, SseSerializer serializer);
 
   @protected
+  void sse_encode_cache_clear_scope(
+      CacheClearScope self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_download_status(
+      DownloadStatus self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_downloaded_track_info(
+      DownloadedTrackInfo self, SseSerializer serializer);
+
+  @protected
   void sse_encode_genre_browse_result(
       GenreBrowseResult self, SseSerializer serializer);
 
@@ -797,6 +939,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_artist_search_item(
       List<ArtistSearchItem> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_downloaded_track_info(
+      List<DownloadedTrackInfo> self, SseSerializer serializer);
 
   @protected
   void sse_encode_list_genre_playlist_item(
@@ -895,6 +1041,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
       AudioQuality? self, SseSerializer serializer);
 
   @protected
+  void sse_encode_opt_box_autoadd_playback_error_dto(
+      PlaybackErrorDto? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_queue_snapshot(
+      QueueSnapshot? self, SseSerializer serializer);
+
+  @protected
   void sse_encode_opt_box_autoadd_top_search_result(
       TopSearchResult? self, SseSerializer serializer);
 
@@ -919,6 +1073,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
       List<LyricsWord>? self, SseSerializer serializer);
 
   @protected
+  void sse_encode_playback_error_code(
+      PlaybackErrorCode self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_playback_error_dto(
+      PlaybackErrorDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_playback_media_mode(
       PlaybackMediaMode self, SseSerializer serializer);
 
@@ -940,6 +1102,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_provider_id(ProviderId self, SseSerializer serializer);
 
   @protected
+  void sse_encode_queue_snapshot(QueueSnapshot self, SseSerializer serializer);
+
+  @protected
   void sse_encode_record_list_lyrics_line_lyrics_source(
       (List<LyricsLine>, LyricsSource) self, SseSerializer serializer);
 
@@ -956,6 +1121,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_search_result(SearchResult self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_smart_download_plan(
+      SmartDownloadPlan self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_storage_stats(StorageStats self, SseSerializer serializer);
 
   @protected
   void sse_encode_stream_source(StreamSource self, SseSerializer serializer);

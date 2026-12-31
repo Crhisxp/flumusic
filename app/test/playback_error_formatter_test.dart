@@ -135,6 +135,49 @@ void main() {
       );
     });
 
+    test('formats transparent PlaybackErrorDto codes without generic fallback',
+        () {
+      const List<PlaybackErrorCode> criticalCodes = <PlaybackErrorCode>[
+        PlaybackErrorCode.loginRequired,
+        PlaybackErrorCode.premiumRequired,
+        PlaybackErrorCode.ageRestricted,
+        PlaybackErrorCode.geoBlocked,
+        PlaybackErrorCode.botCheck,
+        PlaybackErrorCode.rateLimited,
+        PlaybackErrorCode.streamExpired,
+        PlaybackErrorCode.networkUnavailable,
+      ];
+
+      final Set<String> rendered = <String>{};
+      for (final PlaybackErrorCode code in criticalCodes) {
+        final PlaybackErrorDto dto = PlaybackErrorDto(
+          code: code,
+          message: 'raw internal detail',
+          recoverable: true,
+          retryAfterMs: code == PlaybackErrorCode.rateLimited
+              ? BigInt.from(12000)
+              : null,
+        );
+        final String msg = formatPlaybackError(dto);
+        expect(msg, isNot(equals(defaultPlaybackErrorMessage)));
+        expect(msg, isNot(contains('track error')));
+        expect(msg, isNot(contains('Instance of')));
+        rendered.add(msg);
+      }
+      expect(rendered.length, criticalCodes.length);
+      expect(
+        formatPlaybackError(
+          PlaybackErrorDto(
+            code: PlaybackErrorCode.rateLimited,
+            message: '429',
+            recoverable: true,
+            retryAfterMs: BigInt.from(12000),
+          ),
+        ),
+        contains('12s'),
+      );
+    });
+
     test('never leaks opaque PlaybackErrorImpl or Instance of strings', () {
       final PlaybackError opaque = _FakeOpaquePlaybackError();
       expect(opaque.toString(), "Instance of 'PlaybackErrorImpl'");

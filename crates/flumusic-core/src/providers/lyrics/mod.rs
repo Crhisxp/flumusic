@@ -7,6 +7,7 @@ pub mod lrclib;
 pub mod lyrics_plus;
 pub mod netease;
 pub mod normalize;
+pub mod unison;
 
 use crate::domain::{LyricsKind, LyricsLine, LyricsPayload, LyricsSource, PlaybackError, Track};
 
@@ -30,8 +31,9 @@ pub use normalize::{
     canonical_lyrics_cache_key, is_duration_within_tolerance, is_version_compatible,
     normalize_artist, normalize_artist_for_enhanced_search, normalize_artist_for_lyrics,
     normalize_title, normalize_title_for_enhanced_search, normalize_title_for_lyrics,
-    DURATION_TOLERANCE_MS,
+    normalize_title_for_lyrics_with_artist, DURATION_TOLERANCE_MS,
 };
+pub use unison::{UnisonLyricsProvider, UNISON_BASE_URL};
 
 /// Contract for fetching synchronized or plain lyrics for a canonical `Track`.
 pub trait LyricsProvider: Send + Sync {

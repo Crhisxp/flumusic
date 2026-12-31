@@ -1,3 +1,5 @@
+// ignore: deprecated_member_use
+import 'package:flutter/cupertino.dart' show CupertinoIcons;
 import 'package:flutter/foundation.dart' show ValueListenable;
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart' hide RepeatMode;
@@ -368,7 +370,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
 
   Widget _buildEmptyState() {
     return FlumusicEmptyState(
-      icon: Icons.music_note_rounded,
+      icon: CupertinoIcons.music_note,
       title: 'Nothing playing',
       subtitle: 'Select a track from Search or Library to start listening.',
       actionLabel: widget.onExplore != null ? 'Explore' : null,
@@ -611,7 +613,7 @@ class _TopBar extends StatelessWidget {
                       tooltip: 'Minimize player',
                       padding: EdgeInsets.zero,
                       icon: Icon(
-                        Icons.keyboard_arrow_down_rounded,
+                        CupertinoIcons.chevron_down,
                         color: FlumusicColors.onSurface.withValues(alpha: 0.88),
                         size: 26.0,
                       ),
@@ -853,7 +855,7 @@ class _ArtworkFrame extends StatelessWidget {
                         mainAxisSize: MainAxisSize.min,
                         children: <Widget>[
                           const Icon(
-                            Icons.videocam_rounded,
+                            CupertinoIcons.videocam_fill,
                             size: 12.0,
                             color: FlumusicColors.onSurface,
                           ),
@@ -992,7 +994,7 @@ class _ArtworkPlaceholder extends StatelessWidget {
       ),
       child: const Center(
         child: Icon(
-          Icons.music_note_rounded,
+          CupertinoIcons.music_note,
           size: 64.0,
           color: FlumusicColors.muted,
         ),
@@ -1082,8 +1084,8 @@ class _MetadataRow extends StatelessWidget {
             visualDensity: VisualDensity.compact,
             icon: Icon(
               isFavorite
-                  ? Icons.favorite_rounded
-                  : Icons.favorite_border_rounded,
+                  ? CupertinoIcons.heart_fill
+                  : CupertinoIcons.heart,
               size: 23.0,
               color: isFavorite
                   ? FlumusicColors.accent
@@ -1111,7 +1113,7 @@ class _MetadataRow extends StatelessWidget {
                 tooltip: 'Track actions',
                 padding: EdgeInsets.zero,
                 icon: Icon(
-                  Icons.more_horiz_rounded,
+                  CupertinoIcons.ellipsis,
                   size: 20.0,
                   color: FlumusicColors.onSurface.withValues(alpha: 0.86),
                 ),
@@ -1285,8 +1287,8 @@ class _TransportBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final bool repeatActive = repeatMode != RepeatMode.off;
     final IconData repeatIcon = repeatMode == RepeatMode.one
-        ? Icons.repeat_one_rounded
-        : Icons.repeat_rounded;
+        ? CupertinoIcons.repeat_1
+        : CupertinoIcons.repeat;
     final double playButtonSize = isCompact ? 58.0 : 64.0;
     final double playIconSize = isCompact ? 40.0 : 44.0;
 
@@ -1307,7 +1309,7 @@ class _TransportBar extends StatelessWidget {
         children: <Widget>[
           _ModeControlButton(
             tooltip: 'Shuffle',
-            icon: Icons.shuffle_rounded,
+            icon: CupertinoIcons.shuffle,
             active: shuffleEnabled,
             isPowerSaveMode: isPowerSaveMode,
             accentColor: accentColor,

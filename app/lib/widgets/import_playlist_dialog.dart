@@ -1,4 +1,6 @@
 // ignore: deprecated_member_use
+import 'package:flutter/cupertino.dart' show CupertinoIcons;
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
 import '../src/rust/third_party/flumusic_core/domain/types.dart';
@@ -158,7 +160,7 @@ class _ImportPlaylistUrlDialogState extends State<ImportPlaylistUrlDialog> {
               textInputAction: TextInputAction.done,
               decoration: const InputDecoration(
                 hintText: 'https://open.spotify.com/playlist/...',
-                prefixIcon: Icon(Icons.link_rounded),
+                prefixIcon: Icon(CupertinoIcons.link),
               ),
               onChanged: (_) {
                 if (_errorMessage != null) {

@@ -4,6 +4,9 @@ import 'package:flutter/material.dart';
 import 'flumusic_tokens.dart';
 
 /// Typography scale and font feature helpers for Flumusic.
+///
+/// Bundled offline-first via SIL OFL static `.ttf` weights in `assets/fonts/`
+/// (`Red Hat Text` for display/headlines, `Instrument Sans` for body/chrome).
 abstract final class FlumusicTypography {
   static const String displayFontFamily = 'Red Hat Text';
   static const String bodyFontFamily = 'Instrument Sans';
@@ -167,7 +170,7 @@ abstract final class FlumusicTheme {
           elevation: 0.0,
           padding: const EdgeInsets.symmetric(
             horizontal: FlumusicSpacing.lg,
-            vertical: FlumusicSpacing.sm + 4.0,
+            vertical: FlumusicSpacing.smMd,
           ),
         ),
       ),
@@ -179,7 +182,7 @@ abstract final class FlumusicTheme {
           shape: buttonShape,
           padding: const EdgeInsets.symmetric(
             horizontal: FlumusicSpacing.lg,
-            vertical: FlumusicSpacing.sm + 4.0,
+            vertical: FlumusicSpacing.smMd,
           ),
         ),
       ),

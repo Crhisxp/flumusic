@@ -1,0 +1,17 @@
+{
+  "style_preset": "liquid-glass",
+  "token_files": [
+    "app/lib/theme/flumusic_tokens.dart",
+    "app/lib/theme/flumusic_theme.dart"
+  ],
+  "ignore_paths": [
+    "crates",
+    "app/lib/src/rust"
+  ],
+  "dials": {
+    "density": "balanced",
+    "surface_language": "liquid-glass",
+    "motion_budget": "purposeful",
+    "color_strategy": "artwork-adaptive"
+  }
+}

@@ -1,5 +1,10 @@
+import 'dart:async';
+
+// ignore: deprecated_member_use
+import 'package:flutter/cupertino.dart' show CupertinoIcons;
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 
 import '../src/rust/third_party/flumusic_core/domain/types.dart';
 import '../state/visual_preferences_service.dart';
@@ -7,24 +12,13 @@ import '../theme/flumusic_theme.dart';
 import '../theme/flumusic_tokens.dart';
 import '../widgets/ambient_background.dart';
 import '../widgets/artwork_image.dart';
-import '../widgets/glass_surface.dart';
 import '../widgets/state_views.dart';
 
-/// Audio streaming quality presets offered in [SettingsScreen].
+/// Audio streaming quality presets kept for backwards-compatible callers.
 enum StreamingQualityOption {
   low,
   balanced,
   high,
-}
-
-extension _StreamingQualityOptionX on StreamingQualityOption {
-  String get label {
-    return switch (this) {
-      StreamingQualityOption.low => 'Low',
-      StreamingQualityOption.balanced => 'Balanced',
-      StreamingQualityOption.high => 'High',
-    };
-  }
 }
 
 /// Launcher app icon styles offered in [SettingsScreen].
@@ -48,7 +42,28 @@ enum AppIconOption {
   }
 }
 
-/// Application settings screen (`SCR-07`).
+const List<int> _kStorageLimitOptionsMb = <int>[256, 512, 1024, 2048, 4096];
+
+const List<({String id, String label, List<String> order})>
+    _kLyricsOrderPresets = <({String id, String label, List<String> order})>[
+  (
+    id: 'karaoke_first',
+    label: 'Karaoke primero',
+    order: <String>['unison', 'better_lyrics', 'lrclib', 'musixmatch', 'kugou'],
+  ),
+  (
+    id: 'lrclib_first',
+    label: 'LRCLIB primero',
+    order: <String>['lrclib', 'unison', 'better_lyrics', 'musixmatch', 'kugou'],
+  ),
+  (
+    id: 'better_first',
+    label: 'BetterLyrics primero',
+    order: <String>['better_lyrics', 'unison', 'lrclib', 'musixmatch', 'kugou'],
+  ),
+];
+
+/// Native inset-grouped application settings screen (`SCR-07`).
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({
     super.key,
@@ -56,6 +71,10 @@ class SettingsScreen extends StatefulWidget {
     this.isPowerSaveMode = false,
     this.ambientColor,
     this.initialQuality = StreamingQualityOption.high,
+    this.initialAppPreferences,
+    this.storageStats,
+    this.audioCacheUsedBytes = 0,
+    this.downloadedTrackCount = 0,
     this.initialAppIcon = AppIconOption.vinyl,
     this.initialVisualStyle = FlumusicVisualStyle.ultra,
     this.initialDynamicLyricsBackground = true,
@@ -73,11 +92,12 @@ class SettingsScreen extends StatefulWidget {
     this.isBatteryOptimizationExempt = true,
     this.appVersion = 'v0.2.0',
     this.lyricsAppearanceSubtitle,
-    this.errorTitle = 'Settings unavailable',
+    this.errorTitle = 'Ajustes no disponibles',
     this.errorMessage =
-        'Could not read cache or system battery status. Please retry.',
+        'No se pudo leer el estado de almacenamiento o sistema. Intenta nuevamente.',
     this.errorCode,
     this.onQualityChanged,
+    this.onAppPreferencesChanged,
     this.onAppIconChanged,
     this.onVisualStyleChanged,
     this.onGlassTintLevelChanged,
@@ -88,6 +108,8 @@ class SettingsScreen extends StatefulWidget {
     this.onClearYouTubeAuthCookies,
     this.onOpenLyricsAppearance,
     this.onClearCache,
+    this.onClearCacheScope,
+    this.onExportDiagnostics,
     this.onReviewBatteryOptimization,
     this.onOpenLicense,
     this.onRetry,
@@ -97,6 +119,10 @@ class SettingsScreen extends StatefulWidget {
   final bool isPowerSaveMode;
   final Color? ambientColor;
   final StreamingQualityOption initialQuality;
+  final AppPreferences? initialAppPreferences;
+  final StorageStats? storageStats;
+  final int audioCacheUsedBytes;
+  final int downloadedTrackCount;
   final AppIconOption initialAppIcon;
   final FlumusicVisualStyle initialVisualStyle;
   final bool initialDynamicLyricsBackground;
@@ -114,6 +140,7 @@ class SettingsScreen extends StatefulWidget {
   final String errorMessage;
   final String? errorCode;
   final ValueChanged<StreamingQualityOption>? onQualityChanged;
+  final Future<void> Function(AppPreferences next)? onAppPreferencesChanged;
   final ValueChanged<AppIconOption>? onAppIconChanged;
   final ValueChanged<FlumusicVisualStyle>? onVisualStyleChanged;
   final ValueChanged<double>? onGlassTintLevelChanged;
@@ -125,6 +152,8 @@ class SettingsScreen extends StatefulWidget {
   final Future<YouTubeAuthStatus> Function()? onClearYouTubeAuthCookies;
   final VoidCallback? onOpenLyricsAppearance;
   final VoidCallback? onClearCache;
+  final Future<int> Function(CacheClearScope scope)? onClearCacheScope;
+  final Future<String> Function()? onExportDiagnostics;
   final VoidCallback? onReviewBatteryOptimization;
   final VoidCallback? onOpenLicense;
   final VoidCallback? onRetry;
@@ -134,7 +163,7 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
-  late StreamingQualityOption _selectedQuality;
+  late AppPreferences _prefs;
   late AppIconOption _selectedAppIcon;
   late FlumusicVisualStyle _selectedVisualStyle;
   late bool _dynamicLyricsBackground;
@@ -144,10 +173,41 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late YouTubeAuthStatus _youtubeAuthStatus;
   bool _isSavingYouTubeAuth = false;
 
+  static AudioQuality _audioQualityFromLegacy(StreamingQualityOption option) {
+    return switch (option) {
+      StreamingQualityOption.low => AudioQuality.standard,
+      StreamingQualityOption.balanced => AudioQuality.high,
+      StreamingQualityOption.high => AudioQuality.lossless,
+    };
+  }
+
+  static StreamingQualityOption _legacyFromAudioQuality(AudioQuality quality) {
+    return switch (quality) {
+      AudioQuality.standard => StreamingQualityOption.low,
+      AudioQuality.high => StreamingQualityOption.balanced,
+      AudioQuality.lossless => StreamingQualityOption.high,
+    };
+  }
+
+  AppPreferences _defaultPrefs() {
+    return widget.initialAppPreferences ??
+        AppPreferences(
+          audioQualityWifi: _audioQualityFromLegacy(widget.initialQuality),
+          audioQualityCellular: AudioQuality.standard,
+          autoplayEnabled: false,
+          lyricsProviderOrder: _kLyricsOrderPresets.first.order,
+          audioCacheLimitMb: 512,
+          offlineOnlyMode: false,
+          smartDownloadEnabled: false,
+          smartDownloadWifiOnly: true,
+          smartDownloadLimitMb: 512,
+        );
+  }
+
   @override
   void initState() {
     super.initState();
-    _selectedQuality = widget.initialQuality;
+    _prefs = _defaultPrefs();
     _selectedAppIcon = widget.initialAppIcon;
     _selectedVisualStyle = widget.initialVisualStyle;
     _dynamicLyricsBackground = widget.initialDynamicLyricsBackground;
@@ -160,8 +220,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   void didUpdateWidget(covariant SettingsScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.initialQuality != widget.initialQuality) {
-      _selectedQuality = widget.initialQuality;
+    if (widget.initialAppPreferences != null &&
+        widget.initialAppPreferences != oldWidget.initialAppPreferences) {
+      _prefs = widget.initialAppPreferences!;
+    } else if (oldWidget.initialQuality != widget.initialQuality) {
+      _prefs = _copyPrefs(
+        audioQualityWifi: _audioQualityFromLegacy(widget.initialQuality),
+      );
     }
     if (oldWidget.initialAppIcon != widget.initialAppIcon) {
       _selectedAppIcon = widget.initialAppIcon;
@@ -186,6 +251,45 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
     if (oldWidget.youtubeAuthStatus != widget.youtubeAuthStatus) {
       _youtubeAuthStatus = widget.youtubeAuthStatus;
+    }
+  }
+
+  AppPreferences _copyPrefs({
+    AudioQuality? audioQualityWifi,
+    AudioQuality? audioQualityCellular,
+    bool? autoplayEnabled,
+    List<String>? lyricsProviderOrder,
+    int? audioCacheLimitMb,
+    bool? offlineOnlyMode,
+    bool? smartDownloadEnabled,
+    bool? smartDownloadWifiOnly,
+    int? smartDownloadLimitMb,
+  }) {
+    return AppPreferences(
+      audioQualityWifi: audioQualityWifi ?? _prefs.audioQualityWifi,
+      audioQualityCellular: audioQualityCellular ?? _prefs.audioQualityCellular,
+      autoplayEnabled: autoplayEnabled ?? _prefs.autoplayEnabled,
+      lyricsProviderOrder: lyricsProviderOrder ?? _prefs.lyricsProviderOrder,
+      audioCacheLimitMb: audioCacheLimitMb ?? _prefs.audioCacheLimitMb,
+      offlineOnlyMode: offlineOnlyMode ?? _prefs.offlineOnlyMode,
+      smartDownloadEnabled: smartDownloadEnabled ?? _prefs.smartDownloadEnabled,
+      smartDownloadWifiOnly:
+          smartDownloadWifiOnly ?? _prefs.smartDownloadWifiOnly,
+      smartDownloadLimitMb: smartDownloadLimitMb ?? _prefs.smartDownloadLimitMb,
+    );
+  }
+
+  void _applyPrefs(AppPreferences next) {
+    final AudioQuality prevWifi = _prefs.audioQualityWifi;
+    setState(() {
+      _prefs = next;
+    });
+    if (prevWifi != next.audioQualityWifi) {
+      widget.onQualityChanged
+          ?.call(_legacyFromAudioQuality(next.audioQualityWifi));
+    }
+    if (widget.onAppPreferencesChanged != null) {
+      unawaited(widget.onAppPreferencesChanged!(next));
     }
   }
 
@@ -235,16 +339,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     widget.onDynamicLyricsBackgroundChanged?.call(enabled);
   }
 
-  void _selectQuality(StreamingQualityOption option) {
-    if (_selectedQuality == option && widget.state != FlumusicViewState.empty) {
-      return;
-    }
-    setState(() {
-      _selectedQuality = option;
-    });
-    widget.onQualityChanged?.call(option);
-  }
-
   void _selectAppIcon(AppIconOption option) {
     if (_selectedAppIcon == option && widget.state != FlumusicViewState.empty) {
       return;
@@ -255,527 +349,390 @@ class _SettingsScreenState extends State<SettingsScreen> {
     widget.onAppIconChanged?.call(option);
   }
 
-  @override
-  Widget build(BuildContext context) {
-    return FlumusicVisualStyleScope(
-      style: _selectedVisualStyle,
-      glassTintLevel: _glassTintLevel,
-      scrollLongText: _scrollLongText,
-      child: Scaffold(
-        backgroundColor: FlumusicColors.obsidian,
-        body: AmbientBackground(
-          accentColor: widget.ambientColor,
-          isPowerSaveMode: widget.isPowerSaveMode,
-          child: SafeArea(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                _buildTopBar(context),
-                Expanded(child: _buildBody(context)),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
+  static String _audioQualityLabel(AudioQuality quality) {
+    return switch (quality) {
+      AudioQuality.standard => 'Estándar',
+      AudioQuality.high => 'Alta',
+      AudioQuality.lossless => 'Sin pérdida',
+    };
   }
 
-  Widget _buildTopBar(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(
-        horizontal: FlumusicSpacing.pageMargin,
-        vertical: FlumusicSpacing.md,
-      ),
-      child: Row(
-        children: <Widget>[
-          GlassSurface(
-            borderRadius: FlumusicRadius.full,
-            useBlur: false,
-            isPowerSaveMode: widget.isPowerSaveMode,
-            child: SizedBox(
-              width: 44.0,
-              height: 44.0,
-              child: IconButton(
-                tooltip: 'Back',
-                onPressed: () => Navigator.of(context).maybePop(),
-                icon: const Icon(
-                  Icons.arrow_back_rounded,
-                  size: 22.0,
-                  color: FlumusicColors.onSurface,
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(width: FlumusicSpacing.md),
-          const Expanded(
-            child: Text(
-              'Settings',
-              style: FlumusicTypography.headlineLg,
-            ),
-          ),
-        ],
-      ),
-    );
+  static String _visualStyleShortLabel(FlumusicVisualStyle style) {
+    return switch (style) {
+      FlumusicVisualStyle.ultra => 'Ultra · Liquid Glass',
+      FlumusicVisualStyle.standard => 'Estándar',
+      FlumusicVisualStyle.darkSolid => 'Sólido oscuro',
+    };
   }
 
-  Widget _buildBody(BuildContext context) {
-    switch (widget.state) {
-      case FlumusicViewState.loading:
-        return FlumusicSkeletonList(
-          isPowerSaveMode: widget.isPowerSaveMode,
-        );
-      case FlumusicViewState.error:
-        return Padding(
-          padding: const EdgeInsets.symmetric(
-            horizontal: FlumusicSpacing.pageMargin,
-            vertical: FlumusicSpacing.md,
-          ),
-          child: Align(
-            alignment: Alignment.topCenter,
-            child: FlumusicErrorCard(
-              title: widget.errorTitle,
-              message: widget.errorMessage,
-              errorCode: widget.errorCode,
-              onRetry: widget.onRetry ?? () {},
-              isPowerSaveMode: widget.isPowerSaveMode,
-            ),
-          ),
-        );
-      case FlumusicViewState.empty:
-      case FlumusicViewState.active:
-        final bool isEmpty = widget.state == FlumusicViewState.empty;
-        final int effectiveCacheMb = isEmpty ? 0 : widget.cacheSizeMb;
-        final StreamingQualityOption effectiveQuality =
-            isEmpty ? StreamingQualityOption.balanced : _selectedQuality;
-
-        return ListView(
-          padding: const EdgeInsets.fromLTRB(
-            FlumusicSpacing.pageMargin,
-            FlumusicSpacing.sm,
-            FlumusicSpacing.pageMargin,
-            FlumusicSpacing.xl + 16.0,
-          ),
-          children: <Widget>[
-            const _SectionLabel(title: 'Apariencia'),
-            _buildAppearanceSection(context, _selectedAppIcon),
-            const SizedBox(height: FlumusicSpacing.lg + 4.0),
-            const _SectionLabel(title: 'Letras'),
-            _buildLyricsSection(context),
-            const SizedBox(height: FlumusicSpacing.lg + 4.0),
-            const _SectionLabel(title: 'Reproducción y Audio'),
-            _buildAudioSection(context, effectiveQuality),
-            const SizedBox(height: FlumusicSpacing.sm + 2.0),
-            _buildSourcesSection(),
-            const SizedBox(height: FlumusicSpacing.sm + 2.0),
-            _buildStorageSection(effectiveCacheMb),
-            const SizedBox(height: FlumusicSpacing.sm + 2.0),
-            _buildBackgroundSection(),
-            const SizedBox(height: FlumusicSpacing.lg + 4.0),
-            const _SectionLabel(title: 'Cuenta y Región'),
-            _buildYouTubeAccountSection(context),
-            const SizedBox(height: FlumusicSpacing.sm + 2.0),
-            _buildRegionSection(),
-            const SizedBox(height: FlumusicSpacing.lg + 4.0),
-            const _SectionLabel(title: 'Acerca de'),
-            _buildAboutSection(),
-          ],
-        );
+  static String _formatLimitMb(int mb) {
+    if (mb >= 1024 && mb % 1024 == 0) {
+      return '${mb ~/ 1024} GB';
     }
+    return '$mb MB';
   }
 
-  Widget _buildAudioSection(
-    BuildContext context,
-    StreamingQualityOption selectedQuality,
-  ) {
-    final bool disableAnimations =
-        MediaQuery.maybeDisableAnimationsOf(context) ?? false;
-    final Duration duration = (widget.isPowerSaveMode || disableAnimations)
-        ? Duration.zero
-        : FlumusicMotion.stateChange;
+  static String _formatBytes(int bytes) {
+    if (bytes <= 0) return '0 MB';
+    final double mb = bytes / (1024 * 1024);
+    if (mb >= 1024.0) {
+      return '${(mb / 1024.0).toStringAsFixed(1)} GB';
+    }
+    if (mb >= 10.0) {
+      return '${mb.round()} MB';
+    }
+    return '${mb.toStringAsFixed(1)} MB';
+  }
 
-    return _SettingsCard(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          const Text(
-            'Streaming Quality',
-            style: FlumusicTypography.titleMd,
-          ),
-          const SizedBox(height: FlumusicSpacing.xs),
-          const Text(
-            'AAC / Opus over Wi-Fi & cellular',
-            style: FlumusicTypography.bodySm,
-          ),
-          const SizedBox(height: FlumusicSpacing.md),
-          Container(
-            padding: const EdgeInsets.all(FlumusicSpacing.xs),
-            decoration: BoxDecoration(
-              color: FlumusicColors.obsidian.withValues(alpha: 0.45),
-              borderRadius: BorderRadius.circular(FlumusicRadius.full),
-              border: Border.all(color: FlumusicColors.glassBorder),
-            ),
-            child: Row(
-              children: StreamingQualityOption.values.map((option) {
-                final bool isSelected = option == selectedQuality;
-                return Expanded(
-                  child: Semantics(
-                    button: true,
-                    selected: isSelected,
-                    label: option.label,
-                    child: Material(
-                      type: MaterialType.transparency,
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(
-                          FlumusicRadius.full,
-                        ),
-                        onTap: () => _selectQuality(option),
-                        child: AnimatedContainer(
-                          duration: duration,
-                          curve: FlumusicMotion.stateChangeCurve,
-                          padding: const EdgeInsets.symmetric(
-                            vertical: FlumusicSpacing.sm + 2.0,
-                          ),
-                          decoration: BoxDecoration(
-                            color: isSelected
-                                ? FlumusicColors.primary
-                                : const Color(0x00000000),
-                            borderRadius: BorderRadius.circular(
-                              FlumusicRadius.full,
-                            ),
-                          ),
-                          alignment: Alignment.center,
-                          child: Text(
-                            option.label,
-                            style: FlumusicTypography.labelMd.copyWith(
-                              color: isSelected
-                                  ? FlumusicColors.onPrimary
-                                  : FlumusicColors.onSurfaceVariant,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                );
-              }).toList(),
-            ),
-          ),
-        ],
+  String _lyricsOrderLabel() {
+    final String first = _prefs.lyricsProviderOrder.isNotEmpty
+        ? _prefs.lyricsProviderOrder.first.toLowerCase()
+        : 'unison';
+    return switch (first) {
+      'lrclib' => 'LRCLIB primero',
+      'better_lyrics' => 'BetterLyrics primero',
+      _ => 'Karaoke primero',
+    };
+  }
+
+  String _regionDisplayLabel(String code) {
+    for (final ({String code, String label}) region
+        in kFlumusicRecommendationRegions) {
+      if (region.code == code) {
+        return '${region.label} (${region.code})';
+      }
+    }
+    return code;
+  }
+
+  int _effectiveTotalStorageBytes(bool isEmpty) {
+    if (isEmpty) return 0;
+    final StorageStats? stats = widget.storageStats;
+    if (stats != null) {
+      return stats.databaseBytes.toInt() +
+          stats.downloadsBytes.toInt() +
+          widget.audioCacheUsedBytes;
+    }
+    return widget.cacheSizeMb * 1024 * 1024 + widget.audioCacheUsedBytes;
+  }
+
+  Future<void> _showOptionSheet<T>({
+    required BuildContext context,
+    required String title,
+    required T selectedValue,
+    required List<({T value, String label, Key? key})> options,
+    required ValueChanged<T> onSelected,
+  }) {
+    return showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: FlumusicColors.surfaceContainer,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(FlumusicRadius.xl),
+        ),
       ),
-    );
-  }
-
-  Widget _buildAppearanceSection(
-    BuildContext context,
-    AppIconOption selectedIcon,
-  ) {
-    final bool disableAnimations =
-        MediaQuery.maybeDisableAnimationsOf(context) ?? false;
-    final Duration duration = (widget.isPowerSaveMode || disableAnimations)
-        ? Duration.zero
-        : FlumusicMotion.stateChange;
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        _SettingsCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              const Text(
-                'Estilo visual',
-                style: FlumusicTypography.titleMd,
-              ),
-              const SizedBox(height: FlumusicSpacing.xs),
-              const Text(
-                'Ajusta el nivel de cristal según la potencia y batería del dispositivo',
-                style: FlumusicTypography.bodySm,
-              ),
-              const SizedBox(height: FlumusicSpacing.sm + 4.0),
-              _VisualStyleOptionList(
-                duration: duration,
-                selectedValue: _selectedVisualStyle,
-                onSelected: _selectVisualStyle,
-              ),
-            ],
-          ),
-        ),
-        if (_selectedVisualStyle != FlumusicVisualStyle.darkSolid) ...<Widget>[
-          const SizedBox(height: FlumusicSpacing.sm + 2.0),
-          _SettingsCard(
-            key: const ValueKey<String>('settings_glass_tint_section'),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Row(
-                  children: <Widget>[
-                    const Expanded(
-                      child: Text(
-                        'Aspecto del cristal',
-                        style: FlumusicTypography.titleMd,
-                      ),
-                    ),
-                    Text(
-                      _glassTintLevel <= 0.25
-                          ? 'Clear'
-                          : _glassTintLevel >= 0.75
-                              ? 'Tinted'
-                              : 'Equilibrado',
-                      style: FlumusicTypography.labelSm.copyWith(
-                        color: FlumusicColors.accent,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 2.0),
-                const Text(
-                  'Desliza entre cristal nítido y tinte más denso para el MiniPlayer y el dock',
-                  style: FlumusicTypography.bodySm,
-                ),
-                const SizedBox(height: FlumusicSpacing.sm),
-                SliderTheme(
-                  data: SliderTheme.of(context).copyWith(
-                    activeTrackColor: FlumusicColors.accent,
-                    inactiveTrackColor: Colors.white.withValues(alpha: 0.14),
-                    thumbColor: FlumusicColors.onSurface,
-                    overlayColor: FlumusicColors.accent.withValues(alpha: 0.16),
-                    trackHeight: 3.0,
-                  ),
-                  child: Slider(
-                    key: const ValueKey<String>('settings_glass_tint_slider'),
-                    value: _glassTintLevel,
-                    min: 0.0,
-                    max: 1.0,
-                    onChanged: _updateGlassTintLevel,
-                  ),
-                ),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: <Widget>[
-                    Text(
-                      'Clear',
-                      style: FlumusicTypography.labelSm.copyWith(
-                        color: FlumusicColors.onSurfaceVariant,
-                      ),
-                    ),
-                    Text(
-                      'Tinted',
-                      style: FlumusicTypography.labelSm.copyWith(
-                        color: FlumusicColors.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
-                ),
-              ],
+      builder: (BuildContext sheetContext) {
+        return SafeArea(
+          top: false,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(sheetContext).height * 0.72,
             ),
-          ),
-        ],
-        const SizedBox(height: FlumusicSpacing.sm + 2.0),
-        _SettingsCard(
-          padding: const EdgeInsets.symmetric(
-            horizontal: FlumusicSpacing.md,
-            vertical: FlumusicSpacing.sm + 2.0,
-          ),
-          child: Row(
-            children: <Widget>[
-              const Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Text(
-                      'Desplazar texto largo',
-                      style: FlumusicTypography.titleMd,
-                    ),
-                    SizedBox(height: 2.0),
-                    Text(
-                      'Desplaza suavemente títulos largos en MiniPlayer y Now Playing',
-                      style: FlumusicTypography.bodySm,
-                    ),
-                  ],
-                ),
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(
+                FlumusicSpacing.md,
+                FlumusicSpacing.md,
+                FlumusicSpacing.md,
+                FlumusicSpacing.lg,
               ),
-              const SizedBox(width: FlumusicSpacing.sm),
-              Switch.adaptive(
-                key: const ValueKey<String>('settings_scroll_long_text_switch'),
-                value: _scrollLongText,
-                activeThumbColor: FlumusicColors.onSurface,
-                activeTrackColor: FlumusicColors.accent,
-                onChanged: _toggleScrollLongText,
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: FlumusicSpacing.sm + 2.0),
-        _SettingsCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              const Text(
-                'Ícono de la aplicación',
-                style: FlumusicTypography.titleMd,
-              ),
-              const SizedBox(height: FlumusicSpacing.md),
-              Row(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
-                  for (int i = 0; i < AppIconOption.values.length; i++) ...<Widget>[
-                    if (i > 0) const SizedBox(width: FlumusicSpacing.sm),
-                    Expanded(
-                      child: _AppIconCard(
-                        option: AppIconOption.values[i],
-                        isSelected: AppIconOption.values[i] == selectedIcon,
-                        duration: duration,
-                        onTap: () => _selectAppIcon(AppIconOption.values[i]),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-              const SizedBox(height: FlumusicSpacing.sm + 4.0),
-              const Text(
-                'El launcher puede tardar un par de segundos en actualizar el ícono.',
-                style: FlumusicTypography.bodySm,
-              ),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildLyricsSection(BuildContext context) {
-    final bool disableAnimations =
-        MediaQuery.maybeDisableAnimationsOf(context) ?? false;
-    final Duration duration = (widget.isPowerSaveMode || disableAnimations)
-        ? Duration.zero
-        : FlumusicMotion.stateChange;
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        _SettingsCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              const Text(
-                'Fondo de letras',
-                style: FlumusicTypography.titleMd,
-              ),
-              const SizedBox(height: FlumusicSpacing.xs),
-              Text(
-                _dynamicLyricsBackground
-                    ? 'Capas ligeras de portada rotando suavemente'
-                    : 'Degradado ambiental estático',
-                style: FlumusicTypography.bodySm,
-              ),
-              const SizedBox(height: FlumusicSpacing.md),
-              _SegmentedToggleBar<bool>(
-                duration: duration,
-                selectedValue: _dynamicLyricsBackground,
-                options: const <({
-                  bool value,
-                  String label,
-                  Key key,
-                })>[
-                  (
-                    value: true,
-                    label: 'Dinámico',
-                    key: ValueKey<String>('settings_lyrics_bg_dynamic'),
-                  ),
-                  (
-                    value: false,
-                    label: 'Estático',
-                    key: ValueKey<String>('settings_lyrics_bg_static'),
-                  ),
-                ],
-                onSelected: _selectDynamicLyricsBackground,
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: FlumusicSpacing.sm + 2.0),
-        _SettingsCard(
-          padding: EdgeInsets.zero,
-          child: Material(
-            type: MaterialType.transparency,
-            child: InkWell(
-              onTap: widget.onOpenLyricsAppearance,
-              borderRadius: BorderRadius.circular(FlumusicRadius.lg),
-              child: _SettingsRow(
-                title: 'Apariencia de letras',
-                subtitle: widget.lyricsAppearanceSubtitle ??
-                    'Offset 0 ms · Fuente predeterminada',
-                trailing: const Icon(
-                  Icons.chevron_right_rounded,
-                  color: FlumusicColors.onSurfaceVariant,
-                  size: 22.0,
-                ),
-              ),
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildRegionSection() {
-    return _SettingsCard(
-      key: const ValueKey<String>('settings_region_section'),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          const Text(
-            'País para recomendaciones',
-            style: FlumusicTypography.titleMd,
-          ),
-          const SizedBox(height: FlumusicSpacing.xs),
-          const Text(
-            'Define los rankings y tendencias mostrados en Home',
-            style: FlumusicTypography.bodySm,
-          ),
-          const SizedBox(height: FlumusicSpacing.md),
-          Wrap(
-            spacing: FlumusicSpacing.sm,
-            runSpacing: FlumusicSpacing.sm,
-            children: kFlumusicRecommendationRegions.map((region) {
-              final bool isSelected = region.code == _countryCode;
-              final BorderRadius radius =
-                  BorderRadius.circular(FlumusicRadius.full);
-              return Material(
-                type: MaterialType.transparency,
-                child: InkWell(
-                  key: ValueKey<String>('settings_region_${region.code}'),
-                  borderRadius: radius,
-                  onTap: () => _selectCountryCode(region.code),
-                  child: AnimatedContainer(
-                    duration: FlumusicMotion.stateChange,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12.0,
-                      vertical: 7.0,
-                    ),
-                    decoration: BoxDecoration(
-                      color: isSelected
-                          ? FlumusicColors.accent.withValues(alpha: 0.20)
-                          : FlumusicColors.obsidian.withValues(alpha: 0.45),
-                      borderRadius: radius,
+                  Padding(
+                    padding: const EdgeInsets.only(
+                      left: FlumusicSpacing.xs,
+                      bottom: FlumusicSpacing.smMd,
                     ),
                     child: Text(
-                      '${region.label} (${region.code})',
-                      style: FlumusicTypography.labelSm.copyWith(
-                        color: isSelected
-                            ? FlumusicColors.onSurface
-                            : FlumusicColors.onSurfaceVariant,
-                        fontWeight:
-                            isSelected ? FontWeight.w600 : FontWeight.w500,
-                      ),
+                      title,
+                      style: FlumusicTypography.titleMd,
                     ),
                   ),
-                ),
-              );
-            }).toList(growable: false),
+                  _InsetSettingsGroup(
+                    isDarkSolid: true,
+                    children: <Widget>[
+                      for (final ({T value, String label, Key? key}) option
+                          in options)
+                        _InsetSettingsRow(
+                          key: option.key,
+                          title: option.label,
+                          trailing: option.value == selectedValue
+                              ? const Icon(
+                                  CupertinoIcons.checkmark,
+                                  size: 18.0,
+                                  color: FlumusicColors.accent,
+                                )
+                              : null,
+                          onTap: () {
+                            Navigator.of(sheetContext).pop();
+                            onSelected(option.value);
+                          },
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
           ),
-        ],
+        );
+      },
+    );
+  }
+
+  Future<void> _showAppIconSheet(BuildContext context) {
+    final double dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 2.0;
+    final int? iconCachePx = computeImageCacheExtent(40.0, dpr, maxExtent: 256);
+
+    return showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: FlumusicColors.surfaceContainer,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(FlumusicRadius.xl),
+        ),
       ),
+      builder: (BuildContext sheetContext) {
+        return SafeArea(
+          top: false,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(
+              FlumusicSpacing.md,
+              FlumusicSpacing.md,
+              FlumusicSpacing.md,
+              FlumusicSpacing.lg,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                const Padding(
+                  padding: EdgeInsets.only(
+                    left: FlumusicSpacing.xs,
+                    bottom: FlumusicSpacing.smMd,
+                  ),
+                  child: Text(
+                    'Ícono de la aplicación',
+                    style: FlumusicTypography.titleMd,
+                  ),
+                ),
+                _InsetSettingsGroup(
+                  isDarkSolid: true,
+                  children: <Widget>[
+                    for (final AppIconOption option in AppIconOption.values)
+                      Semantics(
+                        button: true,
+                        selected: option == _selectedAppIcon,
+                        label: option.label,
+                        child: _InsetSettingsRow(
+                          key: ValueKey<String>(
+                            'settings_app_icon_${option.iconKey}',
+                          ),
+                          leading: ClipRRect(
+                            borderRadius: FlumusicRadius.smRadius,
+                            child: SizedBox(
+                              width: 40.0,
+                              height: 40.0,
+                              child: ColoredBox(
+                                color: FlumusicColors.iconPreviewPaper,
+                                child: Image.asset(
+                                  option.previewAssetPath,
+                                  width: 40.0,
+                                  height: 40.0,
+                                  cacheWidth: iconCachePx,
+                                  cacheHeight: iconCachePx,
+                                  fit: BoxFit.cover,
+                                  filterQuality: FilterQuality.medium,
+                                  errorBuilder: (_, __, ___) => const Icon(
+                                    CupertinoIcons.music_note,
+                                    size: 18.0,
+                                    color: FlumusicColors.iconPreviewGlyph,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          title: option.label,
+                          trailing: option == _selectedAppIcon
+                              ? const Icon(
+                                  CupertinoIcons.checkmark,
+                                  size: 18.0,
+                                  color: FlumusicColors.accent,
+                                )
+                              : null,
+                          onTap: () {
+                            Navigator.of(sheetContext).pop();
+                            _selectAppIcon(option);
+                          },
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _showClearCacheSheet(BuildContext context) async {
+    if (widget.onClearCacheScope == null) {
+      widget.onClearCache?.call();
+      return;
+    }
+
+    await _showOptionSheet<CacheClearScope>(
+      context: context,
+      title: 'Limpiar caché',
+      selectedValue: CacheClearScope.all,
+      options: const <({CacheClearScope value, String label, Key? key})>[
+        (
+          value: CacheClearScope.all,
+          label: 'Todo el caché (sin borrar descargas)',
+          key: ValueKey<String>('settings_clear_scope_all'),
+        ),
+        (
+          value: CacheClearScope.streamUrls,
+          label: 'Caché de audio y URLs',
+          key: ValueKey<String>('settings_clear_scope_audio'),
+        ),
+        (
+          value: CacheClearScope.lyrics,
+          label: 'Letras en caché',
+          key: ValueKey<String>('settings_clear_scope_lyrics'),
+        ),
+        (
+          value: CacheClearScope.artwork,
+          label: 'Portadas en caché',
+          key: ValueKey<String>('settings_clear_scope_artwork'),
+        ),
+        (
+          value: CacheClearScope.homeFeed,
+          label: 'Inicio y recomendaciones',
+          key: ValueKey<String>('settings_clear_scope_home'),
+        ),
+        (
+          value: CacheClearScope.downloads,
+          label: 'Todas las descargas sin conexión',
+          key: ValueKey<String>('settings_clear_scope_downloads'),
+        ),
+      ],
+      onSelected: (CacheClearScope scope) {
+        unawaited(_executeClearScope(context, scope));
+      },
+    );
+  }
+
+  Future<void> _executeClearScope(
+    BuildContext context,
+    CacheClearScope scope,
+  ) async {
+    final int cleared = await widget.onClearCacheScope!(scope);
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Limpieza completada ($cleared elementos)'),
+      ),
+    );
+  }
+
+  Future<void> _handleExportDiagnostics(BuildContext context) async {
+    final String report = widget.onExportDiagnostics != null
+        ? await widget.onExportDiagnostics!()
+        : 'Flumusic Redacted Diagnostics\nVersion: ${widget.appVersion}\n';
+    await Clipboard.setData(ClipboardData(text: report));
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Diagnósticos redactados copiados al portapapeles'),
+      ),
+    );
+  }
+
+  Future<void> _openYouTubeAccountFlow(BuildContext context) async {
+    if (!_youtubeAuthStatus.signedIn) {
+      await _openYouTubeCookieDialog(context);
+      return;
+    }
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: FlumusicColors.surfaceContainer,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(FlumusicRadius.xl),
+        ),
+      ),
+      builder: (BuildContext sheetContext) {
+        return SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(
+              FlumusicSpacing.md,
+              FlumusicSpacing.md,
+              FlumusicSpacing.md,
+              FlumusicSpacing.lg,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Padding(
+                  padding: const EdgeInsets.only(
+                    left: FlumusicSpacing.xs,
+                    bottom: FlumusicSpacing.smMd,
+                  ),
+                  child: Text(
+                    'YouTube Music · ${_youtubeAuthStatus.cookieCount} cookies',
+                    style: FlumusicTypography.titleMd,
+                  ),
+                ),
+                _InsetSettingsGroup(
+                  isDarkSolid: true,
+                  children: <Widget>[
+                    _InsetSettingsRow(
+                      key: const ValueKey<String>('settings_ytm_update_button'),
+                      title: 'Actualizar cookies',
+                      trailing: const Icon(
+                        CupertinoIcons.chevron_forward,
+                        size: 16.0,
+                        color: FlumusicColors.muted,
+                      ),
+                      onTap: () {
+                        Navigator.of(sheetContext).pop();
+                        unawaited(_openYouTubeCookieDialog(context));
+                      },
+                    ),
+                    _InsetSettingsRow(
+                      key: const ValueKey<String>(
+                        'settings_ytm_sign_out_button',
+                      ),
+                      title: 'Cerrar sesión',
+                      titleColor: FlumusicColors.error,
+                      onTap: () {
+                        Navigator.of(sheetContext).pop();
+                        unawaited(_handleYouTubeSignOut());
+                      },
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -821,321 +778,683 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  Widget _buildYouTubeAccountSection(BuildContext context) {
-    final bool signedIn = _youtubeAuthStatus.signedIn;
-    final bool busy = _isSavingYouTubeAuth || widget.isUpdatingYouTubeAuth;
-
-    return _SettingsCard(
-      key: const ValueKey<String>('settings_ytm_auth_section'),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Row(
-            children: <Widget>[
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Text(
-                      signedIn ? 'Sesión conectada' : 'Modo anónimo',
-                      style: FlumusicTypography.titleMd,
-                    ),
-                    const SizedBox(height: 2.0),
-                    Text(
-                      signedIn
-                          ? 'Feed personalizado y playlists activos (${_youtubeAuthStatus.cookieCount} cookies · SAPISIDHASH)'
-                          : 'Opcional: importa cookies de YouTube Music para feed personalizado y tus playlists.',
-                      style: FlumusicTypography.bodySm,
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: FlumusicSpacing.sm),
-              _StatusBadge(
-                label: signedIn ? 'Activa' : 'Opcional',
-                color: signedIn ? FlumusicColors.success : FlumusicColors.muted,
-              ),
-            ],
-          ),
-          const SizedBox(height: FlumusicSpacing.md),
-          Wrap(
-            spacing: FlumusicSpacing.sm,
-            runSpacing: FlumusicSpacing.sm,
-            children: <Widget>[
-              OutlinedButton.icon(
-                key: const ValueKey<String>('settings_ytm_connect_button'),
-                onPressed: busy ? null : () => _openYouTubeCookieDialog(context),
-                icon: const Icon(Icons.key_rounded, size: 18.0),
-                label: Text(
-                  signedIn ? 'Actualizar cookies' : 'Conectar cookies',
-                ),
-              ),
-              if (signedIn)
-                TextButton.icon(
-                  key: const ValueKey<String>('settings_ytm_sign_out_button'),
-                  onPressed: busy ? null : _handleYouTubeSignOut,
-                  icon: const Icon(
-                    Icons.logout_rounded,
-                    size: 18.0,
-                    color: FlumusicColors.error,
-                  ),
-                  label: Text(
-                    'Cerrar sesión',
-                    style: FlumusicTypography.labelMd.copyWith(
-                      color: FlumusicColors.error,
-                    ),
-                  ),
-                ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildSourcesSection() {
-    return const _SettingsCard(
-      padding: EdgeInsets.zero,
-      child: Column(
-        children: <Widget>[
-          _SettingsRow(
-            title: 'YouTube Music',
-            subtitle: 'Primary streaming source',
-            trailing: _StatusBadge(
-              label: 'Active',
-              color: FlumusicColors.success,
-            ),
-          ),
-          Divider(color: FlumusicColors.glassBorder, height: 1.0),
-          _SettingsRow(
-            title: 'Tidal',
-            muted: true,
-            trailing: _ComingSoonBadge(),
-          ),
-          Divider(color: FlumusicColors.glassBorder, height: 1.0),
-          _SettingsRow(
-            title: 'Qobuz',
-            muted: true,
-            trailing: _ComingSoonBadge(),
-          ),
-          Divider(color: FlumusicColors.glassBorder, height: 1.0),
-          _SettingsRow(
-            title: 'Import from Spotify',
-            muted: true,
-            trailing: _ComingSoonBadge(),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildStorageSection(int effectiveCacheMb) {
-    final bool canClear = widget.state != FlumusicViewState.empty &&
-        (effectiveCacheMb > 0 || widget.allowClearWhenZero);
-    return _SettingsCard(
-      child: Row(
-        children: <Widget>[
-          Expanded(
+  Future<void> _showCreditsAndLicenseDialog(BuildContext context) {
+    if (widget.onOpenLicense != null) {
+      widget.onOpenLicense!();
+      return Future<void>.value();
+    }
+    return showDialog<void>(
+      context: context,
+      builder: (BuildContext dialogContext) {
+        return AlertDialog(
+          backgroundColor: FlumusicColors.surfaceContainer,
+          title: const Text('Licencia y créditos'),
+          content: const SingleChildScrollView(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                const Text(
-                  'Audio & Artwork Cache',
-                  style: FlumusicTypography.titleMd,
-                ),
-                const SizedBox(height: FlumusicSpacing.xs),
-                Text(
-                  '$effectiveCacheMb MB used locally',
-                  style: FlumusicTypography.tabular(FlumusicTypography.bodySm),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: FlumusicSpacing.md),
-          OutlinedButton(
-            onPressed: canClear ? widget.onClearCache : null,
-            child: const Text('Clear Cache'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildBackgroundSection() {
-    return _SettingsCard(
-      child: Row(
-        children: <Widget>[
-          const Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
               children: <Widget>[
                 Text(
-                  'Battery Optimization',
-                  style: FlumusicTypography.titleMd,
+                  'Flumusic se distribuye bajo licencia GNU GPL-3.0.',
+                  style: FlumusicTypography.bodySm,
+                ),
+                SizedBox(height: FlumusicSpacing.smMd),
+                Text(
+                  'Letras: Unison, BetterLyrics, LyricsPlus, LRCLIB, KuGou.',
+                  style: FlumusicTypography.bodySm,
                 ),
                 SizedBox(height: FlumusicSpacing.xs),
                 Text(
-                  'Unrestricted playback in Doze mode',
+                  'Base: Flutter, Rust, Android Media3 / ExoPlayer, SQLite, '
+                  'apple-design-skill (MIT), AndroidLiquidGlass (Apache-2.0), '
+                  'LastWave-Native (GPL-3.0), liquidglass (MIT).',
                   style: FlumusicTypography.bodySm,
                 ),
               ],
             ),
           ),
-          const SizedBox(width: FlumusicSpacing.md),
-          if (widget.isBatteryOptimizationExempt)
-            const _StatusBadge(
-              label: 'Exempt',
-              color: FlumusicColors.success,
-            )
-          else
-            OutlinedButton(
-              onPressed: widget.onReviewBatteryOptimization,
-              child: const Text('Review'),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('Cerrar'),
             ),
-        ],
-      ),
+          ],
+        );
+      },
     );
   }
-
-  Widget _buildAboutSection() {
-    const List<String> lyricsProviders = <String>[
-      'BetterLyrics',
-      'lrc.red',
-      'LyricsPlus',
-      'LRCLIB',
-      'NetEase',
-      'KuGou',
-    ];
-    const List<String> coreTechnologies = <String>[
-      'Flutter',
-      'Rust',
-      'Android Media3 / ExoPlayer',
-      'SQLite',
-      'dickwu/apple-design-skill (MIT)',
-      'Kyant0/AndroidLiquidGlass (Apache-2.0)',
-      'Clash-Projects/LastWave-Native (GPL-3.0)',
-      'ybouane/liquidglass (MIT)',
-    ];
-
-    return _SettingsCard(
-      padding: EdgeInsets.zero,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          _SettingsRow(
-            title: 'Versión',
-            trailing: Text(
-              widget.appVersion,
-              style: FlumusicTypography.tabular(FlumusicTypography.bodySm),
-            ),
-          ),
-          const Divider(color: FlumusicColors.glassBorder, height: 1.0),
-          Padding(
-            padding: const EdgeInsets.all(FlumusicSpacing.md),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                const Text(
-                  'Agradecimientos y créditos',
-                  style: FlumusicTypography.titleMd,
-                ),
-                const SizedBox(height: FlumusicSpacing.xs),
-                const Text(
-                  'Gracias a los proyectos abiertos y catálogos que hacen posible Flumusic.',
-                  style: FlumusicTypography.bodySm,
-                ),
-                const SizedBox(height: FlumusicSpacing.md),
-                _CreditsGroup(
-                  label: 'Proveedores de letras',
-                  items: lyricsProviders,
-                ),
-                const SizedBox(height: FlumusicSpacing.md),
-                _CreditsGroup(
-                  label: 'Tecnologías base',
-                  items: coreTechnologies,
-                ),
-              ],
-            ),
-          ),
-          const Divider(color: FlumusicColors.glassBorder, height: 1.0),
-          Material(
-            type: MaterialType.transparency,
-            child: InkWell(
-              onTap: widget.onOpenLicense,
-              borderRadius: const BorderRadius.vertical(
-                bottom: Radius.circular(FlumusicRadius.lg),
-              ),
-              child: const _SettingsRow(
-                title: 'GPL-3.0 Open Source License',
-                subtitle: 'Código fuente y avisos de terceros',
-                trailing: Icon(
-                  Icons.chevron_right_rounded,
-                  color: FlumusicColors.onSurfaceVariant,
-                  size: 22.0,
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _CreditsGroup extends StatelessWidget {
-  const _CreditsGroup({
-    required this.label,
-    required this.items,
-  });
-
-  final String label;
-  final List<String> items;
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        Text(
-          label,
-          style: FlumusicTypography.labelSm.copyWith(
-            color: FlumusicColors.muted,
+    return FlumusicVisualStyleScope(
+      style: _selectedVisualStyle,
+      glassTintLevel: _glassTintLevel,
+      scrollLongText: _scrollLongText,
+      child: Scaffold(
+        backgroundColor: FlumusicColors.obsidian,
+        body: AmbientBackground(
+          accentColor: widget.ambientColor,
+          isPowerSaveMode: widget.isPowerSaveMode,
+          child: SafeArea(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                _buildTopBar(context),
+                Expanded(child: _buildBody(context)),
+              ],
+            ),
           ),
         ),
-        const SizedBox(height: FlumusicSpacing.sm),
-        Wrap(
-          spacing: FlumusicSpacing.xs + 2.0,
-          runSpacing: FlumusicSpacing.xs + 2.0,
-          children: items
-              .map(
-                (String item) => Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10.0,
-                    vertical: 5.0,
-                  ),
-                  decoration: BoxDecoration(
-                    color: FlumusicColors.obsidian.withValues(alpha: 0.45),
-                    borderRadius: BorderRadius.circular(FlumusicRadius.full),
-                    border: Border.all(color: FlumusicColors.glassBorder),
-                  ),
-                  child: Text(
-                    item,
-                    style: FlumusicTypography.labelSm.copyWith(
-                      color: FlumusicColors.onSurfaceVariant,
-                      fontSize: 11.5,
-                    ),
+      ),
+    );
+  }
+
+  Widget _buildTopBar(BuildContext context) {
+    final bool isDarkSolid =
+        _selectedVisualStyle == FlumusicVisualStyle.darkSolid ||
+            widget.isPowerSaveMode;
+    return Padding(
+      padding: const EdgeInsets.symmetric(
+        horizontal: FlumusicSpacing.pageMargin,
+        vertical: FlumusicSpacing.md,
+      ),
+      child: Row(
+        children: <Widget>[
+          DecoratedBox(
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: FlumusicColors.surfaceContainerLow.withValues(
+                alpha: isDarkSolid ? 0.94 : 0.72,
+              ),
+            ),
+            child: SizedBox(
+              width: 44.0,
+              height: 44.0,
+              child: IconButton(
+                tooltip: 'Back',
+                onPressed: () => Navigator.of(context).maybePop(),
+                icon: const Icon(
+                  CupertinoIcons.chevron_back,
+                  size: 22.0,
+                  color: FlumusicColors.onSurface,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: FlumusicSpacing.md),
+          const Expanded(
+            child: Text(
+              'Ajustes',
+              style: FlumusicTypography.headlineLg,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBody(BuildContext context) {
+    switch (widget.state) {
+      case FlumusicViewState.loading:
+        return FlumusicSkeletonList(
+          isPowerSaveMode: widget.isPowerSaveMode,
+        );
+      case FlumusicViewState.error:
+        return Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: FlumusicSpacing.pageMargin,
+            vertical: FlumusicSpacing.md,
+          ),
+          child: Align(
+            alignment: Alignment.topCenter,
+            child: FlumusicErrorCard(
+              title: widget.errorTitle,
+              message: widget.errorMessage,
+              errorCode: widget.errorCode,
+              onRetry: widget.onRetry ?? () {},
+              isPowerSaveMode: widget.isPowerSaveMode,
+            ),
+          ),
+        );
+      case FlumusicViewState.empty:
+      case FlumusicViewState.active:
+        final bool isEmpty = widget.state == FlumusicViewState.empty;
+        final bool isDarkSolid =
+            _selectedVisualStyle == FlumusicVisualStyle.darkSolid ||
+                widget.isPowerSaveMode;
+        final int totalStorageBytes = _effectiveTotalStorageBytes(isEmpty);
+        final int downloadCount = isEmpty
+            ? 0
+            : (widget.storageStats?.downloadedTracks.toInt() ??
+                widget.downloadedTrackCount);
+        final int downloadsBytes =
+            isEmpty ? 0 : (widget.storageStats?.downloadsBytes.toInt() ?? 0);
+        final bool canClearCache = !isEmpty &&
+            (totalStorageBytes > 0 || widget.allowClearWhenZero);
+        final bool busyAuth =
+            _isSavingYouTubeAuth || widget.isUpdatingYouTubeAuth;
+
+        return ListView(
+          padding: const EdgeInsets.fromLTRB(
+            FlumusicSpacing.pageMargin,
+            FlumusicSpacing.xs,
+            FlumusicSpacing.pageMargin,
+            FlumusicSpacing.xl + 16.0,
+          ),
+          children: <Widget>[
+            // 1. Reproducción y Audio
+            const _InsetSectionHeader(title: 'Reproducción y Audio'),
+            _InsetSettingsGroup(
+              isDarkSolid: isDarkSolid,
+              children: <Widget>[
+                _InsetSettingsRow(
+                  key: const ValueKey<String>('settings_wifi_quality_row'),
+                  title: 'Calidad en Wi-Fi',
+                  value: _audioQualityLabel(_prefs.audioQualityWifi),
+                  showChevron: true,
+                  onTap: () => _showOptionSheet<AudioQuality>(
+                    context: context,
+                    title: 'Calidad en Wi-Fi',
+                    selectedValue: _prefs.audioQualityWifi,
+                    options: const <({
+                      AudioQuality value,
+                      String label,
+                      Key? key,
+                    })>[
+                      (
+                        value: AudioQuality.standard,
+                        label: 'Estándar',
+                        key: ValueKey<String>('settings_wifi_quality_standard'),
+                      ),
+                      (
+                        value: AudioQuality.high,
+                        label: 'Alta',
+                        key: ValueKey<String>('settings_wifi_quality_high'),
+                      ),
+                      (
+                        value: AudioQuality.lossless,
+                        label: 'Sin pérdida',
+                        key: ValueKey<String>('settings_wifi_quality_lossless'),
+                      ),
+                    ],
+                    onSelected: (AudioQuality q) =>
+                        _applyPrefs(_copyPrefs(audioQualityWifi: q)),
                   ),
                 ),
-              )
-              .toList(growable: false),
-        ),
-      ],
-    );
+                _InsetSettingsRow(
+                  key: const ValueKey<String>('settings_cellular_quality_row'),
+                  title: 'Calidad en datos móviles',
+                  value: _audioQualityLabel(_prefs.audioQualityCellular),
+                  showChevron: true,
+                  onTap: () => _showOptionSheet<AudioQuality>(
+                    context: context,
+                    title: 'Calidad en datos móviles',
+                    selectedValue: _prefs.audioQualityCellular,
+                    options: const <({
+                      AudioQuality value,
+                      String label,
+                      Key? key,
+                    })>[
+                      (
+                        value: AudioQuality.standard,
+                        label: 'Estándar',
+                        key: ValueKey<String>(
+                          'settings_cellular_quality_standard',
+                        ),
+                      ),
+                      (
+                        value: AudioQuality.high,
+                        label: 'Alta',
+                        key: ValueKey<String>('settings_cellular_quality_high'),
+                      ),
+                      (
+                        value: AudioQuality.lossless,
+                        label: 'Sin pérdida',
+                        key: ValueKey<String>(
+                          'settings_cellular_quality_lossless',
+                        ),
+                      ),
+                    ],
+                    onSelected: (AudioQuality q) =>
+                        _applyPrefs(_copyPrefs(audioQualityCellular: q)),
+                  ),
+                ),
+                _InsetSettingsRow(
+                  title: 'Autoplay continuo',
+                  trailing: Switch.adaptive(
+                    key: const ValueKey<String>('settings_autoplay_switch'),
+                    value: _prefs.autoplayEnabled,
+                    activeThumbColor: FlumusicColors.onSurface,
+                    activeTrackColor: FlumusicColors.accent,
+                    onChanged: (bool enabled) =>
+                        _applyPrefs(_copyPrefs(autoplayEnabled: enabled)),
+                  ),
+                ),
+                _InsetSettingsRow(
+                  title: 'Modo solo sin conexión',
+                  trailing: Switch.adaptive(
+                    key: const ValueKey<String>('settings_offline_only_switch'),
+                    value: _prefs.offlineOnlyMode,
+                    activeThumbColor: FlumusicColors.onSurface,
+                    activeTrackColor: FlumusicColors.accent,
+                    onChanged: (bool enabled) =>
+                        _applyPrefs(_copyPrefs(offlineOnlyMode: enabled)),
+                  ),
+                ),
+              ],
+            ),
+
+            const SizedBox(height: FlumusicSpacing.lg),
+
+            // 2. Descargas y Almacenamiento
+            const _InsetSectionHeader(title: 'Descargas y Almacenamiento'),
+            _InsetSettingsGroup(
+              isDarkSolid: isDarkSolid,
+              children: <Widget>[
+                _InsetSettingsRow(
+                  key: const ValueKey<String>('settings_downloads_count_row'),
+                  title: 'Descargas guardadas',
+                  value: downloadsBytes > 0
+                      ? '$downloadCount pistas · ${_formatBytes(downloadsBytes)}'
+                      : '$downloadCount pistas',
+                  tabularValue: true,
+                ),
+                _InsetSettingsRow(
+                  title: 'Auto-descarga inteligente',
+                  trailing: Switch.adaptive(
+                    key: const ValueKey<String>(
+                      'settings_smart_download_switch',
+                    ),
+                    value: _prefs.smartDownloadEnabled,
+                    activeThumbColor: FlumusicColors.onSurface,
+                    activeTrackColor: FlumusicColors.accent,
+                    onChanged: (bool enabled) =>
+                        _applyPrefs(_copyPrefs(smartDownloadEnabled: enabled)),
+                  ),
+                ),
+                if (_prefs.smartDownloadEnabled) ...<Widget>[
+                  _InsetSettingsRow(
+                    title: 'Solo por Wi-Fi',
+                    trailing: Switch.adaptive(
+                      key: const ValueKey<String>(
+                        'settings_smart_download_wifi_switch',
+                      ),
+                      value: _prefs.smartDownloadWifiOnly,
+                      activeThumbColor: FlumusicColors.onSurface,
+                      activeTrackColor: FlumusicColors.accent,
+                      onChanged: (bool enabled) => _applyPrefs(
+                        _copyPrefs(smartDownloadWifiOnly: enabled),
+                      ),
+                    ),
+                  ),
+                  _InsetSettingsRow(
+                    key: const ValueKey<String>(
+                      'settings_smart_download_limit_row',
+                    ),
+                    title: 'Límite de auto-descarga',
+                    value: _formatLimitMb(_prefs.smartDownloadLimitMb),
+                    tabularValue: true,
+                    showChevron: true,
+                    onTap: () => _showOptionSheet<int>(
+                      context: context,
+                      title: 'Límite de auto-descarga',
+                      selectedValue: _prefs.smartDownloadLimitMb,
+                      options: _kStorageLimitOptionsMb
+                          .map(
+                            (int mb) => (
+                              value: mb,
+                              label: _formatLimitMb(mb),
+                              key: ValueKey<String>(
+                                'settings_smart_limit_$mb',
+                              ),
+                            ),
+                          )
+                          .toList(growable: false),
+                      onSelected: (int mb) =>
+                          _applyPrefs(_copyPrefs(smartDownloadLimitMb: mb)),
+                    ),
+                  ),
+                ],
+                _InsetSettingsRow(
+                  key: const ValueKey<String>('settings_audio_cache_limit_row'),
+                  title: 'Límite de caché de audio',
+                  value: _formatLimitMb(_prefs.audioCacheLimitMb),
+                  tabularValue: true,
+                  showChevron: true,
+                  onTap: () => _showOptionSheet<int>(
+                    context: context,
+                    title: 'Límite de caché de audio',
+                    selectedValue: _prefs.audioCacheLimitMb,
+                    options: _kStorageLimitOptionsMb
+                        .map(
+                          (int mb) => (
+                            value: mb,
+                            label: _formatLimitMb(mb),
+                            key: ValueKey<String>('settings_cache_limit_$mb'),
+                          ),
+                        )
+                        .toList(growable: false),
+                    onSelected: (int mb) =>
+                        _applyPrefs(_copyPrefs(audioCacheLimitMb: mb)),
+                  ),
+                ),
+                _InsetSettingsRow(
+                  key: const ValueKey<String>('settings_storage_used_row'),
+                  title: 'Uso local',
+                  value: _formatBytes(totalStorageBytes),
+                  tabularValue: true,
+                ),
+                _InsetSettingsRow(
+                  key: const ValueKey<String>('settings_clear_cache_row'),
+                  title: 'Limpiar caché',
+                  titleColor: canClearCache
+                      ? FlumusicColors.accent
+                      : FlumusicColors.muted,
+                  showChevron: canClearCache,
+                  onTap: canClearCache
+                      ? () => unawaited(_showClearCacheSheet(context))
+                      : null,
+                ),
+              ],
+            ),
+
+            const SizedBox(height: FlumusicSpacing.lg),
+
+            // 3. Letras y Apariencia
+            const _InsetSectionHeader(title: 'Letras y Apariencia'),
+            _InsetSettingsGroup(
+              isDarkSolid: isDarkSolid,
+              children: <Widget>[
+                _InsetSettingsRow(
+                  key: const ValueKey<String>('settings_visual_style_row'),
+                  title: 'Estilo visual',
+                  value: _visualStyleShortLabel(_selectedVisualStyle),
+                  showChevron: true,
+                  onTap: () => _showOptionSheet<FlumusicVisualStyle>(
+                    context: context,
+                    title: 'Estilo visual',
+                    selectedValue: _selectedVisualStyle,
+                    options: const <({
+                      FlumusicVisualStyle value,
+                      String label,
+                      Key? key,
+                    })>[
+                      (
+                        value: FlumusicVisualStyle.ultra,
+                        label: 'Ultra · Liquid Glass',
+                        key: ValueKey<String>('settings_visual_style_ultra'),
+                      ),
+                      (
+                        value: FlumusicVisualStyle.standard,
+                        label: 'Estándar · Blur ligero',
+                        key: ValueKey<String>('settings_visual_style_standard'),
+                      ),
+                      (
+                        value: FlumusicVisualStyle.darkSolid,
+                        label: 'Sólido oscuro · Bajo consumo',
+                        key: ValueKey<String>(
+                          'settings_visual_style_dark_solid',
+                        ),
+                      ),
+                    ],
+                    onSelected: _selectVisualStyle,
+                  ),
+                ),
+                if (_selectedVisualStyle != FlumusicVisualStyle.darkSolid)
+                  Padding(
+                    key: const ValueKey<String>('settings_glass_tint_section'),
+                    padding: const EdgeInsets.fromLTRB(
+                      FlumusicSpacing.md,
+                      FlumusicSpacing.smMd,
+                      FlumusicSpacing.md,
+                      FlumusicSpacing.sm,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        Row(
+                          children: <Widget>[
+                            const Expanded(
+                              child: Text(
+                                'Intensidad del cristal',
+                                style: FlumusicTypography.bodyMd,
+                              ),
+                            ),
+                            Text(
+                              _glassTintLevel <= 0.25
+                                  ? 'Clear'
+                                  : _glassTintLevel >= 0.75
+                                      ? 'Tinted'
+                                      : 'Equilibrado',
+                              style: FlumusicTypography.bodySm.copyWith(
+                                color: FlumusicColors.accent,
+                              ),
+                            ),
+                          ],
+                        ),
+                        SliderTheme(
+                          data: SliderTheme.of(context).copyWith(
+                            activeTrackColor: FlumusicColors.accent,
+                            inactiveTrackColor:
+                                FlumusicColors.glassSpecular.withValues(
+                              alpha: 0.14,
+                            ),
+                            thumbColor: FlumusicColors.onSurface,
+                            overlayColor:
+                                FlumusicColors.accent.withValues(alpha: 0.16),
+                            trackHeight: 3.0,
+                          ),
+                          child: Slider(
+                            key: const ValueKey<String>(
+                              'settings_glass_tint_slider',
+                            ),
+                            value: _glassTintLevel,
+                            min: 0.0,
+                            max: 1.0,
+                            onChanged: _updateGlassTintLevel,
+                          ),
+                        ),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: <Widget>[
+                            Text(
+                              'Clear',
+                              style: FlumusicTypography.labelSm.copyWith(
+                                color: FlumusicColors.muted,
+                              ),
+                            ),
+                            Text(
+                              'Tinted',
+                              style: FlumusicTypography.labelSm.copyWith(
+                                color: FlumusicColors.muted,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                _InsetSettingsRow(
+                  title: 'Desplazar texto largo',
+                  trailing: Switch.adaptive(
+                    key: const ValueKey<String>(
+                      'settings_scroll_long_text_switch',
+                    ),
+                    value: _scrollLongText,
+                    activeThumbColor: FlumusicColors.onSurface,
+                    activeTrackColor: FlumusicColors.accent,
+                    onChanged: _toggleScrollLongText,
+                  ),
+                ),
+                _InsetSettingsRow(
+                  key: const ValueKey<String>('settings_lyrics_bg_row'),
+                  title: 'Fondo de letras',
+                  value: _dynamicLyricsBackground ? 'Dinámico' : 'Estático',
+                  showChevron: true,
+                  onTap: () => _showOptionSheet<bool>(
+                    context: context,
+                    title: 'Fondo de letras',
+                    selectedValue: _dynamicLyricsBackground,
+                    options: const <({bool value, String label, Key? key})>[
+                      (
+                        value: true,
+                        label: 'Dinámico',
+                        key: ValueKey<String>('settings_lyrics_bg_dynamic'),
+                      ),
+                      (
+                        value: false,
+                        label: 'Estático',
+                        key: ValueKey<String>('settings_lyrics_bg_static'),
+                      ),
+                    ],
+                    onSelected: _selectDynamicLyricsBackground,
+                  ),
+                ),
+                _InsetSettingsRow(
+                  key: const ValueKey<String>('settings_lyrics_appearance_row'),
+                  title: 'Apariencia de letras',
+                  value: widget.lyricsAppearanceSubtitle ?? '0 ms',
+                  showChevron: true,
+                  onTap: widget.onOpenLyricsAppearance,
+                ),
+                _InsetSettingsRow(
+                  key: const ValueKey<String>('settings_lyrics_providers_row'),
+                  title: 'Proveedores de letras',
+                  value: _lyricsOrderLabel(),
+                  showChevron: true,
+                  onTap: () => _showOptionSheet<List<String>>(
+                    context: context,
+                    title: 'Prioridad de letras',
+                    selectedValue: _prefs.lyricsProviderOrder,
+                    options: _kLyricsOrderPresets
+                        .map(
+                          (
+                            ({
+                              String id,
+                              String label,
+                              List<String> order,
+                            }) preset,
+                          ) =>
+                              (
+                            value: preset.order,
+                            label: preset.label,
+                            key: ValueKey<String>(
+                              'settings_lyrics_preset_${preset.id}',
+                            ),
+                          ),
+                        )
+                        .toList(growable: false),
+                    onSelected: (List<String> order) =>
+                        _applyPrefs(_copyPrefs(lyricsProviderOrder: order)),
+                  ),
+                ),
+                _InsetSettingsRow(
+                  key: const ValueKey<String>('settings_app_icon_row'),
+                  title: 'Ícono de la aplicación',
+                  value: _selectedAppIcon.label,
+                  showChevron: true,
+                  onTap: () => unawaited(_showAppIconSheet(context)),
+                ),
+              ],
+            ),
+
+            const SizedBox(height: FlumusicSpacing.lg),
+
+            // 4. Fuentes y Cuenta
+            const _InsetSectionHeader(title: 'Fuentes y Cuenta'),
+            _InsetSettingsGroup(
+              key: const ValueKey<String>('settings_ytm_auth_section'),
+              isDarkSolid: isDarkSolid,
+              children: <Widget>[
+                _InsetSettingsRow(
+                  key: const ValueKey<String>('settings_ytm_connect_button'),
+                  title: 'YouTube Music',
+                  value: _youtubeAuthStatus.signedIn ? 'Conectada' : 'Anónimo',
+                  valueColor: _youtubeAuthStatus.signedIn
+                      ? FlumusicColors.success
+                      : FlumusicColors.onSurfaceVariant,
+                  showChevron: true,
+                  onTap: busyAuth
+                      ? null
+                      : () => unawaited(_openYouTubeAccountFlow(context)),
+                ),
+                _InsetSettingsRow(
+                  key: const ValueKey<String>('settings_region_section'),
+                  title: 'País de recomendaciones',
+                  value: _regionDisplayLabel(_countryCode),
+                  showChevron: true,
+                  onTap: () => _showOptionSheet<String>(
+                    context: context,
+                    title: 'País de recomendaciones',
+                    selectedValue: _countryCode,
+                    options: kFlumusicRecommendationRegions
+                        .map(
+                          (({String code, String label}) region) => (
+                            value: region.code,
+                            label: '${region.label} (${region.code})',
+                            key: ValueKey<String>(
+                              'settings_region_${region.code}',
+                            ),
+                          ),
+                        )
+                        .toList(growable: false),
+                    onSelected: _selectCountryCode,
+                  ),
+                ),
+              ],
+            ),
+
+            const SizedBox(height: FlumusicSpacing.lg),
+
+            // 5. Sistema
+            const _InsetSectionHeader(title: 'Sistema'),
+            _InsetSettingsGroup(
+              isDarkSolid: isDarkSolid,
+              children: <Widget>[
+                _InsetSettingsRow(
+                  key: const ValueKey<String>('settings_battery_row'),
+                  title: 'Optimización de batería',
+                  value:
+                      widget.isBatteryOptimizationExempt ? 'Exenta' : 'Revisar',
+                  valueColor: widget.isBatteryOptimizationExempt
+                      ? FlumusicColors.success
+                      : FlumusicColors.accent,
+                  showChevron: !widget.isBatteryOptimizationExempt,
+                  onTap: widget.isBatteryOptimizationExempt
+                      ? null
+                      : widget.onReviewBatteryOptimization,
+                ),
+                _InsetSettingsRow(
+                  key: const ValueKey<String>(
+                    'settings_export_diagnostics_row',
+                  ),
+                  title: 'Exportar diagnósticos',
+                  value: 'Sin secretos',
+                  showChevron: true,
+                  onTap: () => unawaited(_handleExportDiagnostics(context)),
+                ),
+                _InsetSettingsRow(
+                  title: 'Versión',
+                  value: widget.appVersion,
+                  tabularValue: true,
+                ),
+                _InsetSettingsRow(
+                  key: const ValueKey<String>('settings_credits_row'),
+                  title: 'Licencia y créditos',
+                  value: 'GPL-3.0',
+                  showChevron: true,
+                  onTap: () => unawaited(_showCreditsAndLicenseDialog(context)),
+                ),
+              ],
+            ),
+          ],
+        );
+    }
   }
 }
 
-class _SectionLabel extends StatelessWidget {
-  const _SectionLabel({required this.title});
+class _InsetSectionHeader extends StatelessWidget {
+  const _InsetSectionHeader({required this.title});
 
   final String title;
 
@@ -1143,273 +1462,155 @@ class _SectionLabel extends StatelessWidget {
   Widget build(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.only(
-        left: FlumusicSpacing.xs,
+        left: FlumusicSpacing.sm,
         bottom: FlumusicSpacing.sm,
       ),
       child: Text(
-        title,
-        style: FlumusicTypography.labelMd.copyWith(
-          color: FlumusicColors.onSurfaceVariant,
+        title.toUpperCase(),
+        style: FlumusicTypography.labelSm.copyWith(
+          color: FlumusicColors.muted,
+          letterSpacing: 0.5,
+          fontWeight: FontWeight.w600,
         ),
       ),
     );
   }
 }
 
-class _SettingsRow extends StatelessWidget {
-  const _SettingsRow({
+class _InsetSettingsGroup extends StatelessWidget {
+  const _InsetSettingsGroup({
+    super.key,
+    required this.children,
+    required this.isDarkSolid,
+  });
+
+  final List<Widget> children;
+  final bool isDarkSolid;
+
+  @override
+  Widget build(BuildContext context) {
+    return ClipRRect(
+      borderRadius: FlumusicRadius.lgRadius,
+      child: ColoredBox(
+        color: isDarkSolid
+            ? FlumusicColors.surfaceContainer
+            : FlumusicColors.surfaceContainerLow.withValues(alpha: 0.82),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            for (int i = 0; i < children.length; i++) ...<Widget>[
+              if (i > 0)
+                Divider(
+                  height: 1.0,
+                  thickness: 1.0,
+                  indent: FlumusicSpacing.md,
+                  color: FlumusicColors.glassBorder.withValues(alpha: 0.55),
+                ),
+              children[i],
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _InsetSettingsRow extends StatelessWidget {
+  const _InsetSettingsRow({
+    super.key,
     required this.title,
-    this.subtitle,
+    this.leading,
+    this.value,
+    this.titleColor,
+    this.valueColor,
+    this.tabularValue = false,
+    this.showChevron = false,
     this.trailing,
-    this.muted = false,
+    this.onTap,
   });
 
   final String title;
-  final String? subtitle;
+  final Widget? leading;
+  final String? value;
+  final Color? titleColor;
+  final Color? valueColor;
+  final bool tabularValue;
+  final bool showChevron;
   final Widget? trailing;
-  final bool muted;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.all(FlumusicSpacing.md),
-      child: Row(
-        children: <Widget>[
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Text(
-                  title,
-                  style: FlumusicTypography.titleMd.copyWith(
-                    color: muted
-                        ? FlumusicColors.muted
-                        : FlumusicColors.onSurface,
-                  ),
-                ),
-                if (subtitle != null) ...<Widget>[
-                  const SizedBox(height: FlumusicSpacing.xs),
-                  Text(
-                    subtitle!,
-                    style: FlumusicTypography.bodySm,
-                  ),
-                ],
-              ],
-            ),
-          ),
-          if (trailing != null) ...<Widget>[
-            const SizedBox(width: FlumusicSpacing.md),
-            trailing!,
-          ],
-        ],
-      ),
+    final TextStyle valueStyle = (tabularValue
+            ? FlumusicTypography.tabular(FlumusicTypography.bodySm)
+            : FlumusicTypography.bodySm)
+        .copyWith(
+      color: valueColor ?? FlumusicColors.onSurfaceVariant,
+      fontSize: 14.0,
     );
-  }
-}
 
-class _StatusBadge extends StatelessWidget {
-  const _StatusBadge({
-    required this.label,
-    required this.color,
-  });
-
-  final String label;
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(
-        horizontal: FlumusicSpacing.sm + 2.0,
-        vertical: FlumusicSpacing.xs,
-      ),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.14),
-        borderRadius: BorderRadius.circular(FlumusicRadius.full),
-        border: Border.all(
-          color: color.withValues(alpha: 0.35),
+    final Widget rowContent = ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 50.0),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(
+          horizontal: FlumusicSpacing.md,
+          vertical: FlumusicSpacing.smMd,
         ),
-      ),
-      child: Text(
-        label,
-        style: FlumusicTypography.labelSm.copyWith(color: color),
-      ),
-    );
-  }
-}
-
-class _ComingSoonBadge extends StatelessWidget {
-  const _ComingSoonBadge();
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(
-        horizontal: FlumusicSpacing.sm + 2.0,
-        vertical: FlumusicSpacing.xs,
-      ),
-      decoration: BoxDecoration(
-        color: FlumusicColors.surfaceContainer,
-        borderRadius: BorderRadius.circular(FlumusicRadius.full),
-        border: Border.all(color: FlumusicColors.glassBorder),
-      ),
-      child: const Text(
-        'Coming soon',
-        style: FlumusicTypography.labelSm,
-      ),
-    );
-  }
-}
-
-class _AppIconCard extends StatelessWidget {
-  const _AppIconCard({
-    required this.option,
-    required this.isSelected,
-    required this.duration,
-    required this.onTap,
-  });
-
-  final AppIconOption option;
-  final bool isSelected;
-  final Duration duration;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final double dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 2.0;
-    final int? iconCachePx = computeImageCacheExtent(56.0, dpr, maxExtent: 512);
-
-    return Semantics(
-      button: true,
-      selected: isSelected,
-      label: option.label,
-      child: Material(
-        type: MaterialType.transparency,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(FlumusicRadius.base),
-          onTap: onTap,
-          child: AnimatedContainer(
-            duration: duration,
-            curve: FlumusicMotion.stateChangeCurve,
-            padding: const EdgeInsets.symmetric(
-              horizontal: FlumusicSpacing.sm,
-              vertical: FlumusicSpacing.sm + 4.0,
-            ),
-            decoration: BoxDecoration(
-              color: isSelected
-                  ? FlumusicColors.accent.withValues(alpha: 0.14)
-                  : FlumusicColors.obsidian.withValues(alpha: 0.45),
-              borderRadius: BorderRadius.circular(FlumusicRadius.base),
-              border: Border.all(
-                color: isSelected
-                    ? FlumusicColors.accent
-                    : FlumusicColors.glassBorder,
-                width: isSelected ? 1.5 : 1.0,
+        child: Row(
+          children: <Widget>[
+            if (leading != null) ...<Widget>[
+              leading!,
+              const SizedBox(width: FlumusicSpacing.smMd),
+            ],
+            Expanded(
+              child: Text(
+                title,
+                style: FlumusicTypography.bodyMd.copyWith(
+                  color: titleColor ?? FlumusicColors.onSurface,
+                  fontWeight: FontWeight.w500,
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
             ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                Stack(
-                  clipBehavior: Clip.none,
-                  children: <Widget>[
-                    SizedBox(
-                      width: 56.0,
-                      height: 56.0,
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(14.0),
-                        child: ColoredBox(
-                          color: const Color(0xFFF4F1EA),
-                          child: Image.asset(
-                            option.previewAssetPath,
-                            width: 56.0,
-                            height: 56.0,
-                            cacheWidth: iconCachePx,
-                            cacheHeight: iconCachePx,
-                            fit: BoxFit.cover,
-                            filterQuality: FilterQuality.medium,
-                            errorBuilder: (
-                              BuildContext context,
-                              Object error,
-                              StackTrace? stackTrace,
-                            ) {
-                              return const Center(
-                                child: Icon(
-                                  Icons.music_note_rounded,
-                                  size: 26.0,
-                                  color: Color(0xFF161513),
-                                ),
-                              );
-                            },
-                          ),
-                        ),
-                      ),
-                    ),
-                    if (isSelected)
-                      Positioned(
-                        top: -4.0,
-                        right: -4.0,
-                        child: Container(
-                          width: 20.0,
-                          height: 20.0,
-                          decoration: BoxDecoration(
-                            color: FlumusicColors.accent,
-                            shape: BoxShape.circle,
-                            border: Border.all(
-                              color: FlumusicColors.obsidian,
-                              width: 1.5,
-                            ),
-                          ),
-                          child: const Icon(
-                            Icons.check_rounded,
-                            size: 13.0,
-                            color: FlumusicColors.onPrimary,
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: FlumusicSpacing.sm),
-                Text(
-                  option.label,
+            if (value != null) ...<Widget>[
+              const SizedBox(width: FlumusicSpacing.sm),
+              Flexible(
+                child: Text(
+                  value!,
+                  style: valueStyle,
+                  textAlign: TextAlign.end,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: FlumusicTypography.labelMd.copyWith(
-                    color: isSelected
-                        ? FlumusicColors.onSurface
-                        : FlumusicColors.onSurfaceVariant,
-                    fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
-                  ),
                 ),
-              ],
-            ),
-          ),
+              ),
+            ],
+            if (trailing != null) ...<Widget>[
+              const SizedBox(width: FlumusicSpacing.sm),
+              trailing!,
+            ] else if (showChevron) ...<Widget>[
+              const SizedBox(width: FlumusicSpacing.xs),
+              const Icon(
+                CupertinoIcons.chevron_forward,
+                size: 16.0,
+                color: FlumusicColors.muted,
+              ),
+            ],
+          ],
         ),
       ),
     );
-  }
-}
 
-class _SettingsCard extends StatelessWidget {
-  const _SettingsCard({
-    super.key,
-    required this.child,
-    this.padding = const EdgeInsets.all(FlumusicSpacing.md),
-  });
+    if (onTap == null) {
+      return rowContent;
+    }
 
-  final Widget child;
-  final EdgeInsetsGeometry padding;
-
-  @override
-  Widget build(BuildContext context) {
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: FlumusicColors.surfaceContainerLow.withValues(alpha: 0.72),
-        borderRadius: BorderRadius.circular(FlumusicRadius.lg),
-      ),
-      child: Padding(
-        padding: padding,
-        child: child,
+    return Material(
+      type: MaterialType.transparency,
+      child: InkWell(
+        onTap: onTap,
+        child: rowContent,
       ),
     );
   }
@@ -1483,7 +1684,7 @@ class _YouTubeCookieDialogState extends State<_YouTubeCookieDialog> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
             const Text(
-              'Pega el encabezado Cookie o el texto cookies.txt de music.youtube.com (debe incluir __Secure-3PAPISID o SAPISID). Se guarda solo en almacenamiento privado y nunca se registra en logs.',
+              'Pega el encabezado Cookie o cookies.txt de music.youtube.com (requiere __Secure-3PAPISID o SAPISID).',
               style: FlumusicTypography.bodySm,
             ),
             const SizedBox(height: FlumusicSpacing.md),
@@ -1522,219 +1723,6 @@ class _YouTubeCookieDialogState extends State<_YouTubeCookieDialog> {
           child: Text(_saving ? 'Guardando…' : 'Guardar'),
         ),
       ],
-    );
-  }
-}
-
-class _VisualStyleOptionList extends StatelessWidget {
-  const _VisualStyleOptionList({
-    required this.duration,
-    required this.selectedValue,
-    required this.onSelected,
-  });
-
-  final Duration duration;
-  final FlumusicVisualStyle selectedValue;
-  final ValueChanged<FlumusicVisualStyle> onSelected;
-
-  static const List<({
-    FlumusicVisualStyle value,
-    String title,
-    String subtitle,
-    Key key,
-  })> _options = <({
-    FlumusicVisualStyle value,
-    String title,
-    String subtitle,
-    Key key,
-  })>[
-    (
-      value: FlumusicVisualStyle.ultra,
-      title: 'Ultra · Liquid Glass',
-      subtitle: 'Cristal real con bisel direccional 45° y desenfoque selectivo',
-      key: ValueKey<String>('settings_visual_style_ultra'),
-    ),
-    (
-      value: FlumusicVisualStyle.standard,
-      title: 'Estándar · Blur ligero',
-      subtitle: 'Blur ligero solo en MiniPlayer y barra inferior',
-      key: ValueKey<String>('settings_visual_style_standard'),
-    ),
-    (
-      value: FlumusicVisualStyle.darkSolid,
-      title: 'Sólido oscuro · Bajo consumo',
-      subtitle: 'Superficies opacas de alto contraste sin desenfoque',
-      key: ValueKey<String>('settings_visual_style_dark_solid'),
-    ),
-  ];
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      children: <Widget>[
-        for (int i = 0; i < _options.length; i++) ...<Widget>[
-          if (i > 0) const SizedBox(height: FlumusicSpacing.xs + 2.0),
-          _buildOption(_options[i]),
-        ],
-      ],
-    );
-  }
-
-  Widget _buildOption(
-    ({
-      FlumusicVisualStyle value,
-      String title,
-      String subtitle,
-      Key key,
-    }) option,
-  ) {
-    final bool isSelected = option.value == selectedValue;
-    final BorderRadius radius = BorderRadius.circular(FlumusicRadius.base);
-    return Semantics(
-      button: true,
-      selected: isSelected,
-      label: option.title,
-      child: Material(
-        type: MaterialType.transparency,
-        child: InkWell(
-          key: option.key,
-          borderRadius: radius,
-          onTap: () => onSelected(option.value),
-          child: AnimatedContainer(
-            duration: duration,
-            curve: FlumusicMotion.stateChangeCurve,
-            padding: const EdgeInsets.symmetric(
-              horizontal: FlumusicSpacing.sm + 4.0,
-              vertical: FlumusicSpacing.sm + 2.0,
-            ),
-            decoration: BoxDecoration(
-              color: isSelected
-                  ? FlumusicColors.primary.withValues(alpha: 0.12)
-                  : FlumusicColors.obsidian.withValues(alpha: 0.32),
-              borderRadius: radius,
-              border: Border.all(
-                color: isSelected
-                    ? FlumusicColors.primary.withValues(alpha: 0.36)
-                    : FlumusicColors.glassBorder.withValues(alpha: 0.08),
-                width: isSelected ? 1.0 : 0.5,
-              ),
-            ),
-            child: Row(
-              children: <Widget>[
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Text(
-                        option.title,
-                        style: FlumusicTypography.labelMd.copyWith(
-                          color: isSelected
-                              ? FlumusicColors.onSurface
-                              : FlumusicColors.onSurface.withValues(alpha: 0.88),
-                          fontWeight:
-                              isSelected ? FontWeight.w600 : FontWeight.w500,
-                        ),
-                      ),
-                      const SizedBox(height: 2.0),
-                      Text(
-                        option.subtitle,
-                        style: FlumusicTypography.bodySm.copyWith(
-                          fontSize: 12.0,
-                          color: FlumusicColors.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: FlumusicSpacing.sm),
-                Icon(
-                  isSelected
-                      ? Icons.check_circle_rounded
-                      : Icons.radio_button_unchecked_rounded,
-                  size: 20.0,
-                  color: isSelected
-                      ? FlumusicColors.primary
-                      : FlumusicColors.muted,
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _SegmentedToggleBar<T> extends StatelessWidget {
-  const _SegmentedToggleBar({
-    required this.duration,
-    required this.selectedValue,
-    required this.options,
-    required this.onSelected,
-  });
-
-  final Duration duration;
-  final T selectedValue;
-  final List<({T value, String label, Key key})> options;
-  final ValueChanged<T> onSelected;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(FlumusicSpacing.xs),
-      decoration: BoxDecoration(
-        color: FlumusicColors.obsidian.withValues(alpha: 0.45),
-        borderRadius: BorderRadius.circular(FlumusicRadius.full),
-        border: Border.all(
-          color: FlumusicColors.glassBorder,
-          width: 0.75,
-        ),
-      ),
-      child: Row(
-        children: options.map((({T value, String label, Key key}) option) {
-          final bool isSelected = option.value == selectedValue;
-          return Expanded(
-            child: Semantics(
-              button: true,
-              selected: isSelected,
-              label: option.label,
-              child: Material(
-                type: MaterialType.transparency,
-                child: InkWell(
-                  key: option.key,
-                  borderRadius: BorderRadius.circular(FlumusicRadius.full),
-                  onTap: () => onSelected(option.value),
-                  child: AnimatedContainer(
-                    duration: duration,
-                    curve: FlumusicMotion.stateChangeCurve,
-                    padding: const EdgeInsets.symmetric(
-                      vertical: FlumusicSpacing.sm + 2.0,
-                      horizontal: FlumusicSpacing.xs,
-                    ),
-                    decoration: BoxDecoration(
-                      color: isSelected
-                          ? FlumusicColors.primary
-                          : const Color(0x00000000),
-                      borderRadius: BorderRadius.circular(FlumusicRadius.full),
-                    ),
-                    alignment: Alignment.center,
-                    child: Text(
-                      option.label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: FlumusicTypography.labelMd.copyWith(
-                        color: isSelected
-                            ? FlumusicColors.onPrimary
-                            : FlumusicColors.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          );
-        }).toList(growable: false),
-      ),
     );
   }
 }

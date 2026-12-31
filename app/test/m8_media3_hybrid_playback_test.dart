@@ -43,6 +43,7 @@ ResolvedStreamSource _resolved({
     ('Referer', 'https://music.youtube.com/'),
   ],
   String? winningClient = 'IOS',
+  String ipMode = 'auto',
   int durationMs = 200000,
 }) {
   return ResolvedStreamSource(
@@ -57,6 +58,7 @@ ResolvedStreamSource _resolved({
     channels: 2,
     durationMs: BigInt.from(durationMs),
     winningClient: winningClient,
+    ipMode: ipMode,
   );
 }
 
@@ -67,6 +69,8 @@ class _LoadAndPlayCall {
     required this.startPositionMs,
     required this.metadata,
     this.mimeType,
+    this.ipMode = 'auto',
+    this.winningClient,
     this.autoPlay = true,
   });
 
@@ -75,6 +79,8 @@ class _LoadAndPlayCall {
   final int startPositionMs;
   final Track metadata;
   final String? mimeType;
+  final String ipMode;
+  final String? winningClient;
   final bool autoPlay;
 }
 
@@ -114,6 +120,8 @@ class _FakeNativeAudioPlayerBridge implements NativeAudioPlayerBridge {
     required int startPositionMs,
     required Track metadata,
     String? mimeType,
+    String ipMode = 'auto',
+    String? winningClient,
     bool autoPlay = true,
   }) async {
     loadCalls.add(
@@ -123,6 +131,8 @@ class _FakeNativeAudioPlayerBridge implements NativeAudioPlayerBridge {
         startPositionMs: startPositionMs,
         metadata: metadata,
         mimeType: mimeType,
+        ipMode: ipMode,
+        winningClient: winningClient,
         autoPlay: autoPlay,
       ),
     );
@@ -1398,6 +1408,39 @@ void main() {
       await tester.pump(const Duration(seconds: 2));
       expect(controller.playbackState.status, PlaybackStatus.buffering);
       expect(find.text('Line zero'), findsOneWidget);
+    });
+
+    test('patch2 progress-only ticks at 10 Hz do not spam updatePlaybackProjection', () async {
+      final Track track = _track(id: 'tick-1', title: 'Smooth Track');
+      await controller.playTrack(track);
+
+      // Transition to playing once (meaningful state change -> projection updated).
+      audioPlayer.emit(
+        const NativeAudioPlayerEvent(
+          status: PlaybackStatus.playing,
+          positionMs: 100,
+          bufferedMs: 30000,
+          durationMs: 200000,
+        ),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      final int projectionsAfterPlaying = bridge.projections.length;
+
+      // Emit 10 progress-only ticks (100ms..1100ms) while staying Playing.
+      for (int i = 1; i <= 10; i++) {
+        audioPlayer.emit(
+          NativeAudioPlayerEvent(
+            status: PlaybackStatus.playing,
+            positionMs: 100 + i * 100,
+            bufferedMs: 30000 + i * 500,
+            durationMs: 200000,
+          ),
+        );
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      expect(controller.positionMsListenable.value, 1100);
+      expect(bridge.projections.length, projectionsAfterPlaying);
     });
   });
 }

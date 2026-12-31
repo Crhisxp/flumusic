@@ -219,7 +219,7 @@ class _DynamicArtworkBackgroundState extends State<DynamicArtworkBackground>
         widget.palette?.primary ?? widget.accentColor ?? FlumusicColors.accent;
     final Color secondaryColor = widget.palette?.secondary ??
         widget.accentColor ??
-        const Color(0xFF4338CA);
+        FlumusicColors.ambientFallbackSecondary;
     final Color accentMuted =
         widget.palette?.accentMuted ?? FlumusicColors.surfaceContainer;
 
@@ -372,9 +372,9 @@ class _DynamicArtworkBackgroundState extends State<DynamicArtworkBackground>
                           begin: Alignment.topCenter,
                           end: Alignment.bottomCenter,
                           colors: <Color>[
-                            Color(0x57000000), // ~34%
-                            Color(0x5E000000), // ~37%
-                            Color(0x66000000), // ~40%
+                            FlumusicColors.artworkVeilTop, // ~34%
+                            FlumusicColors.artworkVeilMid, // ~37%
+                            FlumusicColors.artworkVeilBottom, // ~40%
                           ],
                           stops: <double>[0.0, 0.5, 1.0],
                         ),

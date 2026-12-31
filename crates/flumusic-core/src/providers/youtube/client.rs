@@ -1,8 +1,10 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
 
 use crate::domain::{
-    AudioCodec, PlaybackError, ProviderId, SearchResult, StreamSource, Track, TrackId,
+    AudioCodec, AudioQuality, PlaybackError, PlaybackErrorCode, ProviderId, SearchResult,
+    StreamSource, Track, TrackId,
 };
 use crate::logging;
 use crate::providers::http::{
@@ -13,12 +15,18 @@ use crate::providers::http::{
 /// Default TTL (10 minutes) for per-track temporary InnerTube client blacklist entries.
 pub const DEFAULT_CLIENT_BLACKLIST_TTL_MS: u64 = 10 * 60 * 1_000;
 
+/// Maximum number of resolved `StreamSource` URLs retained in memory.
+pub const MAX_STREAM_CACHE_ENTRIES: usize = 64;
+
+use super::auth::{YouTubeAuthSession, YOUTUBE_MUSIC_ORIGIN};
 use super::innertube::{
-    build_innertube_request_with_options, build_player_payload_with_context, build_search_payload,
-    build_visitor_id_payload, extract_http_error_summary, parse_player_response_with_diagnostics,
-    parse_search_response, parse_sw_js_data_visitor_data, parse_visitor_id_response,
-    InnerTubeClient, PlayerResponseDiagnostics, DEFAULT_VISITOR_DATA_TTL_MS, INNERTUBE_BASE_URL,
-    INNERTUBE_CASCADE, INNERTUBE_PLAYER_PATH, INNERTUBE_SEARCH_PATH, INNERTUBE_VISITOR_ID_PATH,
+    build_innertube_request_with_options, build_player_payload_with_locale,
+    build_search_payload_with_locale, build_visitor_id_payload, extract_expire_epoch_ms,
+    extract_http_error_summary, normalize_gl, normalize_hl, parse_hls_audio_playlist_url,
+    parse_player_response_with_options, parse_search_response, parse_sw_js_data_visitor_data,
+    parse_visitor_id_response, InnerTubeClient, PlayerResponseDiagnostics, StreamSelectOptions,
+    DEFAULT_VISITOR_DATA_TTL_MS, INNERTUBE_BASE_URL, INNERTUBE_CASCADE, INNERTUBE_PLAYER_PATH,
+    INNERTUBE_SEARCH_PATH, INNERTUBE_VISITOR_ID_PATH, VISIONOS_HLS_CLIENT_NAME,
     YOUTUBE_SW_JS_DATA_PATH,
 };
 use super::radio::{
@@ -43,6 +51,101 @@ pub struct YouTubeSessionConfig {
 struct CachedVisitorData {
     value: String,
     expires_at_epoch_ms: u64,
+}
+
+struct InFlightSlot {
+    outcome: Mutex<Option<Result<StreamSource, PlaybackError>>>,
+    cvar: Condvar,
+}
+
+impl InFlightSlot {
+    fn new() -> Self {
+        Self {
+            outcome: Mutex::new(None),
+            cvar: Condvar::new(),
+        }
+    }
+
+    fn wait(&self) -> Result<StreamSource, PlaybackError> {
+        let mut guard = self
+            .outcome
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        while guard.is_none() {
+            guard = self
+                .cvar
+                .wait(guard)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+        guard.clone().unwrap_or_else(|| {
+            Err(PlaybackError::SourceResolutionFailed {
+                provider: ProviderId::YouTube,
+                detail: "in-flight stream resolution cancelled".to_string(),
+                recoverable: true,
+            })
+        })
+    }
+
+    fn complete(&self, result: Result<StreamSource, PlaybackError>) {
+        let mut guard = self
+            .outcome
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.is_none() {
+            *guard = Some(result);
+            self.cvar.notify_all();
+        }
+    }
+}
+
+struct InFlightCleanupGuard<'a> {
+    map: &'a Mutex<HashMap<(String, bool), Arc<InFlightSlot>>>,
+    key: (String, bool),
+    slot: Arc<InFlightSlot>,
+    completed: bool,
+}
+
+impl<'a> InFlightCleanupGuard<'a> {
+    fn complete(mut self, result: &Result<StreamSource, PlaybackError>) {
+        {
+            let mut guard = self
+                .map
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if guard
+                .get(&self.key)
+                .is_some_and(|existing| Arc::ptr_eq(existing, &self.slot))
+            {
+                guard.remove(&self.key);
+            }
+        }
+        self.slot.complete(result.clone());
+        self.completed = true;
+    }
+}
+
+impl Drop for InFlightCleanupGuard<'_> {
+    fn drop(&mut self) {
+        if !self.completed {
+            {
+                let mut guard = self
+                    .map
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if guard
+                    .get(&self.key)
+                    .is_some_and(|existing| Arc::ptr_eq(existing, &self.slot))
+                {
+                    guard.remove(&self.key);
+                }
+            }
+            self.slot.complete(Err(PlaybackError::SourceResolutionFailed {
+                provider: ProviderId::YouTube,
+                detail: "in-flight stream resolution aborted".to_string(),
+                recoverable: true,
+            }));
+        }
+    }
 }
 
 enum CascadeAttempt {
@@ -72,6 +175,12 @@ pub struct YouTubeAudioSourceProvider {
     client_blacklist: Mutex<HashMap<String, HashMap<String, u64>>>,
     client_blacklist_ttl_ms: u64,
     last_working_client: Mutex<Option<InnerTubeClient>>,
+    stream_cache: Mutex<HashMap<(String, bool), StreamSource>>,
+    visionos_hls_preferred: AtomicBool,
+    auth_session: RwLock<Option<YouTubeAuthSession>>,
+    locale: RwLock<(String, String)>,
+    resolution_generation: AtomicU64,
+    in_flight: Mutex<HashMap<(String, bool), Arc<InFlightSlot>>>,
 }
 
 impl YouTubeAudioSourceProvider {
@@ -92,6 +201,12 @@ impl YouTubeAudioSourceProvider {
             client_blacklist: Mutex::new(HashMap::new()),
             client_blacklist_ttl_ms: DEFAULT_CLIENT_BLACKLIST_TTL_MS,
             last_working_client: Mutex::new(None),
+            stream_cache: Mutex::new(HashMap::new()),
+            visionos_hls_preferred: AtomicBool::new(false),
+            auth_session: RwLock::new(None),
+            locale: RwLock::new(("en".to_string(), "US".to_string())),
+            resolution_generation: AtomicU64::new(0),
+            in_flight: Mutex::new(HashMap::new()),
         }
     }
 
@@ -125,6 +240,78 @@ impl YouTubeAudioSourceProvider {
     pub fn with_session_cookie(mut self, cookie: Option<String>) -> Self {
         self.session_config.cookie = cookie;
         self
+    }
+
+    pub fn with_auth_session(self, session: Option<YouTubeAuthSession>) -> Self {
+        self.update_auth_session(session);
+        self
+    }
+
+    pub fn with_locale(self, hl: &str, gl: &str) -> Self {
+        self.update_locale(hl, gl);
+        self
+    }
+
+    /// Updates the dynamic YouTube Music auth session (`Cookie` + `SAPISIDHASH` + `X-Origin`)
+    /// and clears cached stream URLs and `visitorData`.
+    pub fn update_auth_session(&self, session: Option<YouTubeAuthSession>) {
+        let mut guard = self
+            .auth_session
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = session;
+        drop(guard);
+        self.invalidate_stream_cache();
+        self.clear_visitor_data_cache();
+    }
+
+    /// Updates the dynamic `(hl, gl)` content locale and invalidates cached stream URLs.
+    pub fn update_locale(&self, hl: &str, gl: &str) {
+        let normalized = (normalize_hl(hl), normalize_gl(gl));
+        let mut guard = self
+            .locale
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if *guard != normalized {
+            *guard = normalized;
+            drop(guard);
+            self.invalidate_stream_cache();
+        }
+    }
+
+    /// Returns the active `(hl, gl)` locale pair.
+    pub fn current_locale(&self) -> (String, String) {
+        self.locale
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    fn current_auth_session(&self) -> Option<YouTubeAuthSession> {
+        self.auth_session
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    fn format_accept_language(hl: &str, gl: &str) -> String {
+        if hl.eq_ignore_ascii_case("en") {
+            format!("{hl}-{gl},{hl};q=0.9")
+        } else {
+            format!("{hl}-{gl},{hl};q=0.9,en;q=0.8")
+        }
+    }
+
+    fn apply_auth_if_applicable(
+        &self,
+        request: &mut HttpRequest,
+        origin: Option<&str>,
+        auth_session: Option<&YouTubeAuthSession>,
+    ) {
+        if let (Some(session), Some(orig)) = (auth_session, origin) {
+            let now_secs = self.clock.now_epoch_ms() / 1_000;
+            session.apply_headers(request, orig, now_secs);
+        }
     }
 
     pub fn with_visitor_data_ttl_ms(mut self, ttl_ms: u64) -> Self {
@@ -178,8 +365,24 @@ impl YouTubeAudioSourceProvider {
         *guard = client;
     }
 
+    fn has_po_token_config(&self) -> bool {
+        self.po_token_provider.is_some()
+            || self
+                .session_config
+                .po_token
+                .as_deref()
+                .is_some_and(|t| !t.trim().is_empty())
+    }
+
     fn ordered_cascade(&self, blacklisted_clients: &HashSet<String>) -> Vec<InnerTubeClient> {
-        let mut ordered = Vec::with_capacity(INNERTUBE_CASCADE.len());
+        const PO_TOKEN_WEB_FALLBACK: [InnerTubeClient; 4] = [
+            InnerTubeClient::WebEmbeddedPlayer,
+            InnerTubeClient::WebRemix,
+            InnerTubeClient::Mweb,
+            InnerTubeClient::Web,
+        ];
+
+        let mut ordered = Vec::with_capacity(INNERTUBE_CASCADE.len() + PO_TOKEN_WEB_FALLBACK.len());
         if let Some(preferred) = self.last_working_client() {
             if !blacklisted_clients.contains(preferred.client_name()) {
                 ordered.push(preferred);
@@ -190,7 +393,111 @@ impl YouTubeAudioSourceProvider {
                 ordered.push(client);
             }
         }
+        if self.has_po_token_config() {
+            for client in PO_TOKEN_WEB_FALLBACK {
+                if !ordered.contains(&client) && !blacklisted_clients.contains(client.client_name())
+                {
+                    ordered.push(client);
+                }
+            }
+        }
         ordered
+    }
+
+    /// Returns `true` when session-level `VISIONOS` HLS fallback is currently active.
+    pub fn is_visionos_hls_preferred(&self) -> bool {
+        self.visionos_hls_preferred.load(Ordering::Acquire)
+    }
+
+    /// Advances the cancellation generation so any superseded in-flight cascade aborts promptly.
+    pub fn advance_resolution_generation(&self) -> u64 {
+        self.resolution_generation.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// Returns the active stream resolution generation counter.
+    pub fn current_resolution_generation(&self) -> u64 {
+        self.resolution_generation.load(Ordering::Acquire)
+    }
+
+    fn is_generation_superseded(&self, cancel_generation: Option<u64>) -> bool {
+        cancel_generation.is_some_and(|expected| self.current_resolution_generation() != expected)
+    }
+
+    /// Clears all in-memory cached stream URLs (e.g. after auth cookie or region changes).
+    pub fn invalidate_stream_cache(&self) {
+        let mut guard = self
+            .stream_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.clear();
+    }
+
+    /// Removes cached stream URLs for a single track `external_id`.
+    pub fn invalidate_track_stream_cache(&self, external_id: &str) {
+        let mut guard = self
+            .stream_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.remove(&(external_id.to_string(), true));
+        guard.remove(&(external_id.to_string(), false));
+    }
+
+    fn cached_stream(
+        &self,
+        track_id: &TrackId,
+        prefer_opus: bool,
+        blacklisted_clients: &HashSet<String>,
+    ) -> Option<StreamSource> {
+        let now_epoch_ms = self.clock.now_epoch_ms();
+        let mut guard = self
+            .stream_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let key = (track_id.external_id.clone(), prefer_opus);
+        let Some(entry) = guard.get(&key) else {
+            return None;
+        };
+        if entry.track_id != *track_id || !is_stream_usable(entry, now_epoch_ms) {
+            guard.remove(&key);
+            return None;
+        }
+        if let Some(client_name) = stream_winning_client(entry) {
+            if blacklisted_clients.contains(&client_name.to_ascii_uppercase()) {
+                guard.remove(&key);
+                return None;
+            }
+        }
+        Some(entry.clone())
+    }
+
+    fn store_cached_stream(&self, source: &StreamSource, prefer_opus: bool) {
+        if source.is_local {
+            return;
+        }
+        let now_epoch_ms = self.clock.now_epoch_ms();
+        let mut guard = self
+            .stream_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let key = (source.track_id.external_id.clone(), prefer_opus);
+        if !guard.contains_key(&key) && guard.len() >= MAX_STREAM_CACHE_ENTRIES {
+            guard.retain(|_, v| is_stream_usable(v, now_epoch_ms));
+            if guard.len() >= MAX_STREAM_CACHE_ENTRIES {
+                if let Some(evict_key) = guard
+                    .iter()
+                    .min_by_key(|(_, v)| v.expires_at_epoch_ms.unwrap_or(0))
+                    .map(|(k, _)| k.clone())
+                {
+                    guard.remove(&evict_key);
+                }
+            }
+        }
+        guard.insert(key, source.clone());
+    }
+
+    /// Lazily resolves and caches `visitorData` on demand (never called on the cold fast-path).
+    pub fn prefetch_visitor_data(&self, ip_mode: IpMode) -> Option<String> {
+        self.resolve_visitor_data(ip_mode)
     }
 
     /// Reuses `cached` if it matches `track_id` and has more than `STREAM_EXPIRY_MARGIN_MS`
@@ -231,6 +538,8 @@ impl YouTubeAudioSourceProvider {
         if !matches!(initial_response.status, 403 | 410) {
             return Ok((initial_response, source.clone()));
         }
+
+        self.invalidate_track_stream_cache(&source.track_id.external_id);
 
         let renew_result = if initial_response.status == 403 {
             if let Some(winning_client) = stream_winning_client(source) {
@@ -505,21 +814,36 @@ impl YouTubeAudioSourceProvider {
         &self,
         track_id: &TrackId,
         blacklisted_clients: &HashSet<String>,
+        prefer_opus: bool,
+        allow_hls: bool,
+        cancel_generation: Option<u64>,
     ) -> Result<StreamSource, PlaybackError> {
-        let visitor_data = self.resolve_visitor_data(IpMode::Auto);
+        if self.is_generation_superseded(cancel_generation) {
+            return Err(PlaybackError::SourceResolutionFailed {
+                provider: ProviderId::YouTube,
+                detail: "stream resolution cancelled by newer request".to_string(),
+                recoverable: true,
+            });
+        }
+        // Avoid blocking the cold fast-path with `/visitor_id` or `/sw.js_data` round-trips;
+        // reuse any already-cached `visitorData` and only fetch lazily on antibot IPv4 fallback.
+        let visitor_data = self.cached_visitor_data();
 
         match self.resolve_with_cascade(
             track_id,
             visitor_data.as_deref(),
             IpMode::Auto,
             blacklisted_clients,
+            prefer_opus,
+            allow_hls,
+            cancel_generation,
         )? {
             CascadeAttempt::Resolved(source) => Ok(source),
             CascadeAttempt::Failed {
                 last_error,
                 saw_antibot_on_auto,
             } => {
-                if !saw_antibot_on_auto {
+                if !saw_antibot_on_auto || self.is_generation_superseded(cancel_generation) {
                     return Err(last_error);
                 }
 
@@ -534,6 +858,9 @@ impl YouTubeAudioSourceProvider {
                     retry_visitor_data.as_deref(),
                     IpMode::ForceIpv4,
                     blacklisted_clients,
+                    prefer_opus,
+                    allow_hls,
+                    cancel_generation,
                 )? {
                     CascadeAttempt::Resolved(source) => Ok(source),
                     CascadeAttempt::Failed { last_error, .. } => Err(last_error),
@@ -542,21 +869,130 @@ impl YouTubeAudioSourceProvider {
         }
     }
 
+    fn resolve_visionos_hls_from_manifest(
+        &self,
+        track_id: &TrackId,
+        hls_manifest_url: &str,
+        effective_ip_mode: IpMode,
+    ) -> StreamSource {
+        let mut selected_uri = hls_manifest_url.to_string();
+        let manifest_req = HttpRequest::get(hls_manifest_url)
+            .with_ip_mode(effective_ip_mode)
+            .with_header("User-Agent", InnerTubeClient::VisionOs.user_agent());
+
+        if let Ok(resp) = self.http.send(&manifest_req) {
+            if resp.status == 200 {
+                if let Some(audio_playlist) = parse_hls_audio_playlist_url(&resp.body) {
+                    selected_uri = audio_playlist;
+                }
+            }
+        }
+
+        let expires_at_epoch_ms = extract_expire_epoch_ms(&selected_uri)
+            .or_else(|| extract_expire_epoch_ms(hls_manifest_url));
+
+        let mut source = StreamSource {
+            track_id: track_id.clone(),
+            uri: selected_uri,
+            codec: AudioCodec::Aac,
+            quality: AudioQuality::High,
+            bitrate_kbps: 128,
+            sample_rate_hz: 44_100,
+            channels: 2,
+            headers: InnerTubeClient::VisionOs.stream_headers(),
+            expires_at_epoch_ms,
+            is_local: false,
+        };
+        set_stream_ip_mode(&mut source, effective_ip_mode);
+        set_stream_winning_client(&mut source, VISIONOS_HLS_CLIENT_NAME);
+        logging::info(&format!(
+            "innertube /player resolved winning_client={VISIONOS_HLS_CLIENT_NAME} ip_mode={effective_ip_mode:?} codec=Aac hls_group=234 target={}",
+            logging::summarize_url_for_log(&source.uri),
+        ));
+        source
+    }
+
+    fn try_resolve_visionos_hls(
+        &self,
+        track_id: &TrackId,
+        visitor_data: Option<&str>,
+        ip_mode: IpMode,
+    ) -> Result<Option<StreamSource>, PlaybackError> {
+        let video_id = &track_id.external_id;
+        let (hl, gl) = self.current_locale();
+        let payload = build_player_payload_with_locale(
+            video_id,
+            InnerTubeClient::VisionOs,
+            None,
+            visitor_data,
+            &hl,
+            &gl,
+        );
+        let request = build_innertube_request_with_options(
+            &self.base_url,
+            INNERTUBE_PLAYER_PATH,
+            InnerTubeClient::VisionOs,
+            payload,
+            visitor_data,
+            self.normalized_cookie(),
+        )
+        .with_header("Accept-Language", Self::format_accept_language(&hl, &gl))
+        .with_ip_mode(ip_mode);
+
+        let (response, effective_ip_mode) = match self.execute_with_ip_fallback(&request) {
+            Ok(pair) => pair,
+            Err(err @ PlaybackError::RateLimited { .. }) => return Err(err),
+            Err(_) => return Ok(None),
+        };
+
+        if response.status == 429 {
+            return Err(rate_limited_error(ProviderId::YouTube, &response));
+        }
+        if response.status != 200 {
+            return Ok(None);
+        }
+
+        let (_, diagnostics) = parse_player_response_with_options(
+            &response.body,
+            track_id,
+            InnerTubeClient::VisionOs,
+            StreamSelectOptions::native_player(),
+        );
+        if diagnostics.playability_status.as_deref() != Some("OK") {
+            return Ok(None);
+        }
+        let Some(hls_manifest_url) = diagnostics.hls_manifest_url.as_deref() else {
+            return Ok(None);
+        };
+        Ok(Some(self.resolve_visionos_hls_from_manifest(
+            track_id,
+            hls_manifest_url,
+            effective_ip_mode,
+        )))
+    }
+
     fn resolve_with_cascade(
         &self,
         track_id: &TrackId,
         visitor_data: Option<&str>,
         ip_mode: IpMode,
         blacklisted_clients: &HashSet<String>,
+        prefer_opus: bool,
+        allow_hls: bool,
+        cancel_generation: Option<u64>,
     ) -> Result<CascadeAttempt, PlaybackError> {
         let video_id = &track_id.external_id;
         let cookie = self.normalized_cookie();
+        let auth_session = self.current_auth_session();
+        let (hl, gl) = self.current_locale();
+        let accept_language = Self::format_accept_language(&hl, &gl);
         let mut active_visitor_data = visitor_data;
         let mut last_error = PlaybackError::SourceResolutionFailed {
             provider: ProviderId::YouTube,
             detail: "innertube client cascade exhausted".to_string(),
             recoverable: true,
         };
+        let mut best_classified_error: Option<PlaybackError> = None;
         let mut saw_antibot_on_auto = false;
         let mut opus_fallback: Option<(
             StreamSource,
@@ -565,7 +1001,45 @@ impl YouTubeAudioSourceProvider {
             PlayerResponseDiagnostics,
         )> = None;
 
-        for client in self.ordered_cascade(blacklisted_clients) {
+        let mut clients = self.ordered_cascade(blacklisted_clients);
+        if auth_session.is_some()
+            && !clients.contains(&InnerTubeClient::WebRemix)
+            && !blacklisted_clients.contains(InnerTubeClient::WebRemix.client_name())
+        {
+            clients.push(InnerTubeClient::WebRemix);
+        }
+
+        // When native player allows HLS and progressive VISIONOS was excluded (e.g. 403 at 1 MiB)
+        // or session HLS preference is active, resolve VISIONOS HLS group "234" first.
+        let visionos_hls_allowed =
+            allow_hls && !blacklisted_clients.contains(VISIONOS_HLS_CLIENT_NAME);
+        let should_try_visionos_hls_first = visionos_hls_allowed
+            && (blacklisted_clients.contains(InnerTubeClient::VisionOs.client_name())
+                || self.is_visionos_hls_preferred());
+
+        if should_try_visionos_hls_first {
+            if let Some(hls_source) =
+                self.try_resolve_visionos_hls(track_id, active_visitor_data, ip_mode)?
+            {
+                return Ok(CascadeAttempt::Resolved(hls_source));
+            }
+        }
+
+        let select_options = StreamSelectOptions { prefer_opus };
+
+        for client in clients {
+            if self.is_generation_superseded(cancel_generation) {
+                logging::debug(&format!(
+                    "innertube /player cancelled_by_generation client={} track_id={}",
+                    client.client_name(),
+                    video_id
+                ));
+                return Err(PlaybackError::SourceResolutionFailed {
+                    provider: ProviderId::YouTube,
+                    detail: "stream resolution cancelled by newer request".to_string(),
+                    recoverable: true,
+                });
+            }
             let po_token = if client.supports_po_token() {
                 self.fetch_po_token(video_id)?
             } else {
@@ -576,28 +1050,42 @@ impl YouTubeAudioSourceProvider {
 
             loop {
                 logging::debug(&format!(
-                    "innertube /player request client={} ip_mode={ip_mode:?} has_po_token={} has_visitor_data={} has_cookie={}",
+                    "innertube /player request client={} ip_mode={ip_mode:?} has_po_token={} has_visitor_data={} has_cookie={} has_auth_session={}",
                     client.client_name(),
                     po_token.is_some(),
                     active_visitor_data.is_some(),
                     cookie.is_some(),
+                    auth_session.is_some(),
                 ));
 
-                let payload = build_player_payload_with_context(
+                let payload = build_player_payload_with_locale(
                     video_id,
                     client,
                     po_token.as_deref(),
                     active_visitor_data,
+                    &hl,
+                    &gl,
                 );
-                let request = build_innertube_request_with_options(
-                    &self.base_url,
+                let base_url = if client == InnerTubeClient::WebRemix && auth_session.is_some() {
+                    self.music_base_url.as_str()
+                } else {
+                    self.base_url.as_str()
+                };
+                let mut request = build_innertube_request_with_options(
+                    base_url,
                     INNERTUBE_PLAYER_PATH,
                     client,
                     payload,
                     active_visitor_data,
                     cookie,
                 )
+                .with_header("Accept-Language", accept_language.as_str())
                 .with_ip_mode(ip_mode);
+                self.apply_auth_if_applicable(
+                    &mut request,
+                    client.origin_url(),
+                    auth_session.as_ref(),
+                );
 
                 let (response, effective_ip_mode) = match self.execute_with_ip_fallback(&request) {
                     Ok(pair) => pair,
@@ -625,7 +1113,12 @@ impl YouTubeAudioSourceProvider {
                 };
 
                 let (parse_result, diagnostics) = if response.status == 200 {
-                    parse_player_response_with_diagnostics(&response.body, track_id, client)
+                    parse_player_response_with_options(
+                        &response.body,
+                        track_id,
+                        client,
+                        select_options,
+                    )
                 } else {
                     let detail = match http_error_reason.as_deref() {
                         Some(reason) => format!(
@@ -687,7 +1180,7 @@ impl YouTubeAudioSourceProvider {
                             set_stream_ip_mode(&mut source, effective_ip_mode);
                             set_stream_winning_client(&mut source, client.client_name());
 
-                            if source.codec == AudioCodec::Opus {
+                            if !prefer_opus && source.codec == AudioCodec::Opus {
                                 logging::info(&format!(
                                     "innertube /player client={} resolved opus_only action=save_fallback_and_continue",
                                     client.client_name(),
@@ -710,6 +1203,19 @@ impl YouTubeAudioSourceProvider {
                             return Ok(CascadeAttempt::Resolved(source));
                         }
                         Err(err) => {
+                            if client == InnerTubeClient::VisionOs
+                                && visionos_hls_allowed
+                                && diagnostics.playability_status.as_deref() == Some("OK")
+                            {
+                                if let Some(hls_url) = diagnostics.hls_manifest_url.as_deref() {
+                                    let hls_source = self.resolve_visionos_hls_from_manifest(
+                                        track_id,
+                                        hls_url,
+                                        effective_ip_mode,
+                                    );
+                                    return Ok(CascadeAttempt::Resolved(hls_source));
+                                }
+                            }
                             if effective_ip_mode == IpMode::Auto
                                 && diagnostics.is_antibot_rejection()
                             {
@@ -720,6 +1226,7 @@ impl YouTubeAudioSourceProvider {
                                 client.client_name(),
                                 logging::redact_sensitive_text(&err.to_string())
                             ));
+                            update_best_classified_error(&mut best_classified_error, &err);
                             last_error = err;
                             break;
                         }
@@ -755,9 +1262,24 @@ impl YouTubeAudioSourceProvider {
         }
 
         Ok(CascadeAttempt::Failed {
-            last_error,
+            last_error: best_classified_error.unwrap_or(last_error),
             saw_antibot_on_auto,
         })
+    }
+}
+
+fn update_best_classified_error(slot: &mut Option<PlaybackError>, candidate: &PlaybackError) {
+    let candidate_code = candidate.error_code();
+    let candidate_rank = candidate_code.cascade_specificity();
+    if candidate_rank == 0 || candidate_code == PlaybackErrorCode::SourceResolutionFailed {
+        return;
+    }
+    let replace = match slot {
+        None => true,
+        Some(existing) => candidate_rank > existing.error_code().cascade_specificity(),
+    };
+    if replace {
+        *slot = Some(candidate.clone());
     }
 }
 
@@ -804,15 +1326,23 @@ impl AudioSourceProvider for YouTubeAudioSourceProvider {
     }
 
     fn search(&self, query: &str) -> Result<SearchResult, PlaybackError> {
-        let payload = build_search_payload(query, InnerTubeClient::Web);
+        let (hl, gl) = self.current_locale();
+        let payload = build_search_payload_with_locale(query, InnerTubeClient::Web, &hl, &gl);
         let cached_vd = self.cached_visitor_data();
-        let request = build_innertube_request_with_options(
+        let auth_session = self.current_auth_session();
+        let mut request = build_innertube_request_with_options(
             &self.base_url,
             INNERTUBE_SEARCH_PATH,
             InnerTubeClient::Web,
             payload,
             cached_vd.as_deref(),
             self.normalized_cookie(),
+        )
+        .with_header("Accept-Language", Self::format_accept_language(&hl, &gl));
+        self.apply_auth_if_applicable(
+            &mut request,
+            InnerTubeClient::Web.origin_url(),
+            auth_session.as_ref(),
         );
         let (response, _) = self.execute_with_ip_fallback(&request)?;
 
@@ -828,7 +1358,6 @@ impl AudioSourceProvider for YouTubeAudioSourceProvider {
     }
 
     fn resolve_stream(&self, track_id: &TrackId) -> Result<StreamSource, PlaybackError> {
-        let _permit = self.limiter.acquire();
         let mut blacklisted = self.active_blacklisted_clients(&track_id.external_id);
         if INNERTUBE_CASCADE
             .iter()
@@ -841,7 +1370,14 @@ impl AudioSourceProvider for YouTubeAudioSourceProvider {
             self.clear_track_blacklist(&track_id.external_id);
             blacklisted.clear();
         }
-        self.resolve_stream_with_blacklist(track_id, &blacklisted)
+        if let Some(cached) = self.cached_stream(track_id, false, &blacklisted) {
+            return Ok(cached);
+        }
+        let _permit = self.limiter.acquire();
+        let resolved =
+            self.resolve_stream_with_blacklist(track_id, &blacklisted, false, false, None)?;
+        self.store_cached_stream(&resolved, false);
+        Ok(resolved)
     }
 
     fn resolve_stream_excluding(
@@ -849,6 +1385,7 @@ impl AudioSourceProvider for YouTubeAudioSourceProvider {
         track_id: &TrackId,
         excluded_clients: &[&str],
     ) -> Result<StreamSource, PlaybackError> {
+        self.invalidate_track_stream_cache(&track_id.external_id);
         let _permit = self.limiter.acquire();
         if let Some(current) = self.last_working_client() {
             if excluded_clients
@@ -866,7 +1403,171 @@ impl AudioSourceProvider for YouTubeAudioSourceProvider {
                 blacklisted.insert(normalized);
             }
         }
-        self.resolve_stream_with_blacklist(track_id, &blacklisted)
+        let resolved =
+            self.resolve_stream_with_blacklist(track_id, &blacklisted, false, false, None)?;
+        self.store_cached_stream(&resolved, false);
+        Ok(resolved)
+    }
+
+    fn resolve_stream_native(
+        &self,
+        track_id: &TrackId,
+        excluded_clients: &[&str],
+    ) -> Result<StreamSource, PlaybackError> {
+        if excluded_clients.is_empty() {
+            let mut blacklisted = self.active_blacklisted_clients(&track_id.external_id);
+            if INNERTUBE_CASCADE
+                .iter()
+                .all(|client| blacklisted.contains(client.client_name()))
+            {
+                self.clear_track_blacklist(&track_id.external_id);
+                blacklisted.clear();
+            }
+            if let Some(cached) = self.cached_stream(track_id, true, &blacklisted) {
+                logging::debug(&format!(
+                    "innertube /player stream_cache_hit track_id={} winning_client={}",
+                    track_id.external_id,
+                    stream_winning_client(&cached).unwrap_or("unknown")
+                ));
+                return Ok(cached);
+            }
+
+            // Single-flight coalescing: join an existing in-flight resolution for this exact track
+            // instead of issuing a duplicate /player request or consuming another limiter slot.
+            let key = (track_id.external_id.clone(), true);
+            let existing_or_new = {
+                let mut map = self
+                    .in_flight
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if let Some(existing) = map.get(&key) {
+                    Err(Arc::clone(existing))
+                } else {
+                    let slot = Arc::new(InFlightSlot::new());
+                    map.insert(key.clone(), Arc::clone(&slot));
+                    Ok(slot)
+                }
+            };
+
+            let slot = match existing_or_new {
+                Err(existing_slot) => return existing_slot.wait(),
+                Ok(new_slot) => new_slot,
+            };
+
+            let guard = InFlightCleanupGuard {
+                map: &self.in_flight,
+                key,
+                slot,
+                completed: false,
+            };
+
+            let gen = self.advance_resolution_generation();
+            let _permit = self.limiter.acquire();
+            let result = self.resolve_stream_with_blacklist(
+                track_id,
+                &blacklisted,
+                true,
+                true,
+                Some(gen),
+            );
+            if let Ok(ref resolved) = result {
+                self.store_cached_stream(resolved, true);
+            }
+            guard.complete(&result);
+            return result;
+        }
+
+        self.invalidate_track_stream_cache(&track_id.external_id);
+        let excludes_visionos = excluded_clients
+            .iter()
+            .any(|raw| raw.trim().eq_ignore_ascii_case(InnerTubeClient::VisionOs.client_name()));
+        let excludes_visionos_hls = excluded_clients
+            .iter()
+            .any(|raw| raw.trim().eq_ignore_ascii_case(VISIONOS_HLS_CLIENT_NAME));
+        if excludes_visionos && !excludes_visionos_hls {
+            self.visionos_hls_preferred.store(true, Ordering::Release);
+        } else if excludes_visionos_hls {
+            self.visionos_hls_preferred.store(false, Ordering::Release);
+        }
+
+        let gen = self.advance_resolution_generation();
+        let _permit = self.limiter.acquire();
+        if let Some(current) = self.last_working_client() {
+            if excluded_clients
+                .iter()
+                .any(|raw| raw.trim().eq_ignore_ascii_case(current.client_name()))
+            {
+                self.set_last_working_client(None);
+            }
+        }
+        self.record_excluded_clients(&track_id.external_id, excluded_clients);
+        let mut blacklisted = self.active_blacklisted_clients(&track_id.external_id);
+        for raw_client in excluded_clients {
+            let normalized = raw_client.trim().to_ascii_uppercase();
+            if !normalized.is_empty() {
+                blacklisted.insert(normalized);
+            }
+        }
+        let resolved =
+            self.resolve_stream_with_blacklist(track_id, &blacklisted, true, true, Some(gen))?;
+        self.store_cached_stream(&resolved, true);
+        Ok(resolved)
+    }
+
+    fn bump_resolution_generation(&self) -> u64 {
+        self.advance_resolution_generation()
+    }
+
+    fn prefetch_stream_native(&self, track_id: &TrackId) -> Result<bool, PlaybackError> {
+        let blacklisted = self.active_blacklisted_clients(&track_id.external_id);
+        if self.cached_stream(track_id, true, &blacklisted).is_some() {
+            return Ok(true);
+        }
+
+        let key = (track_id.external_id.clone(), true);
+        let slot = {
+            let mut map = self
+                .in_flight
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if map.contains_key(&key) {
+                return Ok(false);
+            }
+            let slot = Arc::new(InFlightSlot::new());
+            map.insert(key.clone(), Arc::clone(&slot));
+            slot
+        };
+
+        let guard = InFlightCleanupGuard {
+            map: &self.in_flight,
+            key,
+            slot,
+            completed: false,
+        };
+
+        // Capture current generation without bumping it so prefetch never cancels active playback,
+        // yet yields immediately if the user skips to another track.
+        let gen = self.current_resolution_generation();
+        let _permit = self.limiter.acquire();
+        let result = self.resolve_stream_with_blacklist(
+            track_id,
+            &blacklisted,
+            true,
+            true,
+            Some(gen),
+        );
+        let succeeded = if let Ok(ref resolved) = result {
+            self.store_cached_stream(resolved, true);
+            true
+        } else {
+            false
+        };
+        guard.complete(&result);
+        Ok(succeeded)
+    }
+
+    fn clear_stream_cache(&self) {
+        self.invalidate_stream_cache();
     }
 
     fn fetch_radio_tracks(&self, seed_video_id: &str) -> Result<Vec<Track>, PlaybackError> {
@@ -890,12 +1591,14 @@ impl AudioSourceProvider for YouTubeAudioSourceProvider {
             .cached_visitor_data()
             .or_else(|| self.resolve_visitor_data(IpMode::Auto));
         let payload = build_music_next_payload(trimmed, visitor_data.as_deref());
-        let request = build_music_next_request(
+        let auth_session = self.current_auth_session();
+        let mut request = build_music_next_request(
             &self.music_base_url,
             payload,
             visitor_data.as_deref(),
             self.normalized_cookie(),
         );
+        self.apply_auth_if_applicable(&mut request, Some(YOUTUBE_MUSIC_ORIGIN), auth_session.as_ref());
         let (response, effective_ip_mode) = self.execute_with_ip_fallback(&request)?;
 
         logging::info(&format!(
@@ -917,6 +1620,14 @@ impl AudioSourceProvider for YouTubeAudioSourceProvider {
 
     fn resolve_autoplay_atv_counterpart(&self, track: &Track) -> Option<Track> {
         resolve_autoplay_atv_counterpart(self.http.as_ref(), &self.music_base_url, track)
+    }
+
+    fn set_auth_session(&self, session: Option<YouTubeAuthSession>) {
+        self.update_auth_session(session);
+    }
+
+    fn set_content_locale(&self, hl: &str, gl: &str) {
+        self.update_locale(hl, gl);
     }
 }
 
@@ -1139,9 +1850,11 @@ mod tests {
     }
 
     #[test]
-    fn android_vr_first_and_web_client_receives_po_token_when_cascading() {
+    fn visionos_first_and_web_client_receives_po_token_when_configured_and_cascading() {
         let mut responses = Vec::new();
-        for _ in 0..(INNERTUBE_CASCADE.len() - 1) {
+        // 5 native cascade clients + 3 PO-token web fallback clients (WebEmbeddedPlayer, WebRemix, Mweb) fail,
+        // final WEB client succeeds with Opus.
+        for _ in 0..(INNERTUBE_CASCADE.len() + 3) {
             responses.push(ok_json(r#"{"playabilityStatus":{"status":"ERROR"}}"#));
         }
         responses.push(ok_json(&player_ok_json(
@@ -1164,28 +1877,28 @@ mod tests {
         assert!(sleeper.recorded().is_empty());
 
         let reqs = http.recorded();
-        assert_eq!(reqs.len(), INNERTUBE_CASCADE.len());
+        assert_eq!(reqs.len(), INNERTUBE_CASCADE.len() + 4);
         assert_eq!(reqs[0].method, HttpMethod::Post);
         assert_eq!(reqs[0].url, "https://yt.test/youtubei/v1/player");
         assert_eq!(reqs[0].ip_mode, IpMode::Auto);
-        assert!(reqs[0].body.as_deref().unwrap().contains("ANDROID_VR"));
+        assert!(reqs[0].body.as_deref().unwrap().contains("VISIONOS"));
         assert!(!reqs[0].body.as_deref().unwrap().contains("token-xyz"));
 
-        let web_req = &reqs[INNERTUBE_CASCADE.len() - 1];
+        let web_req = &reqs[reqs.len() - 1];
         let body = web_req.body.as_deref().unwrap();
         assert!(body.contains(r#""clientName":"WEB""#));
         assert!(body.contains("token-xyz"));
     }
 
     #[test]
-    fn cascades_full_m5f_list_and_reports_total_failure() {
-        let http_vision_os = Arc::new(MockHttpClient::new(vec![
+    fn cascades_fast_path_list_and_reports_total_failure() {
+        let http_ios_producer = Arc::new(MockHttpClient::new(vec![
             ok_json(r#"{"playabilityStatus":{"status":"LOGIN_REQUIRED"}}"#),
             ok_json(&player_ok_aac_json(
-                "https://cdn.example/vision-os?expire=1800000000",
+                "https://cdn.example/ios-producer?expire=1800000000",
             )),
         ]));
-        let (provider, _) = make_provider(http_vision_os.clone());
+        let (provider, _) = make_provider(http_ios_producer.clone());
         let provider = provider.with_po_token_provider(Some(Arc::new(MockPoTokenProvider(Err(
             PlaybackError::NetworkUnavailable {
                 detail: "po token service down".to_string(),
@@ -1195,19 +1908,19 @@ mod tests {
         let source = provider.resolve_stream(&track_id()).unwrap();
         assert_eq!(
             source.uri,
-            "https://cdn.example/vision-os?expire=1800000000"
+            "https://cdn.example/ios-producer?expire=1800000000"
         );
-        assert_eq!(stream_winning_client(&source), Some("VISIONOS"));
+        assert_eq!(stream_winning_client(&source), Some("IOS_PRODUCER"));
         assert_eq!(stream_ip_mode(&source), IpMode::Auto);
         assert_eq!(
             provider.last_working_client(),
-            Some(InnerTubeClient::VisionOs)
+            Some(InnerTubeClient::IosProducer)
         );
 
-        let reqs = http_vision_os.recorded();
+        let reqs = http_ios_producer.recorded();
         assert_eq!(reqs.len(), 2);
-        assert!(reqs[0].body.as_deref().unwrap().contains("ANDROID_VR"));
-        assert!(reqs[1].body.as_deref().unwrap().contains("VISIONOS"));
+        assert!(reqs[0].body.as_deref().unwrap().contains("VISIONOS"));
+        assert!(reqs[1].body.as_deref().unwrap().contains("IOS_PRODUCER"));
 
         let mut fail_responses = Vec::new();
         for _ in 0..INNERTUBE_CASCADE.len() {
@@ -1233,11 +1946,11 @@ mod tests {
                 }]
             }
         }"#;
-        let vision_direct = player_ok_aac_json("https://cdn.example/itag140?expire=1800000000");
+        let producer_direct = player_ok_aac_json("https://cdn.example/itag140?expire=1800000000");
 
         let http = Arc::new(MockHttpClient::new(vec![
             ok_json(cipher_mp4),
-            ok_json(&vision_direct),
+            ok_json(&producer_direct),
         ]));
         let (provider, _) = make_provider(http.clone());
         let source = provider.resolve_stream(&track_id()).unwrap();
@@ -1245,7 +1958,7 @@ mod tests {
         assert_eq!(source.uri, "https://cdn.example/itag140?expire=1800000000");
         assert_eq!(source.codec, AudioCodec::Aac);
         assert!(source.headers.iter().any(|(k, v)| {
-            k.eq_ignore_ascii_case("user-agent") && v == InnerTubeClient::VisionOs.user_agent()
+            k.eq_ignore_ascii_case("user-agent") && v == InnerTubeClient::IosProducer.user_agent()
         }));
         assert!(!source
             .headers
@@ -1254,14 +1967,14 @@ mod tests {
 
         let reqs = http.recorded();
         assert_eq!(reqs.len(), 2);
-        assert!(reqs[0].body.as_deref().unwrap().contains("ANDROID_VR"));
-        assert!(reqs[1].body.as_deref().unwrap().contains("VISIONOS"));
+        assert!(reqs[0].body.as_deref().unwrap().contains("VISIONOS"));
+        assert!(reqs[1].body.as_deref().unwrap().contains("IOS_PRODUCER"));
     }
 
     #[test]
     fn visitor_data_fetches_from_visitor_id_falls_back_to_sw_js_data_caches_with_ttl_and_degrades()
     {
-        // 1. Primary POST /youtubei/v1/visitor_id succeeds and caches across calls within TTL.
+        // 1. Primary POST /youtubei/v1/visitor_id succeeds on explicit lazy fetch and caches across calls within TTL.
         let clock = Arc::new(MockClock::new(1_700_000_000_000));
         let http = Arc::new(MockHttpClient::new(vec![
             ok_json(r#"{"responseContext":{"visitorData":"CgtPrimaryVisitor01"}}"#),
@@ -1293,13 +2006,38 @@ mod tests {
             .with_base_url("https://yt.test")
             .with_visitor_data_ttl_ms(60_000);
 
-        let _ = provider.resolve_stream(&track_id()).unwrap();
+        let t1 = TrackId {
+            provider: ProviderId::YouTube,
+            external_id: "vid-vd-1".to_string(),
+        };
+        let t2 = TrackId {
+            provider: ProviderId::YouTube,
+            external_id: "vid-vd-2".to_string(),
+        };
+        let t3 = TrackId {
+            provider: ProviderId::YouTube,
+            external_id: "vid-vd-3".to_string(),
+        };
+
+        assert_eq!(
+            provider.prefetch_visitor_data(IpMode::Auto).as_deref(),
+            Some("CgtPrimaryVisitor01")
+        );
+        let _ = provider.resolve_stream(&t1).unwrap();
         // Second call within TTL must reuse cached visitorData without hitting /visitor_id.
         clock.advance(59_999);
-        let _ = provider.resolve_stream(&track_id()).unwrap();
-        // Advance past TTL -> must re-fetch; /visitor_id fails -> falls back to /sw.js_data.
+        assert_eq!(
+            provider.prefetch_visitor_data(IpMode::Auto).as_deref(),
+            Some("CgtPrimaryVisitor01")
+        );
+        let _ = provider.resolve_stream(&t2).unwrap();
+        // Advance past TTL -> re-fetch; /visitor_id fails -> falls back to /sw.js_data.
         clock.advance(1);
-        let _ = provider.resolve_stream(&track_id()).unwrap();
+        assert_eq!(
+            provider.prefetch_visitor_data(IpMode::Auto).as_deref(),
+            Some("CgtSwJsVisitor02")
+        );
+        let _ = provider.resolve_stream(&t3).unwrap();
 
         let reqs = http.recorded();
         assert_eq!(reqs.len(), 6);
@@ -1348,6 +2086,7 @@ mod tests {
             .with_sleeper(Arc::new(MockSleeper::new()))
             .with_base_url("https://yt.test");
 
+        assert_eq!(provider_degrade.prefetch_visitor_data(IpMode::Auto), None);
         let source = provider_degrade.resolve_stream(&track_id()).unwrap();
         assert_eq!(source.uri, "https://cdn.example/degraded?expire=1800000000");
         let reqs_degrade = http_degrade.recorded();
@@ -1440,12 +2179,12 @@ mod tests {
         let mut responses = vec![ok_json(
             r#"{"responseContext":{"visitorData":"SECRET_VISITOR_VALUE"}}"#,
         )];
-        for _ in 0..4 {
+        for _ in 0..INNERTUBE_CASCADE.len() {
             responses.push(ok_json(
                 r#"{"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"Sign in to confirm you're not a bot visitorData=SECRET_ECHO"}}"#,
             ));
         }
-        // WebEmbeddedPlayer (5th in cascade after VisionOs, AndroidVr, Android, TvHtml5SimplyEmbeddedPlayer) succeeds and supports po_token.
+        // WebEmbeddedPlayer (first PO-token web fallback after the 5 native clients) succeeds and supports po_token.
         responses.push(ok_json(&player_ok_aac_json(
             "https://cdn.example/signed?sig=TOP_SECRET_SIG&pot=TOP_SECRET_POT&n=TOP_SECRET_N&expire=1800000000",
         )));
@@ -1459,6 +2198,10 @@ mod tests {
             .with_po_token(Some("SECRET_PO_TOKEN_VALUE".to_string()))
             .with_session_cookie(Some("SID=SECRET_COOKIE_VALUE".to_string()));
 
+        assert_eq!(
+            provider.prefetch_visitor_data(IpMode::Auto).as_deref(),
+            Some("SECRET_VISITOR_VALUE")
+        );
         let (result, logs) = logging::capture_logs(|| provider.resolve_stream(&track_id()));
         let source = result.unwrap();
         assert_eq!(source.codec, AudioCodec::Aac);
@@ -1481,7 +2224,7 @@ mod tests {
             .iter()
             .any(|(k, _)| k == "Origin" || k == "Referer"));
 
-        let web_embed_req = &reqs[5];
+        let web_embed_req = &reqs[INNERTUBE_CASCADE.len() + 1];
         assert!(web_embed_req
             .headers
             .iter()
@@ -1502,7 +2245,7 @@ mod tests {
             .map(|(_, msg)| msg.as_str())
             .filter(|msg| msg.contains("innertube /player attempt "))
             .collect();
-        assert_eq!(attempt_logs.len(), 5);
+        assert_eq!(attempt_logs.len(), INNERTUBE_CASCADE.len() + 1);
         for line in &attempt_logs {
             assert!(line.contains("client="));
             assert!(line.contains("ip_mode="));
@@ -1558,8 +2301,8 @@ mod tests {
             // Expect 4 requests:
             // 1. POST /youtubei/v1/visitor_id -> 500
             // 2. GET /sw.js_data -> 200 with XSSI prefix
-            // 3. POST /youtubei/v1/player (ANDROID_VR) -> cipher only
-            // 4. POST /youtubei/v1/player (ANDROID) -> direct AAC URL
+            // 3. POST /youtubei/v1/player (VISIONOS) -> cipher only
+            // 4. POST /youtubei/v1/player (IOS_PRODUCER) -> direct AAC URL
             for idx in 0..4 {
                 let (mut stream, _) = listener.accept().expect("accept client");
                 let mut buf = Vec::new();
@@ -1631,6 +2374,10 @@ mod tests {
             .with_base_url(&server_url)
             .with_session_cookie(Some("SID=LOCAL_COOKIE".to_string()));
 
+        assert_eq!(
+            provider.prefetch_visitor_data(IpMode::Auto).as_deref(),
+            Some("CgtLocalTcpVisitor")
+        );
         let source = provider.resolve_stream(&track_id()).unwrap();
         let captured = handle.join().unwrap();
 
@@ -1639,7 +2386,7 @@ mod tests {
         assert_eq!(captured.len(), 4);
         assert!(captured[0].starts_with("POST /youtubei/v1/visitor_id"));
         assert!(captured[1].starts_with("GET /sw.js_data"));
-        assert!(captured[2].contains("ANDROID_VR"));
+        assert!(captured[2].contains("VISIONOS"));
         assert!(captured[2]
             .to_ascii_lowercase()
             .contains("x-goog-visitor-id: cgtlocaltcpvisitor"));
@@ -1647,7 +2394,7 @@ mod tests {
             .to_ascii_lowercase()
             .contains("cookie: sid=local_cookie"));
         assert!(!captured[2].to_ascii_lowercase().contains("origin:"));
-        assert!(captured[3].contains("VISIONOS"));
+        assert!(captured[3].contains("IOS_PRODUCER"));
         assert!(captured[3]
             .to_ascii_lowercase()
             .contains("x-goog-visitor-id: cgtlocaltcpvisitor"));
@@ -1688,7 +2435,7 @@ mod tests {
 
     #[test]
     fn cascades_cleanly_on_400_and_404_invalidating_bad_visitor_data_while_429_fails_fast() {
-        // 1. HTTP 400 with visitorData invalidates cached visitorData and retries same client without it.
+        // 1. HTTP 400 with cached visitorData invalidates cached visitorData and retries same client without it.
         let http_bad_vd = Arc::new(MockHttpClient::new(vec![
             ok_json(r#"{"responseContext":{"visitorData":"CgtBadVisitorToken"}}"#),
             Ok(HttpResponse {
@@ -1698,17 +2445,18 @@ mod tests {
                     .to_string(),
             }),
             ok_json(&player_ok_aac_json(
-                "https://cdn.example/vr-no-vd?expire=1800000000",
+                "https://cdn.example/vision-no-vd?expire=1800000000",
             )),
         ]));
         let provider_vd = YouTubeAudioSourceProvider::new(http_bad_vd.clone())
             .with_clock(Arc::new(MockClock::new(1_700_000_000_000)))
             .with_sleeper(Arc::new(MockSleeper::new()))
             .with_base_url("https://yt.test");
+        let _ = provider_vd.prefetch_visitor_data(IpMode::Auto);
         let (res_vd, logs_vd) = logging::capture_logs(|| provider_vd.resolve_stream(&track_id()));
         let source_vd = res_vd.unwrap();
         assert_eq!(source_vd.codec, AudioCodec::Aac);
-        assert_eq!(stream_winning_client(&source_vd), Some("ANDROID_VR"));
+        assert_eq!(stream_winning_client(&source_vd), Some("VISIONOS"));
         assert!(provider_vd.cached_visitor_data().is_none());
         let vd_reqs = http_bad_vd.recorded();
         assert_eq!(vd_reqs.len(), 3);
@@ -1729,7 +2477,7 @@ mod tests {
             .iter()
             .any(|(_, msg)| msg.contains("CgtBadVisitorToken")));
 
-        // 2. HTTP 400 then 404 without visitorData logs reason and continues cascade to next client (IOS).
+        // 2. HTTP 400 then 404 without visitorData logs reason and continues cascade to next client (IOS_PRODUCER).
         let http_400_404 = Arc::new(MockHttpClient::new(vec![
             Ok(HttpResponse {
                 status: 400,
@@ -1738,7 +2486,7 @@ mod tests {
             }),
             status_resp(404, vec![]),
             ok_json(&player_ok_aac_json(
-                "https://cdn.example/ios-after-400?expire=1800000000",
+                "https://cdn.example/producer-after-400?expire=1800000000",
             )),
         ]));
         let (provider_cascade, sleeper) = make_provider(http_400_404.clone());
@@ -1747,10 +2495,10 @@ mod tests {
             logging::capture_logs(|| provider_cascade.resolve_stream(&track_id()));
         let source_cascade = res_cascade.unwrap();
         assert_eq!(source_cascade.codec, AudioCodec::Aac);
-        assert_eq!(stream_winning_client(&source_cascade), Some("IOS"));
+        assert_eq!(stream_winning_client(&source_cascade), Some("IOS_PRODUCER"));
         assert_eq!(
             provider_cascade.last_working_client(),
-            Some(InnerTubeClient::Ios)
+            Some(InnerTubeClient::IosProducer)
         );
         assert_eq!(http_400_404.recorded().len(), 3);
         assert!(sleeper.recorded().is_empty());
@@ -1985,25 +2733,25 @@ mod tests {
     ) {
         let clock = Arc::new(MockClock::new(1_700_000_000_000));
         let http = Arc::new(MockHttpClient::new(vec![
-            // 1. resolve_stream_excluding(vid-123, &["ANDROID_VR"]) -> hits VISIONOS
+            // 1. resolve_stream_excluding(vid-123, &["VISIONOS"]) -> hits IOS_PRODUCER
             ok_json(&player_ok_aac_json(
-                "https://cdn.example/vision-os?expire=1800000000",
+                "https://cdn.example/ios-producer?expire=1800000000",
             )),
-            // 2. Subsequent resolve_stream(vid-123) within TTL still skips ANDROID_VR -> hits VISIONOS
+            // 2. Subsequent resolve_stream(vid-123) after cache clear within TTL still skips VISIONOS -> hits IOS_PRODUCER
             ok_json(&player_ok_aac_json(
-                "https://cdn.example/vision-os2?expire=1800000000",
+                "https://cdn.example/ios-producer2?expire=1800000000",
             )),
-            // 3. Another track vid-other tries last_working_client (VISIONOS) first -> hits VISIONOS
+            // 3. Another track vid-other tries last_working_client (IOS_PRODUCER) first -> hits IOS_PRODUCER
             ok_json(&player_ok_aac_json(
-                "https://cdn.example/other-vision?expire=1800000000",
+                "https://cdn.example/other-producer?expire=1800000000",
             )),
-            // 4. After TTL expires, vid-123 also tries last_working_client (VISIONOS) first;
-            //    if VISIONOS fails, falls back to ANDROID_VR!
+            // 4. After TTL expires, vid-123 also tries last_working_client (IOS_PRODUCER) first;
+            //    if IOS_PRODUCER fails, falls back to VISIONOS!
             ok_json(r#"{"playabilityStatus":{"status":"ERROR"}}"#),
             ok_json(&player_ok_aac_json(
-                "https://cdn.example/vr-after-ttl?expire=1800000000",
+                "https://cdn.example/vision-after-ttl?expire=1800000000",
             )),
-            // 5. Normal resolve_stream when ALL clients are blacklisted clears blacklist and tries full cascade (from ANDROID_VR).
+            // 5. Normal resolve_stream when ALL clients are blacklisted clears blacklist and tries full cascade (from VISIONOS).
             ok_json(&player_ok_aac_json(
                 "https://cdn.example/cleared?expire=1800000000",
             )),
@@ -2017,31 +2765,34 @@ mod tests {
             .with_client_blacklist_ttl_ms(60_000);
 
         let s1 = provider
-            .resolve_stream_excluding(&track_id(), &["ANDROID_VR"])
+            .resolve_stream_excluding(&track_id(), &["VISIONOS"])
             .unwrap();
-        assert_eq!(stream_winning_client(&s1), Some("VISIONOS"));
+        assert_eq!(stream_winning_client(&s1), Some("IOS_PRODUCER"));
         assert_eq!(
             provider.last_working_client(),
-            Some(InnerTubeClient::VisionOs)
+            Some(InnerTubeClient::IosProducer)
         );
 
+        // Invalidate stream cache so we observe blacklist enforcement on network request
+        provider.invalidate_stream_cache();
         clock.advance(30_000);
         let s2 = provider.resolve_stream(&track_id()).unwrap();
-        assert_eq!(stream_winning_client(&s2), Some("VISIONOS"));
+        assert_eq!(stream_winning_client(&s2), Some("IOS_PRODUCER"));
 
         let other_track = TrackId {
             provider: ProviderId::YouTube,
             external_id: "vid-other".to_string(),
         };
         let s_other = provider.resolve_stream(&other_track).unwrap();
-        assert_eq!(stream_winning_client(&s_other), Some("VISIONOS"));
+        assert_eq!(stream_winning_client(&s_other), Some("IOS_PRODUCER"));
 
+        provider.invalidate_stream_cache();
         clock.advance(30_000);
         let s3 = provider.resolve_stream(&track_id()).unwrap();
-        assert_eq!(stream_winning_client(&s3), Some("ANDROID_VR"));
+        assert_eq!(stream_winning_client(&s3), Some("VISIONOS"));
         assert_eq!(
             provider.last_working_client(),
-            Some(InnerTubeClient::AndroidVr)
+            Some(InnerTubeClient::VisionOs)
         );
 
         let all_names: Vec<&str> = INNERTUBE_CASCADE.iter().map(|c| c.client_name()).collect();
@@ -2055,40 +2806,40 @@ mod tests {
         assert_eq!(provider.last_working_client(), None);
 
         let s_cleared = provider.resolve_stream(&track_id()).unwrap();
-        assert_eq!(stream_winning_client(&s_cleared), Some("ANDROID_VR"));
+        assert_eq!(stream_winning_client(&s_cleared), Some("VISIONOS"));
 
         let reqs = http.recorded();
         assert_eq!(reqs.len(), 6);
-        assert!(reqs[0].body.as_deref().unwrap().contains("VISIONOS"));
-        assert!(reqs[1].body.as_deref().unwrap().contains("VISIONOS"));
-        assert!(reqs[2].body.as_deref().unwrap().contains("VISIONOS"));
-        assert!(reqs[3].body.as_deref().unwrap().contains("VISIONOS"));
-        assert!(reqs[4].body.as_deref().unwrap().contains("ANDROID_VR"));
-        assert!(reqs[5].body.as_deref().unwrap().contains("ANDROID_VR"));
+        assert!(reqs[0].body.as_deref().unwrap().contains("IOS_PRODUCER"));
+        assert!(reqs[1].body.as_deref().unwrap().contains("IOS_PRODUCER"));
+        assert!(reqs[2].body.as_deref().unwrap().contains("IOS_PRODUCER"));
+        assert!(reqs[3].body.as_deref().unwrap().contains("IOS_PRODUCER"));
+        assert!(reqs[4].body.as_deref().unwrap().contains("VISIONOS"));
+        assert!(reqs[5].body.as_deref().unwrap().contains("VISIONOS"));
     }
 
     #[test]
     fn remembers_last_working_client_across_tracks_without_duplication_and_clears_on_exclusion() {
         let http = Arc::new(MockHttpClient::new(vec![
-            // Track 1: ANDROID_VR fails, VISIONOS fails, IOS succeeds -> last_working_client = Ios.
+            // Track 1: VISIONOS fails, IOS_PRODUCER fails, ANDROID_VR succeeds -> last_working_client = AndroidVr.
             ok_json(r#"{"playabilityStatus":{"status":"ERROR"}}"#),
             ok_json(r#"{"playabilityStatus":{"status":"ERROR"}}"#),
             ok_json(&player_ok_aac_json(
-                "https://cdn.example/t1-ios?expire=1800000000",
+                "https://cdn.example/t1-vr?expire=1800000000",
             )),
-            // Track 2: IOS is tried FIRST (before ANDROID_VR) and succeeds in 1 request!
+            // Track 2: ANDROID_VR is tried FIRST (before VISIONOS) and succeeds in 1 request!
             ok_json(&player_ok_aac_json(
-                "https://cdn.example/t2-ios?expire=1800000000",
+                "https://cdn.example/t2-vr?expire=1800000000",
             )),
-            // Track 2 after 403 on IOS: resolve_stream_excluding(&["IOS"]) clears last_working_client
-            // and tries ANDROID_VR first, then VISIONOS (without repeating IOS).
+            // Track 2 after 403 on ANDROID_VR: resolve_stream_excluding(&["ANDROID_VR"]) clears last_working_client
+            // and tries VISIONOS first, then IOS_PRODUCER (without repeating ANDROID_VR).
             ok_json(r#"{"playabilityStatus":{"status":"ERROR"}}"#),
             ok_json(&player_ok_aac_json(
-                "https://cdn.example/t2-vision?expire=1800000000",
+                "https://cdn.example/t2-producer?expire=1800000000",
             )),
-            // Track 3: verifies VISIONOS is now remembered and tried first.
+            // Track 3: verifies IOS_PRODUCER is now remembered and tried first.
             ok_json(&player_ok_aac_json(
-                "https://cdn.example/t3-vision?expire=1800000000",
+                "https://cdn.example/t3-producer?expire=1800000000",
             )),
         ]));
 
@@ -2107,39 +2858,36 @@ mod tests {
         };
 
         let s1 = provider.resolve_stream(&t1).unwrap();
-        assert_eq!(stream_winning_client(&s1), Some("IOS"));
-        assert_eq!(provider.last_working_client(), Some(InnerTubeClient::Ios));
-
-        let s2 = provider.resolve_stream(&t2).unwrap();
-        assert_eq!(stream_winning_client(&s2), Some("IOS"));
-
-        let s2_fallback = provider.resolve_stream_excluding(&t2, &["IOS"]).unwrap();
-        assert_eq!(stream_winning_client(&s2_fallback), Some("VISIONOS"));
+        assert_eq!(stream_winning_client(&s1), Some("ANDROID_VR"));
         assert_eq!(
             provider.last_working_client(),
-            Some(InnerTubeClient::VisionOs)
+            Some(InnerTubeClient::AndroidVr)
+        );
+
+        let s2 = provider.resolve_stream(&t2).unwrap();
+        assert_eq!(stream_winning_client(&s2), Some("ANDROID_VR"));
+
+        let s2_fallback = provider
+            .resolve_stream_excluding(&t2, &["ANDROID_VR"])
+            .unwrap();
+        assert_eq!(stream_winning_client(&s2_fallback), Some("IOS_PRODUCER"));
+        assert_eq!(
+            provider.last_working_client(),
+            Some(InnerTubeClient::IosProducer)
         );
 
         let s3 = provider.resolve_stream(&t3).unwrap();
-        assert_eq!(stream_winning_client(&s3), Some("VISIONOS"));
+        assert_eq!(stream_winning_client(&s3), Some("IOS_PRODUCER"));
 
         let reqs = http.recorded();
         assert_eq!(reqs.len(), 7);
-        assert!(reqs[0].body.as_deref().unwrap().contains("ANDROID_VR"));
-        assert!(reqs[1].body.as_deref().unwrap().contains("VISIONOS"));
-        assert!(reqs[2]
-            .body
-            .as_deref()
-            .unwrap()
-            .contains(r#""clientName":"IOS""#));
-        assert!(reqs[3]
-            .body
-            .as_deref()
-            .unwrap()
-            .contains(r#""clientName":"IOS""#));
-        assert!(reqs[4].body.as_deref().unwrap().contains("ANDROID_VR"));
-        assert!(reqs[5].body.as_deref().unwrap().contains("VISIONOS"));
-        assert!(reqs[6].body.as_deref().unwrap().contains("VISIONOS"));
+        assert!(reqs[0].body.as_deref().unwrap().contains("VISIONOS"));
+        assert!(reqs[1].body.as_deref().unwrap().contains("IOS_PRODUCER"));
+        assert!(reqs[2].body.as_deref().unwrap().contains("ANDROID_VR"));
+        assert!(reqs[3].body.as_deref().unwrap().contains("ANDROID_VR"));
+        assert!(reqs[4].body.as_deref().unwrap().contains("VISIONOS"));
+        assert!(reqs[5].body.as_deref().unwrap().contains("IOS_PRODUCER"));
+        assert!(reqs[6].body.as_deref().unwrap().contains("IOS_PRODUCER"));
 
         // Verify no duplication in ordered_cascade when last_working_client is set and cascade fails.
         let mut fail_all = Vec::new();
@@ -2157,11 +2905,7 @@ mod tests {
             .as_deref()
             .unwrap()
             .contains(r#""clientName":"IOS""#));
-        assert!(no_dup_reqs[1]
-            .body
-            .as_deref()
-            .unwrap()
-            .contains("ANDROID_VR"));
+        assert!(no_dup_reqs[1].body.as_deref().unwrap().contains("VISIONOS"));
         assert_eq!(
             no_dup_reqs
                 .iter()
@@ -2177,9 +2921,9 @@ mod tests {
                 .collect(),
         ));
         let (provider3, _) = make_provider(http_excl_clear);
-        provider3.set_last_working_client(Some(InnerTubeClient::AndroidVr));
+        provider3.set_last_working_client(Some(InnerTubeClient::VisionOs));
         assert!(provider3
-            .resolve_stream_excluding(&t1, &["ANDROID_VR"])
+            .resolve_stream_excluding(&t1, &["VISIONOS"])
             .is_err());
         assert_eq!(provider3.last_working_client(), None);
     }
@@ -2343,13 +3087,13 @@ mod tests {
 
     #[test]
     fn skips_opus_only_client_to_aac_and_falls_back_to_opus_only_when_no_decodable_stream() {
-        // 1. Client 1 (ANDROID_VR) returns Opus only -> saved as fallback, continues to Client 2 (VISIONOS) which returns AAC!
+        // 1. Legacy Symphonia path: Client 1 (VISIONOS) returns Opus only -> saved as fallback, continues to Client 2 (IOS_PRODUCER) which returns AAC!
         let http_prefer_aac = Arc::new(MockHttpClient::new(vec![
             ok_json(&player_ok_json(
-                "https://cdn.example/vr-opus?expire=1800000000",
+                "https://cdn.example/vision-opus?expire=1800000000",
             )),
             ok_json(&player_ok_aac_json(
-                "https://cdn.example/vision-aac?expire=1800000000",
+                "https://cdn.example/producer-aac?expire=1800000000",
             )),
         ]));
         let (provider_aac, _) = make_provider(http_prefer_aac.clone());
@@ -2357,18 +3101,18 @@ mod tests {
         assert_eq!(resolved_aac.codec, AudioCodec::Aac);
         assert_eq!(
             resolved_aac.uri,
-            "https://cdn.example/vision-aac?expire=1800000000"
+            "https://cdn.example/producer-aac?expire=1800000000"
         );
-        assert_eq!(stream_winning_client(&resolved_aac), Some("VISIONOS"));
+        assert_eq!(stream_winning_client(&resolved_aac), Some("IOS_PRODUCER"));
         assert_eq!(
             provider_aac.last_working_client(),
-            Some(InnerTubeClient::VisionOs)
+            Some(InnerTubeClient::IosProducer)
         );
         assert_eq!(http_prefer_aac.recorded().len(), 2);
 
-        // 2. Client 1 (ANDROID_VR) returns Opus only, all subsequent clients fail -> falls back to ANDROID_VR Opus!
+        // 2. Client 1 (VISIONOS) returns Opus only, all subsequent clients fail -> falls back to VISIONOS Opus!
         let mut fallback_responses = vec![ok_json(&player_ok_json(
-            "https://cdn.example/vr-opus-fallback?expire=1800000000",
+            "https://cdn.example/vision-opus-fallback?expire=1800000000",
         ))];
         for _ in 1..INNERTUBE_CASCADE.len() {
             fallback_responses.push(ok_json(r#"{"playabilityStatus":{"status":"ERROR"}}"#));
@@ -2379,13 +3123,297 @@ mod tests {
         assert_eq!(resolved_opus.codec, AudioCodec::Opus);
         assert_eq!(
             resolved_opus.uri,
-            "https://cdn.example/vr-opus-fallback?expire=1800000000"
+            "https://cdn.example/vision-opus-fallback?expire=1800000000"
         );
-        assert_eq!(stream_winning_client(&resolved_opus), Some("ANDROID_VR"));
+        assert_eq!(stream_winning_client(&resolved_opus), Some("VISIONOS"));
         assert_eq!(
             provider_opus.last_working_client(),
-            Some(InnerTubeClient::AndroidVr)
+            Some(InnerTubeClient::VisionOs)
         );
         assert_eq!(http_opus_fallback.recorded().len(), INNERTUBE_CASCADE.len());
+    }
+
+    #[test]
+    fn patch1_fast_path_skips_blocking_visitor_prefetch_and_caches_stream_until_expiry_margin() {
+        let clock = Arc::new(MockClock::new(1_700_000_000_000));
+        let expire_secs = (1_700_000_000_000_u64 + STREAM_EXPIRY_MARGIN_MS + 60_000) / 1_000;
+        let url_first = format!("https://cdn.example/visionos-opus?itag=251&expire={expire_secs}");
+        let url_second = format!(
+            "https://cdn.example/visionos-refreshed?itag=251&expire={}",
+            expire_secs + 3_600
+        );
+        let http = Arc::new(MockHttpClient::new(vec![
+            ok_json(&player_ok_json(&url_first)),
+            ok_json(&player_ok_json(&url_second)),
+        ]));
+        // Default visitor_data_fetch_enabled = true: MUST NOT block with /visitor_id before VISIONOS.
+        let provider = YouTubeAudioSourceProvider::new(http.clone())
+            .with_clock(clock.clone())
+            .with_sleeper(Arc::new(MockSleeper::new()))
+            .with_base_url("https://yt.test");
+
+        let first = provider.resolve_stream_native(&track_id(), &[]).unwrap();
+        assert_eq!(first.codec, AudioCodec::Opus);
+        assert_eq!(first.uri, url_first);
+        assert_eq!(stream_winning_client(&first), Some("VISIONOS"));
+        assert_eq!(http.recorded().len(), 1);
+        assert!(http.recorded()[0]
+            .body
+            .as_deref()
+            .unwrap()
+            .contains("VISIONOS"));
+
+        // Second resolution within (expire - 5 min) MUST hit in-memory cache (0 new HTTP calls).
+        let cached = provider.resolve_stream_native(&track_id(), &[]).unwrap();
+        assert_eq!(cached.uri, url_first);
+        assert_eq!(http.recorded().len(), 1);
+
+        // Advance into the 5-minute expiry margin -> MUST refresh from network.
+        clock.advance(60_000);
+        let refreshed = provider.resolve_stream_native(&track_id(), &[]).unwrap();
+        assert_eq!(refreshed.uri, url_second);
+        assert_eq!(http.recorded().len(), 2);
+    }
+
+    #[test]
+    fn patch1_visionos_hls_group_234_activates_on_visionos_exclusion_then_falls_back_to_ios_producer(
+    ) {
+        let hls_player_json = r#"{
+            "playabilityStatus": {"status": "OK"},
+            "streamingData": {
+                "hlsManifestUrl": "https://manifest.googlevideo.com/api/manifest/hls_variant/expire/1800000900/index.m3u8",
+                "adaptiveFormats": [{
+                    "itag": 251,
+                    "url": "https://cdn.example/vision-progressive?expire=1800000900",
+                    "mimeType": "audio/webm; codecs=\"opus\"",
+                    "bitrate": 160000
+                }]
+            }
+        }"#;
+        let master_m3u8 = concat!(
+            "#EXTM3U\n",
+            "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"234\",NAME=\"Original\",DEFAULT=YES,URI=\"https://manifest.googlevideo.com/api/manifest/hls_playlist/expire/1800000900/itag/234/index.m3u8\"\n",
+        );
+        let http = Arc::new(MockHttpClient::new(vec![
+            // 1. Progressive VISIONOS excluded -> tries VISIONOS HLS (/player + master m3u8)
+            ok_json(hls_player_json),
+            Ok(HttpResponse {
+                status: 200,
+                headers: vec![(
+                    "Content-Type".to_string(),
+                    "application/vnd.apple.mpegurl".to_string(),
+                )],
+                body: master_m3u8.to_string(),
+            }),
+            // 2. Both VISIONOS and VISIONOS_HLS excluded -> falls back to IOS_PRODUCER!
+            ok_json(&player_ok_aac_json(
+                "https://cdn.example/ios-producer-fallback?expire=1800000900",
+            )),
+        ]));
+        let (provider, _) = make_provider(http.clone());
+
+        let hls_source = provider
+            .resolve_stream_native(&track_id(), &["VISIONOS"])
+            .unwrap();
+        assert!(provider.is_visionos_hls_preferred());
+        assert_eq!(stream_winning_client(&hls_source), Some("VISIONOS_HLS"));
+        assert_eq!(
+            hls_source.uri,
+            "https://manifest.googlevideo.com/api/manifest/hls_playlist/expire/1800000900/itag/234/index.m3u8"
+        );
+        let resolved_dto = crate::domain::ResolvedStreamSource::from_stream_source(hls_source, 180_000);
+        assert_eq!(resolved_dto.mime_type, "application/x-mpegURL");
+
+        let producer_source = provider
+            .resolve_stream_native(&track_id(), &["VISIONOS", "VISIONOS_HLS"])
+            .unwrap();
+        assert!(!provider.is_visionos_hls_preferred());
+        assert_eq!(
+            stream_winning_client(&producer_source),
+            Some("IOS_PRODUCER")
+        );
+        assert_eq!(
+            producer_source.uri,
+            "https://cdn.example/ios-producer-fallback?expire=1800000900"
+        );
+    }
+
+    #[test]
+    fn patch3_propagates_sapisidhash_dynamic_locale_and_preserves_classified_error() {
+        let session =
+            YouTubeAuthSession::parse("SID=sid_val; __Secure-3PAPISID=sap_secret_val").unwrap();
+
+        // 1. Dynamic locale + SAPISIDHASH on /search and authenticated WEB_REMIX /player fallback.
+        let mut responses = vec![
+            // /search response
+            ok_json(r#"{"contents":[]}"#),
+        ];
+        // All 5 native clients fail with LOGIN_REQUIRED -> falls back to authenticated WEB_REMIX!
+        for _ in 0..INNERTUBE_CASCADE.len() {
+            responses.push(ok_json(
+                r#"{"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"Sign in to confirm your age"}}"#,
+            ));
+        }
+        responses.push(ok_json(&player_ok_aac_json(
+            "https://cdn.example/auth-remix?expire=1800000000",
+        )));
+
+        let http = Arc::new(MockHttpClient::new(responses));
+        let (provider, _) = make_provider(http.clone());
+        provider.update_auth_session(Some(session));
+        provider.update_locale("es", "PE");
+
+        let _ = provider.search("soda stereo").unwrap();
+        let resolved = provider.resolve_stream(&track_id()).unwrap();
+        assert_eq!(stream_winning_client(&resolved), Some("WEB_REMIX"));
+
+        let reqs = http.recorded();
+        // /search request has dynamic es/PE locale + SAPISIDHASH + X-Origin
+        assert!(reqs[0].body.as_deref().unwrap().contains(r#""hl":"es""#));
+        assert!(reqs[0].body.as_deref().unwrap().contains(r#""gl":"PE""#));
+        assert!(reqs[0]
+            .headers
+            .iter()
+            .any(|(k, v)| k == "Authorization" && v.starts_with("SAPISIDHASH ")));
+        assert!(reqs[0]
+            .headers
+            .iter()
+            .any(|(k, v)| k == "X-Origin" && v == "https://www.youtube.com"));
+
+        // Final WEB_REMIX /player request carries SAPISIDHASH + X-Origin for music.youtube.com
+        let remix_req = reqs.last().unwrap();
+        assert!(remix_req.body.as_deref().unwrap().contains(r#""hl":"es""#));
+        assert!(remix_req.body.as_deref().unwrap().contains(r#""gl":"PE""#));
+        assert!(remix_req
+            .headers
+            .iter()
+            .any(|(k, v)| k == "Authorization" && v.starts_with("SAPISIDHASH ")));
+        assert!(remix_req
+            .headers
+            .iter()
+            .any(|(k, v)| k == "X-Origin" && v == YOUTUBE_MUSIC_ORIGIN));
+
+        // 2. When cascade fails with a specific playability error (e.g. GeoBlocked on VISIONOS
+        //    followed by generic ERROR on later clients), the classified error is preserved!
+        let mut geo_responses = vec![ok_json(
+            r#"{"playabilityStatus":{"status":"UNPLAYABLE","reason":"The uploader has not made this video available in your country"}}"#,
+        )];
+        for _ in 1..INNERTUBE_CASCADE.len() {
+            geo_responses.push(ok_json(r#"{"playabilityStatus":{"status":"ERROR"}}"#));
+        }
+        let http_geo = Arc::new(MockHttpClient::new(geo_responses));
+        let (provider_geo, _) = make_provider(http_geo);
+        let err = provider_geo.resolve_stream(&track_id()).unwrap_err();
+        assert_eq!(err.to_dto().code, PlaybackErrorCode::GeoBlocked);
+    }
+
+    #[test]
+    fn patch4_single_flight_coalesces_concurrent_resolutions_for_same_track() {
+        struct SlowSingleFlightHttp {
+            calls: AtomicUsize,
+        }
+        impl HttpClient for SlowSingleFlightHttp {
+            fn get(&self, _request: &HttpRequest) -> Result<HttpResponse, PlaybackError> {
+                unreachable!("player resolution uses POST")
+            }
+            fn post(&self, _request: &HttpRequest) -> Result<HttpResponse, PlaybackError> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                thread::sleep(Duration::from_millis(60));
+                ok_json(&player_ok_json(
+                    "https://cdn.example/coalesced-opus?itag=251&expire=1900000000",
+                ))
+            }
+        }
+
+        let http = Arc::new(SlowSingleFlightHttp {
+            calls: AtomicUsize::new(0),
+        });
+        let provider = Arc::new(
+            YouTubeAudioSourceProvider::new(http.clone())
+                .with_clock(Arc::new(MockClock::new(1_700_000_000_000)))
+                .with_sleeper(Arc::new(MockSleeper::new()))
+                .with_base_url("https://yt.test")
+                .with_visitor_data_fetch_enabled(false),
+        );
+
+        let p1 = Arc::clone(&provider);
+        let p2 = Arc::clone(&provider);
+        let t = track_id();
+        let t1 = t.clone();
+        let t2 = t.clone();
+        let h1 = thread::spawn(move || p1.resolve_stream_native(&t1, &[]).unwrap());
+        thread::sleep(Duration::from_millis(10));
+        let h2 = thread::spawn(move || p2.resolve_stream_native(&t2, &[]).unwrap());
+
+        let s1 = h1.join().unwrap();
+        let s2 = h2.join().unwrap();
+        assert_eq!(s1.uri, s2.uri);
+        assert_eq!(
+            http.calls.load(Ordering::SeqCst),
+            1,
+            "concurrent resolutions for the same track MUST coalesce into 1 HTTP request"
+        );
+    }
+
+    #[test]
+    fn patch4_generation_cancels_stale_cascade_and_prefetch_warms_cache_without_cancelling_active()
+    {
+        // 1. Stale cascade aborts immediately after generation bump instead of burning all 5 clients.
+        struct CancellingCascadeHttp {
+            calls: AtomicUsize,
+            provider_gen: Mutex<Option<Arc<YouTubeAudioSourceProvider>>>,
+        }
+        impl HttpClient for CancellingCascadeHttp {
+            fn get(&self, _request: &HttpRequest) -> Result<HttpResponse, PlaybackError> {
+                unreachable!()
+            }
+            fn post(&self, _request: &HttpRequest) -> Result<HttpResponse, PlaybackError> {
+                let n = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+                if n == 1 {
+                    if let Some(p) = self.provider_gen.lock().unwrap().as_ref() {
+                        p.advance_resolution_generation();
+                    }
+                }
+                ok_json(r#"{"playabilityStatus":{"status":"ERROR"}}"#)
+            }
+        }
+
+        let cancel_http = Arc::new(CancellingCascadeHttp {
+            calls: AtomicUsize::new(0),
+            provider_gen: Mutex::new(None),
+        });
+        let cancel_provider = Arc::new(
+            YouTubeAudioSourceProvider::new(cancel_http.clone())
+                .with_clock(Arc::new(MockClock::new(1_700_000_000_000)))
+                .with_sleeper(Arc::new(MockSleeper::new()))
+                .with_base_url("https://yt.test")
+                .with_visitor_data_fetch_enabled(false),
+        );
+        *cancel_http.provider_gen.lock().unwrap() = Some(Arc::clone(&cancel_provider));
+
+        let err = cancel_provider
+            .resolve_stream_native(&track_id(), &[])
+            .unwrap_err();
+        assert!(err.to_string().contains("cancelled"));
+        assert_eq!(cancel_http.calls.load(Ordering::SeqCst), 1);
+
+        // 2. prefetch_stream_native populates cache so subsequent resolve_stream_native is 0 HTTP calls.
+        let http = Arc::new(MockHttpClient::new(vec![ok_json(&player_ok_json(
+            "https://cdn.example/prefetched-n1?itag=251&expire=1900000000",
+        ))]));
+        let (provider, _) = make_provider(http.clone());
+        let next_id = TrackId {
+            provider: ProviderId::YouTube,
+            external_id: "track-n-plus-1".to_string(),
+        };
+        let gen_before = provider.current_resolution_generation();
+        assert!(provider.prefetch_stream_native(&next_id).unwrap());
+        assert_eq!(provider.current_resolution_generation(), gen_before);
+        let resolved = provider.resolve_stream_native(&next_id, &[]).unwrap();
+        assert_eq!(
+            resolved.uri,
+            "https://cdn.example/prefetched-n1?itag=251&expire=1900000000"
+        );
+        assert_eq!(http.recorded().len(), 1);
     }
 }
