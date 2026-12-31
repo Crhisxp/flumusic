@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
@@ -10,18 +12,19 @@ use flumusic_core::audio::{
     SymphoniaAudioDecoder, DEFAULT_CHANNELS, DEFAULT_SAMPLE_RATE_HZ, STATE_EMIT_MIN_INTERVAL_MS,
 };
 use flumusic_core::domain::{
-    AudioCodec, AudioQuality, AudioQueue, LyricsLine, LyricsSource, PlaybackError, PlaybackState,
-    PlaybackStatus, Playlist, RepeatMode, SearchResult, StreamSource, Track, TrackId,
-    YouTubeAuthStatus,
+    AppPreferences, AudioCodec, AudioQuality, AudioQueue, CacheClearScope, DownloadStatus,
+    DownloadedTrackInfo, LyricsLine, LyricsSource, PlaybackError, PlaybackState, PlaybackStatus,
+    Playlist, QueueSnapshot, RepeatMode, SearchResult, SmartDownloadPlan, StorageStats,
+    StreamSource, Track, TrackId, YouTubeAuthStatus,
 };
 use flumusic_core::logging;
 use flumusic_core::providers::{
     signed_out_auth_status, stream_winning_client, AlbumDetailResolver, AudioSourceProvider,
     BetterLyricsProvider, CompositeLyricsProvider, HomeFeedResolver, HttpClient,
     KuGouLyricsProvider, LrcRedProvider, LrclibProvider, LyricsPlusProvider, LyricsProvider,
-    MusicGenresResolver, NetEaseLyricsProvider, RadioSessionState, ResolutionLimiter,
-    RustlsHttpClient, YouTubeAudioSourceProvider, YouTubeAuthSession,
-    RADIO_EARLY_SKIP_THRESHOLD_MS,
+    MusicGenresResolver, MusicSearchResolver, NetEaseLyricsProvider, RadioSessionState,
+    ResolutionLimiter, RustlsHttpClient, UnisonLyricsProvider, YouTubeAudioSourceProvider,
+    YouTubeAuthSession, RADIO_EARLY_SKIP_THRESHOLD_MS,
 };
 use flumusic_core::storage::{MetadataSyncProvider, SqliteMetadataStore};
 
@@ -166,6 +169,23 @@ pub type MusicSearchHandles = (
     Arc<ResolutionLimiter>,
 );
 
+/// Handles returned by [`FfiRuntime::music_search_session_handles`] for off-lock music search
+/// with shared in-memory caching, dynamic locale, and optional `SAPISIDHASH` auth.
+pub type MusicSearchSessionHandles = (
+    Arc<MusicSearchResolver>,
+    Option<YouTubeAuthSession>,
+    Arc<ResolutionLimiter>,
+);
+
+/// Handles returned by [`FfiRuntime::download_handles`] for off-lock offline downloads.
+pub type DownloadHandles = (
+    Arc<dyn HttpClient>,
+    Arc<dyn AudioSourceProvider>,
+    Arc<dyn MetadataSyncProvider>,
+    PathBuf,
+    Arc<Mutex<HashSet<String>>>,
+);
+
 /// Handles returned by [`FfiRuntime::home_feed_handles`] for off-lock Home feed fetching.
 pub type HomeFeedHandles = (
     Arc<HomeFeedResolver>,
@@ -188,7 +208,9 @@ pub struct FfiRuntime {
     album_resolver: Option<Arc<AlbumDetailResolver>>,
     genres_resolver: Option<Arc<MusicGenresResolver>>,
     home_resolver: Option<Arc<HomeFeedResolver>>,
+    music_search_resolver: Option<Arc<MusicSearchResolver>>,
     youtube_auth: Option<YouTubeAuthSession>,
+    content_locale: (String, String),
     decoder_factory: Arc<dyn DecoderFactory>,
     search_limiter: Arc<ResolutionLimiter>,
     lyrics_limiter: Arc<ResolutionLimiter>,
@@ -196,6 +218,9 @@ pub struct FfiRuntime {
     worker_epoch: Arc<AtomicU64>,
     worker_handle: Option<JoinHandle<()>>,
     autoplay_enabled: bool,
+    preferences: AppPreferences,
+    downloads_dir: Option<PathBuf>,
+    cancelled_downloads: Arc<Mutex<HashSet<String>>>,
     radio_session: RadioSessionState,
 }
 
@@ -237,7 +262,9 @@ impl FfiRuntime {
             album_resolver: None,
             genres_resolver: None,
             home_resolver: None,
+            music_search_resolver: None,
             youtube_auth: None,
+            content_locale: ("en".to_string(), "US".to_string()),
             decoder_factory,
             search_limiter: Arc::new(ResolutionLimiter::new(MAX_CONCURRENT_SEARCHES)),
             lyrics_limiter: Arc::new(ResolutionLimiter::new(MAX_CONCURRENT_LYRICS)),
@@ -245,6 +272,9 @@ impl FfiRuntime {
             worker_epoch: Arc::new(AtomicU64::new(0)),
             worker_handle: None,
             autoplay_enabled: false,
+            preferences: AppPreferences::default(),
+            downloads_dir: None,
+            cancelled_downloads: Arc::new(Mutex::new(HashSet::new())),
             radio_session: RadioSessionState::new(),
         }
     }
@@ -262,8 +292,13 @@ impl FfiRuntime {
 
         let store: Arc<dyn MetadataSyncProvider> =
             Arc::new(SqliteMetadataStore::open_file(trimmed)?);
+        let preferences = store.load_app_preferences().unwrap_or_default();
         let http: Arc<dyn HttpClient> = Arc::new(RustlsHttpClient::new());
-        let lyrics_provider = build_default_lyrics_provider(&http, store.clone());
+        let lyrics_provider = build_lyrics_provider_with_order(
+            &http,
+            store.clone(),
+            &preferences.lyrics_provider_order,
+        );
         let audio_source: Arc<dyn AudioSourceProvider> =
             Arc::new(YouTubeAudioSourceProvider::new(http.clone()));
         let decoder_factory: Arc<dyn DecoderFactory> =
@@ -275,6 +310,13 @@ impl FfiRuntime {
             .flatten()
             .and_then(|raw| YouTubeAuthSession::parse(&raw).ok());
 
+        audio_source.set_auth_session(loaded_auth.clone());
+        audio_source.set_content_locale(&self.content_locale.0, &self.content_locale.1);
+
+        let downloads_dir = Path::new(trimmed)
+            .parent()
+            .map(|parent| parent.join("downloads"));
+
         self.store = Some(store);
         self.http = http;
         self.audio_source = Some(audio_source);
@@ -282,7 +324,11 @@ impl FfiRuntime {
         self.album_resolver = None;
         self.genres_resolver = None;
         self.home_resolver = None;
+        self.music_search_resolver = None;
         self.youtube_auth = loaded_auth;
+        self.autoplay_enabled = preferences.autoplay_enabled;
+        self.preferences = preferences;
+        self.downloads_dir = downloads_dir;
         self.decoder_factory = decoder_factory;
         Ok(())
     }
@@ -299,11 +345,14 @@ impl FfiRuntime {
             .ok()
             .flatten()
             .and_then(|raw| YouTubeAuthSession::parse(&raw).ok());
+        audio_source.set_auth_session(loaded_auth.clone());
+        audio_source.set_content_locale(&self.content_locale.0, &self.content_locale.1);
         self.store = Some(store);
         self.audio_source = Some(audio_source);
         self.lyrics_provider = Some(lyrics_provider);
         self.genres_resolver = None;
         self.home_resolver = None;
+        self.music_search_resolver = None;
         self.youtube_auth = loaded_auth;
     }
 
@@ -313,6 +362,7 @@ impl FfiRuntime {
         self.album_resolver = None;
         self.genres_resolver = None;
         self.home_resolver = None;
+        self.music_search_resolver = None;
     }
 
     /// Replaces the active [`DecoderFactory`] (used by tests and custom hosts).
@@ -342,6 +392,8 @@ impl FfiRuntime {
         }
         let provider: Arc<dyn AudioSourceProvider> =
             Arc::new(YouTubeAudioSourceProvider::new(Arc::clone(&self.http)));
+        provider.set_auth_session(self.youtube_auth.clone());
+        provider.set_content_locale(&self.content_locale.0, &self.content_locale.1);
         self.audio_source = Some(provider.clone());
         Ok(provider)
     }
@@ -399,6 +451,63 @@ impl FfiRuntime {
             audio_source,
             Arc::clone(&self.search_limiter),
         ))
+    }
+
+    /// Returns a persistent [`MusicSearchResolver`] retaining its in-memory search cache and
+    /// dynamic `(hl, gl)` locale, alongside the active [`YouTubeAuthSession`] and search limiter.
+    pub fn music_search_session_handles(
+        &mut self,
+    ) -> Result<MusicSearchSessionHandles, PlaybackError> {
+        let resolver = if let Some(ref existing) = self.music_search_resolver {
+            Arc::clone(existing)
+        } else {
+            let audio_source = self.ensure_audio_source()?;
+            let created = Arc::new(
+                MusicSearchResolver::new(Arc::clone(&self.http), audio_source)
+                    .with_locale(self.content_locale.0.clone(), self.content_locale.1.clone()),
+            );
+            self.music_search_resolver = Some(Arc::clone(&created));
+            created
+        };
+        Ok((
+            resolver,
+            self.youtube_auth.clone(),
+            Arc::clone(&self.search_limiter),
+        ))
+    }
+
+    /// Updates the dynamic `(hl, gl)` locale used by `/player` and `/search` and invalidates
+    /// cached search/home/stream entries on change.
+    pub fn set_content_locale(&mut self, language_code: &str, country_code: &str) {
+        let hl = {
+            let trimmed = language_code.trim();
+            if trimmed.len() == 2 && trimmed.bytes().all(|b| b.is_ascii_alphabetic()) {
+                trimmed.to_ascii_lowercase()
+            } else {
+                self.content_locale.0.clone()
+            }
+        };
+        let gl = {
+            let trimmed = country_code.trim();
+            if trimmed.len() == 2 && trimmed.bytes().all(|b| b.is_ascii_alphabetic()) {
+                trimmed.to_ascii_uppercase()
+            } else {
+                self.content_locale.1.clone()
+            }
+        };
+        if self.content_locale == (hl.clone(), gl.clone()) {
+            return;
+        }
+        self.content_locale = (hl.clone(), gl.clone());
+        if let Some(ref provider) = self.audio_source {
+            provider.set_content_locale(&hl, &gl);
+        }
+        if let Some(ref resolver) = self.music_search_resolver {
+            resolver.set_locale(&hl, &gl);
+        }
+        if let Some(ref home) = self.home_resolver {
+            home.invalidate_cache();
+        }
     }
 
     /// Returns the cloned [`AudioSourceProvider`] and known `duration_ms` for `track_id` from
@@ -471,7 +580,13 @@ impl FfiRuntime {
         let store = self.ensure_store()?;
         store.save_youtube_auth_cookies(session.cookie_header())?;
         let status = session.status();
-        self.youtube_auth = Some(session);
+        self.youtube_auth = Some(session.clone());
+        if let Some(ref provider) = self.audio_source {
+            provider.set_auth_session(Some(session));
+        }
+        if let Some(ref search) = self.music_search_resolver {
+            search.invalidate_cache();
+        }
         if let Some(ref home) = self.home_resolver {
             home.invalidate_cache();
         }
@@ -486,6 +601,12 @@ impl FfiRuntime {
         let store = self.ensure_store()?;
         store.clear_youtube_auth_cookies()?;
         self.youtube_auth = None;
+        if let Some(ref provider) = self.audio_source {
+            provider.set_auth_session(None);
+        }
+        if let Some(ref search) = self.music_search_resolver {
+            search.invalidate_cache();
+        }
         if let Some(ref home) = self.home_resolver {
             home.invalidate_cache();
         }
@@ -629,14 +750,16 @@ impl FfiRuntime {
         store.list_playlists()
     }
 
-    /// Records a playback history entry for `track`.
+    /// Records a playback history entry for `track` and refreshes offline LRU access time.
     pub fn record_play(
         &mut self,
         track: &Track,
         played_at_epoch_ms: u64,
     ) -> Result<(), PlaybackError> {
         let store = self.ensure_store()?;
-        store.record_playback(track, played_at_epoch_ms)
+        store.record_playback(track, played_at_epoch_ms)?;
+        let _ = store.touch_download_last_played(&track.id, played_at_epoch_ms);
+        Ok(())
     }
 
     /// Lists up to `limit` most recently played tracks.
@@ -665,15 +788,248 @@ impl FfiRuntime {
         store.set_lyrics_offset_ms(offset_ms)
     }
 
-    /// Sets whether autoplay radio suggestions are enabled.
+    /// Sets whether autoplay radio suggestions are enabled and persists it in preferences.
     pub fn set_autoplay_enabled(&mut self, enabled: bool) -> bool {
         self.autoplay_enabled = enabled;
+        self.preferences.autoplay_enabled = enabled;
+        if let Some(ref store) = self.store {
+            let _ = store.save_app_preferences(&self.preferences);
+        }
         self.autoplay_enabled
     }
 
     /// Returns whether autoplay radio suggestions are currently enabled.
     pub fn is_autoplay_enabled(&self) -> bool {
         self.autoplay_enabled
+    }
+
+    /// Loads persisted [`AppPreferences`] from SQLite (synchronizing in-memory runtime state).
+    pub fn get_app_preferences(&mut self) -> Result<AppPreferences, PlaybackError> {
+        let store = self.ensure_store()?;
+        let loaded = store.load_app_preferences()?;
+        self.preferences = loaded.clone();
+        self.autoplay_enabled = loaded.autoplay_enabled;
+        Ok(loaded)
+    }
+
+    /// Sanitizes, persists, and activates updated [`AppPreferences`].
+    pub fn set_app_preferences(
+        &mut self,
+        prefs: &AppPreferences,
+    ) -> Result<AppPreferences, PlaybackError> {
+        let store = self.ensure_store()?;
+        let prev_order = self.preferences.lyrics_provider_order.clone();
+        let prev_wifi = self.preferences.audio_quality_wifi;
+        let prev_cell = self.preferences.audio_quality_cellular;
+
+        let saved = store.save_app_preferences(prefs)?;
+        self.autoplay_enabled = saved.autoplay_enabled;
+        self.preferences = saved.clone();
+
+        if saved.lyrics_provider_order != prev_order {
+            self.lyrics_provider = Some(build_lyrics_provider_with_order(
+                &self.http,
+                store,
+                &saved.lyrics_provider_order,
+            ));
+        }
+        if saved.audio_quality_wifi != prev_wifi || saved.audio_quality_cellular != prev_cell {
+            if let Some(ref provider) = self.audio_source {
+                provider.clear_stream_cache();
+            }
+        }
+        Ok(saved)
+    }
+
+    /// Persists the current [`AudioQueue`] and scalar `position_ms` into SQLite `queue_state`.
+    pub fn save_queue_snapshot(
+        &mut self,
+        position_ms: u64,
+        now_epoch_ms: u64,
+    ) -> Result<(), PlaybackError> {
+        let queue = self.engine.queue().clone();
+        let store = self.ensure_store()?;
+        store.save_queue_snapshot(&queue, position_ms, now_epoch_ms)
+    }
+
+    /// Updates only the scalar `position_ms` column in `queue_state` without rewriting queue JSON.
+    pub fn update_queue_position_ms(
+        &mut self,
+        position_ms: u64,
+        now_epoch_ms: u64,
+    ) -> Result<(), PlaybackError> {
+        let store = self.ensure_store()?;
+        store.update_queue_position_ms(position_ms, now_epoch_ms)
+    }
+
+    /// Restores the last persisted [`QueueSnapshot`] from SQLite and loads it into the engine.
+    pub fn restore_queue_snapshot(&mut self) -> Result<Option<QueueSnapshot>, PlaybackError> {
+        let store = self.ensure_store()?;
+        let Some(snapshot) = store.load_queue_snapshot()? else {
+            return Ok(None);
+        };
+        if !snapshot.queue.items.is_empty() {
+            let now_ms = self.now_ms();
+            let _ = self.engine.load_queue(snapshot.queue.clone(), now_ms);
+        }
+        Ok(Some(snapshot))
+    }
+
+    /// Returns real cache and download storage telemetry from SQLite + disk.
+    pub fn get_storage_stats(&mut self) -> Result<StorageStats, PlaybackError> {
+        let store = self.ensure_store()?;
+        store.get_storage_stats()
+    }
+
+    /// Clears the requested cache scope across SQLite, in-memory caches, and (for Downloads) disk.
+    pub fn clear_cache(&mut self, scope: CacheClearScope) -> Result<u64, PlaybackError> {
+        if matches!(scope, CacheClearScope::Downloads) {
+            let store = self.ensure_store()?;
+            if let Ok(items) = store.list_downloads() {
+                for item in items {
+                    if let Some(path) = item.file_path {
+                        let _ = std::fs::remove_file(path);
+                    }
+                }
+            }
+        }
+        if matches!(scope, CacheClearScope::All | CacheClearScope::StreamUrls) {
+            if let Some(ref provider) = self.audio_source {
+                provider.clear_stream_cache();
+            }
+        }
+        if matches!(scope, CacheClearScope::All | CacheClearScope::HomeFeed) {
+            if let Some(ref home) = self.home_resolver {
+                home.invalidate_cache();
+            }
+            if let Some(ref album) = self.album_resolver {
+                album.invalidate_cache();
+            }
+            if let Some(ref search) = self.music_search_resolver {
+                search.invalidate_cache();
+            }
+        }
+        let store = self.ensure_store()?;
+        store.clear_cache(scope)
+    }
+
+    /// Returns any completed offline download for `track_id` alongside the active `offline_only_mode` flag.
+    pub fn offline_download_lookup(
+        &mut self,
+        track_id: &TrackId,
+    ) -> Result<(Option<DownloadedTrackInfo>, bool), PlaybackError> {
+        let offline_only = self.preferences.offline_only_mode;
+        let store = self.ensure_store()?;
+        let info = store.get_download(track_id)?;
+        Ok((info, offline_only))
+    }
+
+    /// Returns handles required to execute an offline track download outside the runtime mutex.
+    pub fn download_handles(&mut self) -> Result<DownloadHandles, PlaybackError> {
+        let store = self.ensure_store()?;
+        let provider = self.ensure_audio_source()?;
+        let dir = self
+            .downloads_dir
+            .clone()
+            .unwrap_or_else(|| std::env::temp_dir().join("flumusic_downloads"));
+        Ok((
+            Arc::clone(&self.http),
+            provider,
+            store,
+            dir,
+            Arc::clone(&self.cancelled_downloads),
+        ))
+    }
+
+    /// Signals cancellation for an active download of `track_id`.
+    pub fn cancel_track_download(&self, track_id: &TrackId) -> bool {
+        let mut guard = self
+            .cancelled_downloads
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.insert(track_id.external_id.clone())
+    }
+
+    /// Deletes a downloaded track from SQLite and removes its local audio file if present.
+    pub fn delete_downloaded_track(&mut self, track_id: &TrackId) -> Result<bool, PlaybackError> {
+        let store = self.ensure_store()?;
+        let removed_path = store.delete_download(track_id)?;
+        if let Some(path) = removed_path {
+            let _ = std::fs::remove_file(path);
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// Lists all tracked offline downloads.
+    pub fn list_downloaded_tracks(&mut self) -> Result<Vec<DownloadedTrackInfo>, PlaybackError> {
+        let store = self.ensure_store()?;
+        store.list_downloads()
+    }
+
+    /// Computes a smart auto-download plan from playback frequency (`playback_history`) and
+    /// LRU eviction candidates under `smart_download_limit_mb`.
+    pub fn plan_smart_downloads(&mut self) -> Result<SmartDownloadPlan, PlaybackError> {
+        let store = self.ensure_store()?;
+        let prefs = store.load_app_preferences().unwrap_or_else(|_| self.preferences.clone());
+        let limit_bytes = u64::from(prefs.smart_download_limit_mb).saturating_mul(1024 * 1024);
+        let auto_lru = store.list_auto_downloads_lru()?;
+        let all_downloads = store.list_downloads()?;
+        let existing_ids: HashSet<TrackId> = all_downloads
+            .iter()
+            .filter(|d| matches!(d.status, DownloadStatus::Downloaded | DownloadStatus::Downloading))
+            .map(|d| d.track.id.clone())
+            .collect();
+
+        let auto_download_bytes: u64 = auto_lru.iter().map(|d| d.size_bytes).sum();
+        let mut projected_bytes = auto_download_bytes;
+        let mut track_ids_to_evict = Vec::new();
+
+        for item in &auto_lru {
+            if projected_bytes <= limit_bytes {
+                break;
+            }
+            projected_bytes = projected_bytes.saturating_sub(item.size_bytes);
+            track_ids_to_evict.push(item.track.id.clone());
+        }
+
+        let mut candidates_to_download = Vec::new();
+        if prefs.smart_download_enabled {
+            // Estimate ~4 MiB per average 3.5-min Opus/AAC track when planning candidate slots.
+            const EST_TRACK_BYTES: u64 = 4 * 1024 * 1024;
+            let most_played = store.list_most_played_tracks(25)?;
+            let mut planned_bytes = projected_bytes;
+            for (track, play_count) in most_played {
+                if play_count < 2 || existing_ids.contains(&track.id) {
+                    continue;
+                }
+                if planned_bytes.saturating_add(EST_TRACK_BYTES) > limit_bytes {
+                    break;
+                }
+                planned_bytes = planned_bytes.saturating_add(EST_TRACK_BYTES);
+                candidates_to_download.push(track);
+            }
+        }
+
+        Ok(SmartDownloadPlan {
+            candidates_to_download,
+            track_ids_to_evict,
+            auto_download_bytes,
+            limit_bytes,
+        })
+    }
+
+    /// Evicts least-recently-played auto-downloaded tracks until total auto-download storage
+    /// fits within `smart_download_limit_mb` (never touches manual downloads).
+    pub fn apply_smart_download_eviction(&mut self) -> Result<u64, PlaybackError> {
+        let plan = self.plan_smart_downloads()?;
+        let mut evicted_count: u64 = 0;
+        for track_id in plan.track_ids_to_evict {
+            if self.delete_downloaded_track(&track_id)? {
+                evicted_count = evicted_count.saturating_add(1);
+            }
+        }
+        Ok(evicted_count)
     }
 
     /// Records listening progress for `track` and anchors it in the radio session at `>= 60%`.
@@ -1124,21 +1480,50 @@ fn build_default_lyrics_provider(
     http: &Arc<dyn HttpClient>,
     store: Arc<dyn MetadataSyncProvider>,
 ) -> Arc<dyn LyricsProvider> {
-    let better_lyrics: Arc<dyn LyricsProvider> =
-        Arc::new(BetterLyricsProvider::new(Arc::clone(http)));
-    let lrc_red: Arc<dyn LyricsProvider> = Arc::new(LrcRedProvider::new(Arc::clone(http)));
-    let lyrics_plus: Arc<dyn LyricsProvider> = Arc::new(LyricsPlusProvider::new(Arc::clone(http)));
-    let netease: Arc<dyn LyricsProvider> = Arc::new(NetEaseLyricsProvider::new(Arc::clone(http)));
-    let kugou: Arc<dyn LyricsProvider> = Arc::new(KuGouLyricsProvider::new(Arc::clone(http)));
-    let lrclib: Arc<dyn LyricsProvider> = Arc::new(LrclibProvider::new(Arc::clone(http)));
-    Arc::new(CompositeLyricsProvider::new_parallel_waves(
-        vec![
-            vec![better_lyrics, lrc_red, lyrics_plus],
-            vec![netease, kugou],
-            vec![lrclib],
-        ],
-        store,
-    ))
+    let default_order: Vec<String> = flumusic_core::domain::DEFAULT_LYRICS_PROVIDER_ORDER
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+    build_lyrics_provider_with_order(http, store, &default_order)
+}
+
+fn build_lyrics_provider_with_order(
+    http: &Arc<dyn HttpClient>,
+    store: Arc<dyn MetadataSyncProvider>,
+    order: &[String],
+) -> Arc<dyn LyricsProvider> {
+    let mut wave1: Vec<Arc<dyn LyricsProvider>> = Vec::new();
+    let mut wave2: Vec<Arc<dyn LyricsProvider>> = Vec::new();
+    let mut wave3: Vec<Arc<dyn LyricsProvider>> = Vec::new();
+
+    for key in order {
+        match key.trim().to_ascii_lowercase().as_str() {
+            "unison" => wave1.push(Arc::new(UnisonLyricsProvider::new(Arc::clone(http)))),
+            "better_lyrics" => wave1.push(Arc::new(BetterLyricsProvider::new(Arc::clone(http)))),
+            "lrc_red" => wave1.push(Arc::new(LrcRedProvider::new(Arc::clone(http)))),
+            "lyrics_plus" => wave1.push(Arc::new(LyricsPlusProvider::new(Arc::clone(http)))),
+            "netease" => wave2.push(Arc::new(NetEaseLyricsProvider::new(Arc::clone(http)))),
+            "kugou" => wave2.push(Arc::new(KuGouLyricsProvider::new(Arc::clone(http)))),
+            "lrclib" => wave3.push(Arc::new(LrclibProvider::new(Arc::clone(http)))),
+            _ => {}
+        }
+    }
+
+    let mut waves = Vec::new();
+    if !wave1.is_empty() {
+        waves.push(wave1);
+    }
+    if !wave2.is_empty() {
+        waves.push(wave2);
+    }
+    if !wave3.is_empty() {
+        waves.push(wave3);
+    }
+    if waves.is_empty() {
+        waves.push(vec![Arc::new(LrclibProvider::new(Arc::clone(http)))]);
+    }
+
+    Arc::new(CompositeLyricsProvider::new_parallel_waves(waves, store))
 }
 
 fn placeholder_stream_source(track: &Track) -> StreamSource {

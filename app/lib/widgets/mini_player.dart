@@ -1,4 +1,6 @@
 // ignore: deprecated_member_use
+import 'package:flutter/cupertino.dart' show CupertinoIcons;
+// ignore: deprecated_member_use
 import 'package:flutter/foundation.dart' show ValueListenable;
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -100,20 +102,12 @@ class MiniPlayer extends StatelessWidget {
                   children: [
                     if (palette != null)
                       IgnorePointer(
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: Alignment.centerLeft,
-                              end: Alignment.centerRight,
-                              colors: <Color>[
-                                palette.primary
-                                    .withValues(alpha: isGlass ? 0.16 : 0.14),
-                                palette.accentMuted
-                                    .withValues(alpha: isGlass ? 0.07 : 0.06),
-                                const Color(0x00000000),
-                              ],
-                              stops: const <double>[0.0, 0.55, 1.0],
-                            ),
+                        child: CustomPaint(
+                          painter: _MiniPlayerAmbientPainter(
+                            primary: palette.primary
+                                .withValues(alpha: isGlass ? 0.16 : 0.14),
+                            accentMuted: palette.accentMuted
+                                .withValues(alpha: isGlass ? 0.07 : 0.06),
                           ),
                         ),
                       ),
@@ -134,7 +128,9 @@ class MiniPlayer extends StatelessWidget {
                                   isPowerSaveMode: isPowerSaveMode,
                                   style: FlumusicTypography.titleMd.copyWith(
                                     fontSize: 14.5,
-                                    height: 1.25,
+                                    height: 1.24,
+                                    fontWeight: FontWeight.w600,
+                                    letterSpacing: -0.15,
                                     color: FlumusicColors.onSurface,
                                   ),
                                 ),
@@ -146,7 +142,7 @@ class MiniPlayer extends StatelessWidget {
                                   style: FlumusicTypography.bodySm.copyWith(
                                     fontSize: 12.5,
                                     color: FlumusicColors.onSurface
-                                        .withValues(alpha: 0.68),
+                                        .withValues(alpha: 0.74),
                                   ),
                                 ),
                               ],
@@ -201,44 +197,47 @@ class MiniPlayer extends StatelessWidget {
                       ),
                     ),
                     Positioned(
-                      left: 18,
-                      right: 18,
-                      bottom: 0,
+                      left: 20,
+                      right: 20,
+                      bottom: 2,
                       child: RepaintBoundary(
-                        child: positionMsListenable != null
-                            ? ValueListenableBuilder<int>(
-                                valueListenable: positionMsListenable!,
-                                builder: (
-                                  BuildContext context,
-                                  int positionMs,
-                                  _,
-                                ) {
-                                  return LinearProgressIndicator(
-                                    value: _progressValueFor(positionMs),
-                                    minHeight: 2.0,
-                                    valueColor: AlwaysStoppedAnimation<Color>(
-                                      progressColor,
-                                    ),
-                                    backgroundColor:
-                                        FlumusicColors.onSurface.withValues(
-                                      alpha: 0.09,
-                                    ),
-                                  );
-                                },
-                              )
-                            : LinearProgressIndicator(
-                                value: _progressValueFor(
-                                  playbackState.positionMs.toInt(),
+                        child: ClipRRect(
+                          borderRadius: FlumusicRadius.fullRadius,
+                          child: positionMsListenable != null
+                              ? ValueListenableBuilder<int>(
+                                  valueListenable: positionMsListenable!,
+                                  builder: (
+                                    BuildContext context,
+                                    int positionMs,
+                                    _,
+                                  ) {
+                                    return LinearProgressIndicator(
+                                      value: _progressValueFor(positionMs),
+                                      minHeight: 2.0,
+                                      valueColor: AlwaysStoppedAnimation<Color>(
+                                        progressColor,
+                                      ),
+                                      backgroundColor:
+                                          FlumusicColors.onSurface.withValues(
+                                        alpha: 0.12,
+                                      ),
+                                    );
+                                  },
+                                )
+                              : LinearProgressIndicator(
+                                  value: _progressValueFor(
+                                    playbackState.positionMs.toInt(),
+                                  ),
+                                  minHeight: 2.0,
+                                  valueColor: AlwaysStoppedAnimation<Color>(
+                                    progressColor,
+                                  ),
+                                  backgroundColor:
+                                      FlumusicColors.onSurface.withValues(
+                                    alpha: 0.12,
+                                  ),
                                 ),
-                                minHeight: 2.0,
-                                valueColor: AlwaysStoppedAnimation<Color>(
-                                  progressColor,
-                                ),
-                                backgroundColor:
-                                    FlumusicColors.onSurface.withValues(
-                                  alpha: 0.09,
-                                ),
-                              ),
+                        ),
                       ),
                     ),
                   ],
@@ -266,7 +265,7 @@ class _ArtworkThumbnail extends StatelessWidget {
         borderRadius: BorderRadius.circular(14.0),
       ),
       child: const Icon(
-        Icons.music_note_rounded,
+        CupertinoIcons.music_note,
         color: FlumusicColors.onSurfaceVariant,
         size: 21,
       ),
@@ -281,7 +280,7 @@ class _ArtworkThumbnail extends StatelessWidget {
     }
 
     return ClipRRect(
-      borderRadius: BorderRadius.circular(14.0),
+      borderRadius: FlumusicRadius.baseRadius,
       child: FlumusicNetworkImage(
         url: url,
         width: 46,
@@ -290,5 +289,38 @@ class _ArtworkThumbnail extends StatelessWidget {
         errorBuilder: (context, error, stackTrace) => _buildPlaceholder(),
       ),
     );
+  }
+}
+
+class _MiniPlayerAmbientPainter extends CustomPainter {
+  const _MiniPlayerAmbientPainter({
+    required this.primary,
+    required this.accentMuted,
+  });
+
+  final Color primary;
+  final Color accentMuted;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final Rect bounds = Offset.zero & size;
+    final Paint paint = Paint()
+      ..shader = LinearGradient(
+        begin: Alignment.centerLeft,
+        end: Alignment.centerRight,
+        colors: <Color>[
+          primary,
+          accentMuted,
+          const Color(0x00000000),
+        ],
+        stops: const <double>[0.0, 0.55, 1.0],
+      ).createShader(bounds);
+    canvas.drawRect(bounds, paint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _MiniPlayerAmbientPainter oldDelegate) {
+    return oldDelegate.primary != primary ||
+        oldDelegate.accentMuted != accentMuted;
   }
 }

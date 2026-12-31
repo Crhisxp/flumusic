@@ -1,6 +1,8 @@
 import 'dart:async';
 
 // ignore: deprecated_member_use
+import 'package:flutter/cupertino.dart' show CupertinoIcons;
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
 import '../src/rust/third_party/flumusic_core/domain/types.dart';
@@ -210,7 +212,7 @@ class _ArtistScreenState extends State<ArtistScreen> {
             ),
             const Expanded(
               child: FlumusicEmptyState(
-                icon: Icons.person_outline_rounded,
+                icon: CupertinoIcons.person,
                 title: 'Sin contenido disponible',
                 subtitle: 'No se encontraron canciones ni álbumes para este artista.',
               ),
@@ -246,7 +248,7 @@ class _ArtistScreenState extends State<ArtistScreen> {
               const SliverFillRemaining(
                 hasScrollBody: false,
                 child: FlumusicEmptyState(
-                  icon: Icons.person_outline_rounded,
+                  icon: CupertinoIcons.person,
                   title: 'Sin contenido disponible',
                   subtitle:
                       'No se encontraron canciones ni álbumes para este artista.',
@@ -375,8 +377,8 @@ class _ArtistHeader extends StatelessWidget {
                       begin: Alignment.topCenter,
                       end: Alignment.bottomCenter,
                       colors: <Color>[
-                        Color(0x550B0B0F),
-                        Color(0xAA0B0B0F),
+                        FlumusicColors.bannerScrimTop,
+                        FlumusicColors.bannerScrimMid,
                         FlumusicColors.obsidian,
                       ],
                       stops: <double>[0.0, 0.55, 1.0],
@@ -412,7 +414,7 @@ class _ArtistHeader extends StatelessWidget {
                     tooltip: 'Atrás',
                     padding: EdgeInsets.zero,
                     icon: const Icon(
-                      Icons.arrow_back_rounded,
+                      CupertinoIcons.chevron_back,
                       color: FlumusicColors.onSurface,
                       size: 22.0,
                     ),
@@ -451,7 +453,7 @@ class _ArtistHeader extends StatelessWidget {
                   ),
                   shape: const StadiumBorder(),
                 ),
-                icon: const Icon(Icons.play_arrow_rounded, size: 22.0),
+                icon: const Icon(CupertinoIcons.play_fill, size: 22.0),
                 label: const Text('Reproducir todo'),
               ),
             ],
@@ -473,8 +475,8 @@ class _BannerFallback extends StatelessWidget {
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
           colors: <Color>[
-            Color(0xFF281924),
-            Color(0xFF14141A),
+            FlumusicColors.artistBannerFallback,
+            FlumusicColors.surfaceContainerLow,
             FlumusicColors.obsidian,
           ],
         ),
@@ -522,7 +524,7 @@ class _AvatarFallback extends StatelessWidget {
   Widget build(BuildContext context) {
     return const Center(
       child: Icon(
-        Icons.person_rounded,
+        CupertinoIcons.person_fill,
         size: 36.0,
         color: FlumusicColors.onSurfaceVariant,
       ),
@@ -581,7 +583,7 @@ class _ArtistTrackRow extends StatelessWidget {
                 url: track.artworkUrl,
                 size: 48.0,
                 borderRadius: FlumusicRadius.sm,
-                fallbackIcon: Icons.music_note_rounded,
+                fallbackIcon: CupertinoIcons.music_note,
               ),
               const SizedBox(width: FlumusicSpacing.md),
               Expanded(
@@ -640,7 +642,7 @@ class _AlbumCard extends StatelessWidget {
             url: album.artworkUrl,
             size: 140.0,
             borderRadius: FlumusicRadius.base,
-            fallbackIcon: Icons.album_rounded,
+            fallbackIcon: CupertinoIcons.music_albums_fill,
           ),
           const SizedBox(height: FlumusicSpacing.sm),
           Text(
@@ -789,7 +791,7 @@ class _VideoFallback extends StatelessWidget {
       color: FlumusicColors.surfaceContainer,
       alignment: Alignment.center,
       child: const Icon(
-        Icons.play_circle_outline_rounded,
+        CupertinoIcons.play_circle,
         color: FlumusicColors.onSurfaceVariant,
         size: 24.0,
       ),

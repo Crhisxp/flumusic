@@ -1,7 +1,8 @@
 pub mod sqlite;
 
 use crate::domain::{
-    LyricsLine, LyricsPayload, LyricsSource, PlaybackError, Playlist, Track, TrackId,
+    AppPreferences, AudioQueue, CacheClearScope, DownloadedTrackInfo, LyricsLine, LyricsPayload,
+    LyricsSource, PlaybackError, Playlist, QueueSnapshot, StorageStats, Track, TrackId,
 };
 
 pub use sqlite::SqliteMetadataStore;
@@ -159,6 +160,79 @@ pub trait MetadataSyncProvider: Send + Sync {
         _now_epoch_ms: u64,
     ) -> Result<Option<String>, PlaybackError> {
         Ok(None)
+    }
+
+    // Persisted application preferences (Patch 5 Settings contract)
+    fn load_app_preferences(&self) -> Result<AppPreferences, PlaybackError> {
+        Ok(AppPreferences::default())
+    }
+    fn save_app_preferences(&self, prefs: &AppPreferences) -> Result<AppPreferences, PlaybackError> {
+        Ok(prefs.sanitized())
+    }
+
+    // Persistent playback queue + separated scalar position_ms
+    fn save_queue_snapshot(
+        &self,
+        _queue: &AudioQueue,
+        _position_ms: u64,
+        _now_epoch_ms: u64,
+    ) -> Result<(), PlaybackError> {
+        Ok(())
+    }
+    fn update_queue_position_ms(
+        &self,
+        _position_ms: u64,
+        _now_epoch_ms: u64,
+    ) -> Result<(), PlaybackError> {
+        Ok(())
+    }
+    fn load_queue_snapshot(&self) -> Result<Option<QueueSnapshot>, PlaybackError> {
+        Ok(None)
+    }
+
+    // Storage stats and scoped cache clearing
+    fn get_storage_stats(&self) -> Result<StorageStats, PlaybackError> {
+        Ok(StorageStats {
+            lyrics_entries: 0,
+            artwork_entries: 0,
+            home_feed_entries: 0,
+            downloaded_tracks: 0,
+            downloads_bytes: 0,
+            database_bytes: 0,
+        })
+    }
+    fn clear_cache(&self, _scope: CacheClearScope) -> Result<u64, PlaybackError> {
+        Ok(0)
+    }
+
+    // Offline downloads + Smart Auto-Download metadata
+    fn upsert_download(&self, _info: &DownloadedTrackInfo) -> Result<(), PlaybackError> {
+        Ok(())
+    }
+    fn get_download(
+        &self,
+        _track_id: &TrackId,
+    ) -> Result<Option<DownloadedTrackInfo>, PlaybackError> {
+        Ok(None)
+    }
+    fn list_downloads(&self) -> Result<Vec<DownloadedTrackInfo>, PlaybackError> {
+        Ok(Vec::new())
+    }
+    fn delete_download(&self, _track_id: &TrackId) -> Result<Option<String>, PlaybackError> {
+        Ok(None)
+    }
+    fn touch_download_last_played(
+        &self,
+        _track_id: &TrackId,
+        _now_epoch_ms: u64,
+    ) -> Result<(), PlaybackError> {
+        Ok(())
+    }
+    fn list_most_played_tracks(&self, _limit: usize) -> Result<Vec<(Track, u64)>, PlaybackError> {
+        Ok(Vec::new())
+    }
+    fn list_auto_downloads_lru(&self) -> Result<Vec<DownloadedTrackInfo>, PlaybackError> {
+        Ok(Vec::new())
     }
 }
 

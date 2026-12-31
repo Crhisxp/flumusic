@@ -7,7 +7,7 @@ import '../../../frb_generated.dart';
 import 'error.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `hash`, `hash`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `hash`, `hash`
 
 class AlbumDetail {
   final String browseId;
@@ -89,6 +89,59 @@ class AlbumSearchItem {
           year == other.year &&
           artworkUrl == other.artworkUrl &&
           isSingle == other.isSingle;
+}
+
+/// Persisted backend audio, lyrics, cache, and offline download preferences.
+class AppPreferences {
+  final AudioQuality audioQualityWifi;
+  final AudioQuality audioQualityCellular;
+  final bool autoplayEnabled;
+  final List<String> lyricsProviderOrder;
+  final int audioCacheLimitMb;
+  final bool offlineOnlyMode;
+  final bool smartDownloadEnabled;
+  final bool smartDownloadWifiOnly;
+  final int smartDownloadLimitMb;
+
+  const AppPreferences({
+    required this.audioQualityWifi,
+    required this.audioQualityCellular,
+    required this.autoplayEnabled,
+    required this.lyricsProviderOrder,
+    required this.audioCacheLimitMb,
+    required this.offlineOnlyMode,
+    required this.smartDownloadEnabled,
+    required this.smartDownloadWifiOnly,
+    required this.smartDownloadLimitMb,
+  });
+
+  @override
+  int get hashCode =>
+      audioQualityWifi.hashCode ^
+      audioQualityCellular.hashCode ^
+      autoplayEnabled.hashCode ^
+      const DeepCollectionEquality().hash(lyricsProviderOrder) ^
+      audioCacheLimitMb.hashCode ^
+      offlineOnlyMode.hashCode ^
+      smartDownloadEnabled.hashCode ^
+      smartDownloadWifiOnly.hashCode ^
+      smartDownloadLimitMb.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is AppPreferences &&
+          runtimeType == other.runtimeType &&
+          audioQualityWifi == other.audioQualityWifi &&
+          audioQualityCellular == other.audioQualityCellular &&
+          autoplayEnabled == other.autoplayEnabled &&
+          const DeepCollectionEquality()
+              .equals(lyricsProviderOrder, other.lyricsProviderOrder) &&
+          audioCacheLimitMb == other.audioCacheLimitMb &&
+          offlineOnlyMode == other.offlineOnlyMode &&
+          smartDownloadEnabled == other.smartDownloadEnabled &&
+          smartDownloadWifiOnly == other.smartDownloadWifiOnly &&
+          smartDownloadLimitMb == other.smartDownloadLimitMb;
 }
 
 class ArtistAlbum {
@@ -250,6 +303,74 @@ class AudioQueue {
           shuffleEnabled == other.shuffleEnabled &&
           const DeepCollectionEquality()
               .equals(shuffleOrder, other.shuffleOrder);
+}
+
+/// Cache scope accepted by `clear_cache`.
+enum CacheClearScope {
+  all,
+  lyrics,
+  artwork,
+  homeFeed,
+  streamUrls,
+  downloads,
+  ;
+}
+
+/// Lifecycle state of an offline track download.
+enum DownloadStatus {
+  available,
+  downloading,
+  downloaded,
+  failed,
+  ;
+}
+
+/// Metadata and local file reference for a downloaded (or downloading) track.
+class DownloadedTrackInfo {
+  final Track track;
+  final DownloadStatus status;
+  final int progressPercent;
+  final String? filePath;
+  final BigInt sizeBytes;
+  final bool isAutoDownload;
+  final BigInt downloadedAtEpochMs;
+  final BigInt lastPlayedAtEpochMs;
+
+  const DownloadedTrackInfo({
+    required this.track,
+    required this.status,
+    required this.progressPercent,
+    this.filePath,
+    required this.sizeBytes,
+    required this.isAutoDownload,
+    required this.downloadedAtEpochMs,
+    required this.lastPlayedAtEpochMs,
+  });
+
+  @override
+  int get hashCode =>
+      track.hashCode ^
+      status.hashCode ^
+      progressPercent.hashCode ^
+      filePath.hashCode ^
+      sizeBytes.hashCode ^
+      isAutoDownload.hashCode ^
+      downloadedAtEpochMs.hashCode ^
+      lastPlayedAtEpochMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DownloadedTrackInfo &&
+          runtimeType == other.runtimeType &&
+          track == other.track &&
+          status == other.status &&
+          progressPercent == other.progressPercent &&
+          filePath == other.filePath &&
+          sizeBytes == other.sizeBytes &&
+          isAutoDownload == other.isAutoDownload &&
+          downloadedAtEpochMs == other.downloadedAtEpochMs &&
+          lastPlayedAtEpochMs == other.lastPlayedAtEpochMs;
 }
 
 class GenreBrowseResult {
@@ -757,6 +878,32 @@ enum ProviderId {
   ;
 }
 
+/// Persisted playback queue snapshot with separated scalar `position_ms`.
+class QueueSnapshot {
+  final AudioQueue queue;
+  final BigInt positionMs;
+  final BigInt updatedAtEpochMs;
+
+  const QueueSnapshot({
+    required this.queue,
+    required this.positionMs,
+    required this.updatedAtEpochMs,
+  });
+
+  @override
+  int get hashCode =>
+      queue.hashCode ^ positionMs.hashCode ^ updatedAtEpochMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is QueueSnapshot &&
+          runtimeType == other.runtimeType &&
+          queue == other.queue &&
+          positionMs == other.positionMs &&
+          updatedAtEpochMs == other.updatedAtEpochMs;
+}
+
 enum RepeatMode {
   off,
   one,
@@ -780,6 +927,10 @@ class ResolvedStreamSource {
   final BigInt? expiresAtEpochMs;
   final String? winningClient;
 
+  /// Effective IP family mode used to resolve the stream (`"auto"` or `"force_ipv4"`),
+  /// preserved across FFI so native players avoid IPv4/IPv6 `googlevideo.com` 403 mismatches.
+  final String ipMode;
+
   const ResolvedStreamSource({
     required this.trackId,
     required this.url,
@@ -793,6 +944,7 @@ class ResolvedStreamSource {
     required this.durationMs,
     this.expiresAtEpochMs,
     this.winningClient,
+    required this.ipMode,
   });
 
   @override
@@ -808,7 +960,8 @@ class ResolvedStreamSource {
       channels.hashCode ^
       durationMs.hashCode ^
       expiresAtEpochMs.hashCode ^
-      winningClient.hashCode;
+      winningClient.hashCode ^
+      ipMode.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -826,7 +979,8 @@ class ResolvedStreamSource {
           channels == other.channels &&
           durationMs == other.durationMs &&
           expiresAtEpochMs == other.expiresAtEpochMs &&
-          winningClient == other.winningClient;
+          winningClient == other.winningClient &&
+          ipMode == other.ipMode;
 }
 
 class SearchResult {
@@ -854,6 +1008,80 @@ class SearchResult {
           const DeepCollectionEquality().equals(tracks, other.tracks) &&
           const DeepCollectionEquality().equals(artists, other.artists) &&
           const DeepCollectionEquality().equals(albums, other.albums);
+}
+
+/// Actionable plan computed for frequency-based smart auto-downloads and LRU eviction.
+class SmartDownloadPlan {
+  final List<Track> candidatesToDownload;
+  final List<TrackId> trackIdsToEvict;
+  final BigInt autoDownloadBytes;
+  final BigInt limitBytes;
+
+  const SmartDownloadPlan({
+    required this.candidatesToDownload,
+    required this.trackIdsToEvict,
+    required this.autoDownloadBytes,
+    required this.limitBytes,
+  });
+
+  @override
+  int get hashCode =>
+      const DeepCollectionEquality().hash(candidatesToDownload) ^
+      const DeepCollectionEquality().hash(trackIdsToEvict) ^
+      autoDownloadBytes.hashCode ^
+      limitBytes.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SmartDownloadPlan &&
+          runtimeType == other.runtimeType &&
+          const DeepCollectionEquality()
+              .equals(candidatesToDownload, other.candidatesToDownload) &&
+          const DeepCollectionEquality()
+              .equals(trackIdsToEvict, other.trackIdsToEvict) &&
+          autoDownloadBytes == other.autoDownloadBytes &&
+          limitBytes == other.limitBytes;
+}
+
+/// Real local cache and offline storage telemetry reported to Settings.
+class StorageStats {
+  final BigInt lyricsEntries;
+  final BigInt artworkEntries;
+  final BigInt homeFeedEntries;
+  final BigInt downloadedTracks;
+  final BigInt downloadsBytes;
+  final BigInt databaseBytes;
+
+  const StorageStats({
+    required this.lyricsEntries,
+    required this.artworkEntries,
+    required this.homeFeedEntries,
+    required this.downloadedTracks,
+    required this.downloadsBytes,
+    required this.databaseBytes,
+  });
+
+  @override
+  int get hashCode =>
+      lyricsEntries.hashCode ^
+      artworkEntries.hashCode ^
+      homeFeedEntries.hashCode ^
+      downloadedTracks.hashCode ^
+      downloadsBytes.hashCode ^
+      databaseBytes.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is StorageStats &&
+          runtimeType == other.runtimeType &&
+          lyricsEntries == other.lyricsEntries &&
+          artworkEntries == other.artworkEntries &&
+          homeFeedEntries == other.homeFeedEntries &&
+          downloadedTracks == other.downloadedTracks &&
+          downloadsBytes == other.downloadsBytes &&
+          databaseBytes == other.databaseBytes;
 }
 
 class StreamSource {

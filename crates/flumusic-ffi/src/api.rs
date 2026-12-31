@@ -1,14 +1,21 @@
+use std::io::Write;
+use std::path::Path;
+use std::sync::{Mutex, OnceLock};
+
 use flumusic_core::domain::{
-    AlbumDetail, ArtistDetail, AudioQueue, GenreBrowseResult, HomeFeed, LyricsLine, LyricsPayload,
-    LyricsSource, MusicGenreCategory, MusicSearchFilter, MusicSearchResult, PlaybackError,
-    PlaybackMediaMode, PlaybackState, Playlist, PlaylistImportReport, ProviderId, RepeatMode,
-    ResolvedStreamSource, SearchResult, StreamSource, Track, TrackCounterpart, TrackId,
+    AlbumDetail, AppPreferences, ArtistDetail, AudioCodec, AudioQuality, AudioQueue,
+    CacheClearScope, DownloadStatus, DownloadedTrackInfo, GenreBrowseResult, HomeFeed, LyricsLine,
+    LyricsPayload, LyricsSource, MusicGenreCategory, MusicSearchFilter, MusicSearchResult,
+    PlaybackError, PlaybackErrorDto, PlaybackMediaMode, PlaybackState, Playlist,
+    PlaylistImportReport, ProviderId, QueueSnapshot, RepeatMode, ResolvedStreamSource,
+    SearchResult, SmartDownloadPlan, StorageStats, StreamSource, Track, TrackCounterpart, TrackId,
     YouTubeAuthStatus,
 };
 use flumusic_core::logging;
 use flumusic_core::providers::{
-    upgrade_autoplay_candidates_to_atv, AlbumArtworkResolver, ArtistDetailResolver,
-    MusicSearchResolver, PublicPlaylistImporter,
+    is_internal_stream_header, stream_ip_mode, upgrade_autoplay_candidates_to_atv,
+    AlbumArtworkResolver, ArtistDetailResolver, HttpRequest, MusicSearchResolver,
+    PublicPlaylistImporter,
 };
 
 use crate::frb_generated::StreamSink;
@@ -16,16 +23,61 @@ use crate::runtime::{
     wall_clock_epoch_ms, with_runtime_result, FfiRuntime, FrbStateSink, RuntimeHandle,
 };
 
+fn last_error_slot() -> &'static Mutex<Option<PlaybackErrorDto>> {
+    static SLOT: OnceLock<Mutex<Option<PlaybackErrorDto>>> = OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(None))
+}
+
+fn record_last_error_dto(dto: Option<PlaybackErrorDto>) {
+    let mut guard = last_error_slot()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *guard = dto;
+}
+
 fn observe_api<T>(op: &str, res: Result<T, PlaybackError>) -> Result<T, PlaybackError> {
     crate::logger::ensure_initialized();
     if let Err(ref err) = res {
+        let dto = err.to_dto();
+        record_last_error_dto(Some(dto.clone()));
         logging::error(&format!(
-            "api::{op} PlaybackError variant={} detail={}",
+            "api::{op} PlaybackError variant={} code={:?} detail={}",
             logging::playback_error_variant(err),
+            dto.code,
             logging::redact_sensitive_text(&err.to_string()),
         ));
     }
     res
+}
+
+/// Converts an opaque [`PlaybackError`] into a transparent, redacted-safe [`PlaybackErrorDto`]
+/// (`LoginRequired`, `PremiumRequired`, `AgeRestricted`, `GeoBlocked`, `BotCheck`, `RateLimited`,
+/// `StreamExpired`, `NetworkUnavailable`, etc.) without collapsing into a generic error.
+#[flutter_rust_bridge::frb(sync)]
+pub fn describe_playback_error(error: &PlaybackError) -> PlaybackErrorDto {
+    let mut dto = error.to_dto();
+    dto.message = logging::redact_sensitive_text(&dto.message);
+    dto
+}
+
+/// Returns the most recent typed [`PlaybackErrorDto`] recorded by the FFI runtime, if any.
+#[flutter_rust_bridge::frb(sync)]
+pub fn last_playback_error_info() -> Option<PlaybackErrorDto> {
+    last_error_slot()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+}
+
+/// Updates the active `(hl, gl)` content locale propagated to InnerTube `/player` and `/search`.
+pub fn set_content_locale(language_code: String, country_code: String) -> Result<(), PlaybackError> {
+    observe_api(
+        "set_content_locale",
+        with_runtime_result(|rt| {
+            rt.set_content_locale(&language_code, &country_code);
+            Ok(())
+        }),
+    )
 }
 
 /// Initializes the global runtime with an on-disk SQLite database and default providers.
@@ -150,19 +202,22 @@ pub fn fetch_artist_detail(
 }
 
 /// Searches YouTube Music (`WEB_REMIX`) with filters (`All`, `Songs`, `Artists`, `Albums`, `Videos`)
-/// without holding the runtime mutex across network I/O.
+/// using the runtime's persistent search cache, dynamic `(hl, gl)` locale, and active
+/// `SAPISIDHASH` session cookies without holding the runtime mutex across network I/O.
 pub fn search_music(
     query: String,
     filter: MusicSearchFilter,
 ) -> Result<MusicSearchResult, PlaybackError> {
     crate::logger::ensure_initialized();
-    let (http, audio_source, limiter) = observe_api(
+    let (resolver, auth, limiter) = observe_api(
         "search_music",
-        with_runtime_result(FfiRuntime::music_search_handles),
+        with_runtime_result(FfiRuntime::music_search_session_handles),
     )?;
     let _permit = limiter.acquire();
-    let resolver = MusicSearchResolver::new(http, audio_source);
-    observe_api("search_music", resolver.search_music(&query, filter))
+    observe_api(
+        "search_music",
+        resolver.search_music_with_auth(&query, filter, auth.as_ref()),
+    )
 }
 
 /// Fetches album or playlist metadata and ordered track list via InnerTube `WEB_REMIX` `/browse`
@@ -450,17 +505,69 @@ pub fn play_track(track: Track) -> Result<PlaybackState, PlaybackError> {
 /// Resolves a playable media stream and clean HTTP headers for platform-native players
 /// (e.g. Android Media3/ExoPlayer) without starting the local Symphonia/AAudio playback worker.
 ///
-/// Releases the global runtime mutex before performing any network I/O.
+/// Checks local downloaded files first (offline-first precedence) and releases the global
+/// runtime mutex before performing any network I/O.
 pub fn resolve_stream_source(
     track_id: TrackId,
     mode: PlaybackMediaMode,
     exclude_clients: Vec<String>,
 ) -> Result<ResolvedStreamSource, PlaybackError> {
     crate::logger::ensure_initialized();
+    let (offline_download, offline_only) = observe_api(
+        "resolve_stream_source",
+        with_runtime_result(|rt| rt.offline_download_lookup(&track_id)),
+    )?;
     let (provider, duration_ms) = observe_api(
         "resolve_stream_source",
         with_runtime_result(|rt| rt.resolve_stream_handles(&track_id)),
     )?;
+
+    if let Some(info) = offline_download {
+        if info.status == DownloadStatus::Downloaded {
+            if let Some(path) = info.file_path.as_deref() {
+                if Path::new(path).is_file() {
+                    let is_webm = path.ends_with(".webm") || path.ends_with(".opus");
+                    let codec = if is_webm {
+                        AudioCodec::Opus
+                    } else {
+                        AudioCodec::Aac
+                    };
+                    let mime_type = if is_webm { "audio/webm" } else { "audio/mp4" };
+                    let effective_duration = if duration_ms > 0 {
+                        duration_ms
+                    } else {
+                        info.track.duration_ms
+                    };
+                    return Ok(ResolvedStreamSource {
+                        track_id,
+                        url: path.to_string(),
+                        mime_type: mime_type.to_string(),
+                        headers: Vec::new(),
+                        codec,
+                        quality: AudioQuality::High,
+                        bitrate_kbps: 160,
+                        sample_rate_hz: if is_webm { 48_000 } else { 44_100 },
+                        channels: 2,
+                        duration_ms: effective_duration,
+                        expires_at_epoch_ms: None,
+                        winning_client: Some("OFFLINE_LOCAL".to_string()),
+                        ip_mode: "auto".to_string(),
+                    });
+                }
+            }
+        }
+    }
+
+    if offline_only {
+        return observe_api(
+            "resolve_stream_source",
+            Err(PlaybackError::NetworkUnavailable {
+                detail: "Offline-only mode is enabled and this track is not downloaded".to_string(),
+                recoverable: true,
+            }),
+        );
+    }
+
     logging::info(&format!(
         "resolve_stream_source mode={mode:?} excluded_count={}",
         exclude_clients.len()
@@ -471,15 +578,380 @@ pub fn resolve_stream_source(
         .map(str::trim)
         .filter(|client| !client.is_empty())
         .collect();
-    let source = if excluded_refs.is_empty() {
-        provider.resolve_stream(&track_id)
-    } else {
-        provider.resolve_stream_excluding(&track_id, &excluded_refs)
-    };
+    let source = provider.resolve_stream_native(&track_id, &excluded_refs);
     observe_api(
         "resolve_stream_source",
         source.map(|resolved| ResolvedStreamSource::from_stream_source(resolved, duration_ms)),
     )
+}
+
+/// Returns persisted application preferences (`AppPreferences`).
+pub fn get_app_preferences() -> Result<AppPreferences, PlaybackError> {
+    observe_api(
+        "get_app_preferences",
+        with_runtime_result(FfiRuntime::get_app_preferences),
+    )
+}
+
+/// Validates, persists, and applies updated [`AppPreferences`].
+pub fn set_app_preferences(prefs: AppPreferences) -> Result<AppPreferences, PlaybackError> {
+    observe_api(
+        "set_app_preferences",
+        with_runtime_result(|rt| rt.set_app_preferences(&prefs)),
+    )
+}
+
+/// Persists the current queue and scalar `position_ms` snapshot to SQLite.
+pub fn save_queue_snapshot(position_ms: u64) -> Result<(), PlaybackError> {
+    let now = wall_clock_epoch_ms();
+    observe_api(
+        "save_queue_snapshot",
+        with_runtime_result(|rt| rt.save_queue_snapshot(position_ms, now)),
+    )
+}
+
+/// Updates only the scalar `position_ms` column of the persisted queue snapshot.
+pub fn update_queue_position_ms(position_ms: u64) -> Result<(), PlaybackError> {
+    let now = wall_clock_epoch_ms();
+    observe_api(
+        "update_queue_position_ms",
+        with_runtime_result(|rt| rt.update_queue_position_ms(position_ms, now)),
+    )
+}
+
+/// Restores the last persisted queue snapshot from SQLite, if any.
+pub fn restore_queue_snapshot() -> Result<Option<QueueSnapshot>, PlaybackError> {
+    observe_api(
+        "restore_queue_snapshot",
+        with_runtime_result(FfiRuntime::restore_queue_snapshot),
+    )
+}
+
+/// Returns real local cache and download storage statistics.
+pub fn get_storage_stats() -> Result<StorageStats, PlaybackError> {
+    observe_api(
+        "get_storage_stats",
+        with_runtime_result(FfiRuntime::get_storage_stats),
+    )
+}
+
+/// Clears cached entries for the requested [`CacheClearScope`].
+pub fn clear_cache(scope: CacheClearScope) -> Result<u64, PlaybackError> {
+    observe_api(
+        "clear_cache",
+        with_runtime_result(|rt| rt.clear_cache(scope)),
+    )
+}
+
+/// Exports the bounded in-memory redacted diagnostic log without cookies, tokens, or signed URLs.
+pub fn export_redacted_diagnostics() -> String {
+    crate::logger::ensure_initialized();
+    logging::export_redacted_diagnostics()
+}
+
+/// Downloads a track atomically (`.part` -> rename) in bounded 512 KiB chunks for offline playback.
+pub fn download_track_offline(
+    track: Track,
+    is_auto_download: bool,
+) -> Result<DownloadedTrackInfo, PlaybackError> {
+    crate::logger::ensure_initialized();
+    let (http, provider, store, downloads_dir, cancelled_set) = observe_api(
+        "download_track_offline",
+        with_runtime_result(FfiRuntime::download_handles),
+    )?;
+
+    // Clear any prior cancellation marker for this track.
+    {
+        let mut guard = cancelled_set
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.remove(&track.id.external_id);
+    }
+
+    let now_ms = wall_clock_epoch_ms();
+    let mut info = DownloadedTrackInfo {
+        track: track.clone(),
+        status: DownloadStatus::Downloading,
+        progress_percent: 0,
+        file_path: None,
+        size_bytes: 0,
+        is_auto_download,
+        downloaded_at_epoch_ms: now_ms,
+        last_played_at_epoch_ms: now_ms,
+    };
+    observe_api("download_track_offline", store.upsert_download(&info))?;
+
+    let source = match provider.resolve_stream_native(&track.id, &[]) {
+        Ok(src) => src,
+        Err(err) => {
+            info.status = DownloadStatus::Failed;
+            let _ = store.upsert_download(&info);
+            return observe_api("download_track_offline", Err(err));
+        }
+    };
+
+    if let Err(err) = std::fs::create_dir_all(&downloads_dir) {
+        info.status = DownloadStatus::Failed;
+        let _ = store.upsert_download(&info);
+        return observe_api(
+            "download_track_offline",
+            Err(PlaybackError::StorageFailure {
+                operation: "create_downloads_dir".to_string(),
+                detail: err.to_string(),
+                recoverable: true,
+            }),
+        );
+    }
+
+    let safe_id: String = track
+        .id
+        .external_id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .take(64)
+        .collect();
+    let ext = match source.codec {
+        AudioCodec::Opus => "webm",
+        AudioCodec::Mp3 => "mp3",
+        AudioCodec::Flac => "flac",
+        _ => "m4a",
+    };
+    let final_path = downloads_dir.join(format!("{safe_id}.{ext}"));
+    let part_path = downloads_dir.join(format!("{safe_id}.{ext}.part"));
+
+    let mut file = match std::fs::File::create(&part_path) {
+        Ok(f) => f,
+        Err(err) => {
+            info.status = DownloadStatus::Failed;
+            let _ = store.upsert_download(&info);
+            return observe_api(
+                "download_track_offline",
+                Err(PlaybackError::StorageFailure {
+                    operation: "create_download_part".to_string(),
+                    detail: err.to_string(),
+                    recoverable: true,
+                }),
+            );
+        }
+    };
+
+    const CHUNK_SIZE: u64 = 512 * 1024;
+    let ip_mode = stream_ip_mode(&source);
+    let mut offset: u64 = 0;
+    let mut total_size: Option<u64> = parse_clen_from_url(&source.uri);
+    let mut last_reported_pct: u8 = 0;
+
+    loop {
+        let is_cancelled = cancelled_set
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .contains(&track.id.external_id);
+        if is_cancelled {
+            drop(file);
+            let _ = std::fs::remove_file(&part_path);
+            let _ = store.delete_download(&track.id);
+            return observe_api(
+                "download_track_offline",
+                Err(PlaybackError::SourceResolutionFailed {
+                    provider: ProviderId::YouTube,
+                    detail: "offline download cancelled".to_string(),
+                    recoverable: true,
+                }),
+            );
+        }
+
+        let range_end = match total_size {
+            Some(total) if offset >= total => break,
+            Some(total) => (offset + CHUNK_SIZE).min(total).saturating_sub(1),
+            None => offset + CHUNK_SIZE - 1,
+        };
+
+        let mut req = HttpRequest::get(&source.uri)
+            .with_ip_mode(ip_mode)
+            .with_header("Range", format!("bytes={offset}-{range_end}"));
+        for (k, v) in &source.headers {
+            if !is_internal_stream_header(k) {
+                req = req.with_header(k, v);
+            }
+        }
+
+        let resp = match http.get_bytes(&req) {
+            Ok(r) => r,
+            Err(err) => {
+                drop(file);
+                let _ = std::fs::remove_file(&part_path);
+                info.status = DownloadStatus::Failed;
+                let _ = store.upsert_download(&info);
+                return observe_api("download_track_offline", Err(err));
+            }
+        };
+
+        if resp.status == 416 {
+            break;
+        }
+        if !matches!(resp.status, 200 | 206) {
+            drop(file);
+            let _ = std::fs::remove_file(&part_path);
+            info.status = DownloadStatus::Failed;
+            let _ = store.upsert_download(&info);
+            return observe_api(
+                "download_track_offline",
+                Err(PlaybackError::SourceResolutionFailed {
+                    provider: ProviderId::YouTube,
+                    detail: format!("offline download HTTP {}", resp.status),
+                    recoverable: true,
+                }),
+            );
+        }
+
+        if total_size.is_none() {
+            if let Some(cr) = resp.header("content-range") {
+                if let Some((_, total_str)) = cr.rsplit_once('/') {
+                    if let Ok(parsed) = total_str.trim().parse::<u64>() {
+                        total_size = Some(parsed);
+                    }
+                }
+            }
+        }
+
+        if let Err(err) = file.write_all(&resp.body) {
+            drop(file);
+            let _ = std::fs::remove_file(&part_path);
+            info.status = DownloadStatus::Failed;
+            let _ = store.upsert_download(&info);
+            return observe_api(
+                "download_track_offline",
+                Err(PlaybackError::StorageFailure {
+                    operation: "write_download_chunk".to_string(),
+                    detail: err.to_string(),
+                    recoverable: true,
+                }),
+            );
+        }
+
+        let received = resp.body.len() as u64;
+        offset = offset.saturating_add(received);
+
+        if let Some(total) = total_size.filter(|&t| t > 0) {
+            let pct = ((offset.saturating_mul(100)) / total).min(99) as u8;
+            if pct >= last_reported_pct.saturating_add(10) {
+                last_reported_pct = pct;
+                info.progress_percent = pct;
+                info.size_bytes = offset;
+                let _ = store.upsert_download(&info);
+            }
+        }
+
+        if resp.status == 200 || received == 0 || (total_size.is_none() && received < CHUNK_SIZE) {
+            break;
+        }
+    }
+
+    drop(file);
+    if let Err(err) = std::fs::rename(&part_path, &final_path) {
+        let _ = std::fs::remove_file(&part_path);
+        info.status = DownloadStatus::Failed;
+        let _ = store.upsert_download(&info);
+        return observe_api(
+            "download_track_offline",
+            Err(PlaybackError::StorageFailure {
+                operation: "finalize_download".to_string(),
+                detail: err.to_string(),
+                recoverable: true,
+            }),
+        );
+    }
+
+    info.status = DownloadStatus::Downloaded;
+    info.progress_percent = 100;
+    info.file_path = Some(final_path.to_string_lossy().into_owned());
+    info.size_bytes = offset;
+    info.downloaded_at_epoch_ms = wall_clock_epoch_ms();
+    info.last_played_at_epoch_ms = info.downloaded_at_epoch_ms;
+    observe_api("download_track_offline", store.upsert_download(&info))?;
+    Ok(info)
+}
+
+fn parse_clen_from_url(url: &str) -> Option<u64> {
+    let (_, query) = url.split_once('?')?;
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == "clen" {
+                return v.trim().parse::<u64>().ok().filter(|&n| n > 0);
+            }
+        }
+    }
+    None
+}
+
+/// Cancels an active offline download for `track_id`.
+pub fn cancel_track_download(track_id: TrackId) -> Result<bool, PlaybackError> {
+    observe_api(
+        "cancel_track_download",
+        with_runtime_result(|rt| Ok(rt.cancel_track_download(&track_id))),
+    )
+}
+
+/// Deletes a downloaded track from local storage and SQLite metadata.
+pub fn delete_downloaded_track(track_id: TrackId) -> Result<bool, PlaybackError> {
+    observe_api(
+        "delete_downloaded_track",
+        with_runtime_result(|rt| rt.delete_downloaded_track(&track_id)),
+    )
+}
+
+/// Lists all offline downloads tracked in SQLite.
+pub fn list_downloaded_tracks() -> Result<Vec<DownloadedTrackInfo>, PlaybackError> {
+    observe_api(
+        "list_downloaded_tracks",
+        with_runtime_result(FfiRuntime::list_downloaded_tracks),
+    )
+}
+
+/// Plans frequency-based smart auto-downloads and LRU evictions under `smart_download_limit_mb`.
+pub fn plan_smart_downloads() -> Result<SmartDownloadPlan, PlaybackError> {
+    observe_api(
+        "plan_smart_downloads",
+        with_runtime_result(FfiRuntime::plan_smart_downloads),
+    )
+}
+
+/// Evicts least-recently-played auto-downloaded tracks exceeding `smart_download_limit_mb`.
+pub fn apply_smart_download_eviction() -> Result<u64, PlaybackError> {
+    observe_api(
+        "apply_smart_download_eviction",
+        with_runtime_result(FfiRuntime::apply_smart_download_eviction),
+    )
+}
+
+/// Non-disruptively pre-resolves and caches the native stream URL for the next queued track (`N+1`)
+/// without cancelling the active track or holding the global runtime mutex across network I/O.
+pub fn prefetch_stream_source(track_id: TrackId) -> Result<bool, PlaybackError> {
+    crate::logger::ensure_initialized();
+    let (provider, _) = observe_api(
+        "prefetch_stream_source",
+        with_runtime_result(|rt| rt.resolve_stream_handles(&track_id)),
+    )?;
+    observe_api(
+        "prefetch_stream_source",
+        provider.prefetch_stream_native(&track_id),
+    )
+}
+
+/// Cancels any superseded in-flight stream resolutions when the user skips rapidly across tracks
+/// so stale InnerTube cascades abort promptly and release `ResolutionLimiter` slots.
+pub fn cancel_pending_stream_resolutions() -> Result<u64, PlaybackError> {
+    crate::logger::ensure_initialized();
+    let (provider, _) = observe_api(
+        "cancel_pending_stream_resolutions",
+        with_runtime_result(|rt| {
+            rt.resolve_stream_handles(&TrackId {
+                provider: ProviderId::YouTube,
+                external_id: String::new(),
+            })
+        }),
+    )?;
+    Ok(provider.bump_resolution_generation())
 }
 
 /// Replaces the queue with `tracks` starting at `start_index` and starts playback.

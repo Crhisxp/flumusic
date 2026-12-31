@@ -1,5 +1,7 @@
-use std::collections::HashSet;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
@@ -20,9 +22,10 @@ use super::artist::{
     extract_year_from_subtitle, has_explicit_badge, indicates_single_or_ep, is_stats_segment,
     is_videos_section, upgrade_if_square,
 };
+use super::auth::{YouTubeAuthSession, YOUTUBE_MUSIC_ORIGIN};
 use super::innertube::{
-    build_innertube_request, extract_text, parse_duration_text_ms, InnerTubeClient,
-    INNERTUBE_SEARCH_PATH,
+    build_innertube_request, extract_text, normalize_gl, normalize_hl, parse_duration_text_ms,
+    InnerTubeClient, INNERTUBE_SEARCH_PATH,
 };
 use super::radio::{is_blocked_combined_title, YOUTUBE_MUSIC_BASE_URL};
 use super::resilience::rate_limited_error;
@@ -42,6 +45,12 @@ pub const MUSIC_SEARCH_VIDEOS_PARAMS: &str = "EgWKAQIQAWoKEAkQChADEAUQBA%3D%3D";
 
 /// Short connect/read timeout (4 seconds) for YouTube Music search requests.
 pub const DEFAULT_MUSIC_SEARCH_TIMEOUT_MS: u64 = 4_000;
+
+/// Default in-memory TTL (5 minutes) for cached YouTube Music search results.
+pub const DEFAULT_MUSIC_SEARCH_CACHE_TTL_MS: u64 = 5 * 60 * 1_000;
+
+/// Maximum number of search queries retained in the in-memory search cache.
+pub const MAX_MUSIC_SEARCH_CACHE_ENTRIES: usize = 64;
 
 /// Maximum duration delta (ms) accepted when matching a Song <-> Video counterpart.
 pub const COUNTERPART_DURATION_TOLERANCE_MS: u64 = 45_000;
@@ -277,13 +286,25 @@ fn merge_all_and_songs_results(
     finalize_parsed_music_search(merged, MusicSearchFilter::All, Some(query))
 }
 
+struct CachedMusicSearchEntry {
+    result: MusicSearchResult,
+    expires_at_epoch_ms: u64,
+    last_used_seq: u64,
+}
+
 /// Resolves YouTube Music searches (`WEB_REMIX`) with filters, artist avatars,
-/// clean fallback to [`AudioSourceProvider::search`], and Song <-> Video counterpart matching.
+/// optional `SAPISIDHASH` authentication, dynamic `(hl, gl)` locale, bounded in-memory
+/// caching, stale-generation dropping, clean fallback to [`AudioSourceProvider::search`],
+/// and Song <-> Video counterpart matching.
 pub struct MusicSearchResolver {
     http: Arc<dyn HttpClient>,
     audio_source: Arc<dyn AudioSourceProvider>,
     music_base_url: String,
-    locale_override: Option<(String, String)>,
+    locale_override: RwLock<Option<(String, String)>>,
+    cache: Mutex<HashMap<(String, u8, String, String, bool), CachedMusicSearchEntry>>,
+    cache_ttl_ms: u64,
+    cache_seq: AtomicU64,
+    search_generation: AtomicU64,
 }
 
 impl MusicSearchResolver {
@@ -302,18 +323,64 @@ impl MusicSearchResolver {
             http,
             audio_source,
             music_base_url: music_base_url.into().trim_end_matches('/').to_string(),
-            locale_override: None,
+            locale_override: RwLock::new(None),
+            cache: Mutex::new(HashMap::new()),
+            cache_ttl_ms: DEFAULT_MUSIC_SEARCH_CACHE_TTL_MS,
+            cache_seq: AtomicU64::new(1),
+            search_generation: AtomicU64::new(0),
         }
     }
 
-    /// Overrides the `(hl, gl)` locale sent to InnerTube `/search` (primarily for tests).
-    pub fn with_locale(mut self, hl: impl Into<String>, gl: impl Into<String>) -> Self {
-        self.locale_override = Some((hl.into(), gl.into()));
+    /// Overrides the `(hl, gl)` locale sent to InnerTube `/search`.
+    pub fn with_locale(self, hl: impl Into<String>, gl: impl Into<String>) -> Self {
+        self.set_locale(&hl.into(), &gl.into());
         self
+    }
+
+    /// Updates the `(hl, gl)` locale dynamically and invalidates cached results on change.
+    pub fn set_locale(&self, hl: &str, gl: &str) {
+        let normalized = (normalize_hl(hl), normalize_gl(gl));
+        let mut guard = self
+            .locale_override
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.as_ref() != Some(&normalized) {
+            *guard = Some(normalized);
+            drop(guard);
+            self.invalidate_cache();
+        }
+    }
+
+    /// Clears all in-memory cached search results (e.g. after auth cookie or region changes).
+    pub fn invalidate_cache(&self) {
+        let mut guard = self
+            .cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.clear();
+    }
+
+    fn now_epoch_ms() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+            .unwrap_or(0)
+    }
+
+    fn filter_key(filter: MusicSearchFilter) -> u8 {
+        match filter {
+            MusicSearchFilter::All => 0,
+            MusicSearchFilter::Songs => 1,
+            MusicSearchFilter::Artists => 2,
+            MusicSearchFilter::Albums => 3,
+            MusicSearchFilter::Videos => 4,
+        }
     }
 
     fn effective_locale(&self) -> (String, String) {
         self.locale_override
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
             .unwrap_or_else(resolve_search_locale)
     }
@@ -324,9 +391,10 @@ impl MusicSearchResolver {
         filter: MusicSearchFilter,
         hl: &str,
         gl: &str,
+        auth: Option<&YouTubeAuthSession>,
     ) -> Result<ParsedMusicSearch, PlaybackError> {
         let payload = build_music_search_payload_with_locale(query, filter, hl, gl);
-        let request = build_innertube_request(
+        let mut request = build_innertube_request(
             &self.music_base_url,
             INNERTUBE_SEARCH_PATH,
             InnerTubeClient::WebRemix,
@@ -338,6 +406,11 @@ impl MusicSearchResolver {
             DEFAULT_MUSIC_SEARCH_TIMEOUT_MS,
         );
 
+        if let Some(session) = auth {
+            let now_secs = Self::now_epoch_ms() / 1_000;
+            session.apply_headers(&mut request, YOUTUBE_MUSIC_ORIGIN, now_secs);
+        }
+
         let response = self.http.send(&request)?;
         match response.status {
             429 => Err(rate_limited_error(ProviderId::YouTube, &response)),
@@ -346,17 +419,32 @@ impl MusicSearchResolver {
         }
     }
 
-    /// Searches YouTube Music using `WEB_REMIX`, falling back to `audio_source.search`
-    /// in `All` / `Songs` / `Videos` modes when `WEB_REMIX` fails or returns empty.
-    ///
-    /// When `filter == MusicSearchFilter::All`, queries both `All` and `Songs` in parallel,
-    /// merges deduplicated songs prioritized by studio audio (`MUSIC_VIDEO_TYPE_ATV`),
-    /// keeps `videos` separate, and promotes the first official `ATV` track as `top_result`
-    /// whenever the raw `All` top result is a video or non-ATV track (and not an exact artist).
+    /// Searches YouTube Music anonymously using `WEB_REMIX` (delegating to [`Self::search_music_with_auth`]).
     pub fn search_music(
         &self,
         query: &str,
         filter: MusicSearchFilter,
+    ) -> Result<MusicSearchResult, PlaybackError> {
+        self.search_music_with_auth(query, filter, None)
+    }
+
+    /// Searches YouTube Music using `WEB_REMIX` with optional `SAPISIDHASH` authentication,
+    /// bounded in-memory caching, generation tracking, and fallback to `audio_source.search`.
+    pub fn search_music_with_auth(
+        &self,
+        query: &str,
+        filter: MusicSearchFilter,
+        auth: Option<&YouTubeAuthSession>,
+    ) -> Result<MusicSearchResult, PlaybackError> {
+        self.search_music_internal(query, filter, auth, true)
+    }
+
+    fn search_music_internal(
+        &self,
+        query: &str,
+        filter: MusicSearchFilter,
+        auth: Option<&YouTubeAuthSession>,
+        use_cache: bool,
     ) -> Result<MusicSearchResult, PlaybackError> {
         let trimmed = query.trim();
         if trimmed.is_empty() {
@@ -364,27 +452,87 @@ impl MusicSearchResolver {
         }
 
         let (hl, gl) = self.effective_locale();
+        let now_ms = Self::now_epoch_ms();
+        let cache_key = (
+            trimmed.to_ascii_lowercase(),
+            Self::filter_key(filter),
+            hl.clone(),
+            gl.clone(),
+            auth.is_some(),
+        );
 
-        if filter == MusicSearchFilter::All {
-            return self.search_music_all_parallel(trimmed, &hl, &gl);
+        if use_cache && self.cache_ttl_ms > 0 {
+            let mut guard = self
+                .cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(entry) = guard.get_mut(&cache_key) {
+                if now_ms < entry.expires_at_epoch_ms {
+                    entry.last_used_seq = self.cache_seq.fetch_add(1, Ordering::Relaxed);
+                    return Ok(entry.result.clone());
+                }
+                guard.remove(&cache_key);
+            }
         }
 
-        let mut web_remix_error: Option<PlaybackError> = None;
-        match self.execute_web_remix_search(trimmed, filter, &hl, &gl) {
-            Ok(mut parsed) => {
-                if filter == MusicSearchFilter::Songs {
-                    sort_song_candidates_by_studio_priority(&mut parsed.song_candidates);
+        let generation = self.search_generation.fetch_add(1, Ordering::SeqCst) + 1;
+
+        let result = if filter == MusicSearchFilter::All {
+            self.search_music_all_parallel(trimmed, &hl, &gl, auth, generation)?
+        } else {
+            let mut web_remix_error: Option<PlaybackError> = None;
+            let mut resolved_result: Option<MusicSearchResult> = None;
+            match self.execute_web_remix_search(trimmed, filter, &hl, &gl, auth) {
+                Ok(mut parsed) => {
+                    if filter == MusicSearchFilter::Songs {
+                        sort_song_candidates_by_studio_priority(&mut parsed.song_candidates);
+                    }
+                    let result = finalize_parsed_music_search(parsed, filter, Some(trimmed));
+                    if has_music_search_content(&result) {
+                        resolved_result = Some(result);
+                    }
                 }
-                let result = finalize_parsed_music_search(parsed, filter, Some(trimmed));
-                if has_music_search_content(&result) {
-                    return Ok(result);
+                Err(err @ PlaybackError::RateLimited { .. }) => return Err(err),
+                Err(err) => web_remix_error = Some(err),
+            }
+
+            if let Some(result) = resolved_result {
+                result
+            } else if self.search_generation.load(Ordering::Acquire) != generation {
+                return Ok(empty_music_search_result());
+            } else {
+                self.fallback_search_music(trimmed, filter, web_remix_error)?
+            }
+        };
+
+        if use_cache && self.cache_ttl_ms > 0 && has_music_search_content(&result) {
+            let mut guard = self
+                .cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if !guard.contains_key(&cache_key) && guard.len() >= MAX_MUSIC_SEARCH_CACHE_ENTRIES {
+                guard.retain(|_, v| now_ms < v.expires_at_epoch_ms);
+                if guard.len() >= MAX_MUSIC_SEARCH_CACHE_ENTRIES {
+                    if let Some(lru_key) = guard
+                        .iter()
+                        .min_by_key(|(_, v)| v.last_used_seq)
+                        .map(|(k, _)| k.clone())
+                    {
+                        guard.remove(&lru_key);
+                    }
                 }
             }
-            Err(err @ PlaybackError::RateLimited { .. }) => return Err(err),
-            Err(err) => web_remix_error = Some(err),
+            guard.insert(
+                cache_key,
+                CachedMusicSearchEntry {
+                    result: result.clone(),
+                    expires_at_epoch_ms: now_ms.saturating_add(self.cache_ttl_ms),
+                    last_used_seq: self.cache_seq.fetch_add(1, Ordering::Relaxed),
+                },
+            );
         }
 
-        self.fallback_search_music(trimmed, filter, web_remix_error)
+        Ok(result)
     }
 
     fn search_music_all_parallel(
@@ -392,12 +540,16 @@ impl MusicSearchResolver {
         query: &str,
         hl: &str,
         gl: &str,
+        auth: Option<&YouTubeAuthSession>,
+        generation: u64,
     ) -> Result<MusicSearchResult, PlaybackError> {
         let (all_outcome, songs_outcome) = std::thread::scope(|scope| {
-            let all_handle = scope
-                .spawn(|| self.execute_web_remix_search(query, MusicSearchFilter::All, hl, gl));
-            let songs_handle = scope
-                .spawn(|| self.execute_web_remix_search(query, MusicSearchFilter::Songs, hl, gl));
+            let all_handle = scope.spawn(|| {
+                self.execute_web_remix_search(query, MusicSearchFilter::All, hl, gl, auth)
+            });
+            let songs_handle = scope.spawn(|| {
+                self.execute_web_remix_search(query, MusicSearchFilter::Songs, hl, gl, auth)
+            });
 
             let all_res = all_handle.join().unwrap_or_else(|_| {
                 Err(PlaybackError::NetworkUnavailable {
@@ -420,6 +572,8 @@ impl MusicSearchResolver {
                 let merged = merge_all_and_songs_results(all_parsed, songs_parsed, query);
                 if has_music_search_content(&merged) {
                     Ok(merged)
+                } else if self.search_generation.load(Ordering::Acquire) != generation {
+                    Ok(empty_music_search_result())
                 } else {
                     self.fallback_search_music(query, MusicSearchFilter::All, None)
                 }
@@ -431,6 +585,8 @@ impl MusicSearchResolver {
                     finalize_parsed_music_search(all_parsed, MusicSearchFilter::All, Some(query));
                 if has_music_search_content(&result) {
                     Ok(result)
+                } else if self.search_generation.load(Ordering::Acquire) != generation {
+                    Ok(empty_music_search_result())
                 } else {
                     self.fallback_search_music(query, MusicSearchFilter::All, None)
                 }
@@ -441,6 +597,8 @@ impl MusicSearchResolver {
                     finalize_parsed_music_search(songs_parsed, MusicSearchFilter::All, Some(query));
                 if has_music_search_content(&result) {
                     Ok(result)
+                } else if self.search_generation.load(Ordering::Acquire) != generation {
+                    Ok(empty_music_search_result())
                 } else {
                     self.fallback_search_music(query, MusicSearchFilter::All, None)
                 }
@@ -448,6 +606,9 @@ impl MusicSearchResolver {
             (Err(all_err), Err(songs_err)) => {
                 if matches!(songs_err, PlaybackError::RateLimited { .. }) {
                     return Err(songs_err);
+                }
+                if self.search_generation.load(Ordering::Acquire) != generation {
+                    return Ok(empty_music_search_result());
                 }
                 self.fallback_search_music(query, MusicSearchFilter::All, Some(all_err))
             }
@@ -482,7 +643,7 @@ impl MusicSearchResolver {
             PlaybackMediaMode::Song => MusicSearchFilter::Songs,
         };
 
-        let Ok(result) = self.search_music(&query, filter) else {
+        let Ok(result) = self.search_music_internal(&query, filter, None, false) else {
             return Ok(None);
         };
 

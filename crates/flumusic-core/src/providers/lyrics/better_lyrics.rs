@@ -9,7 +9,7 @@ use crate::providers::youtube::resilience::parse_retry_after_ms;
 use super::lrc::{parse_ttml_lyrics, timestamps_fit_duration};
 use super::lrclib::{percent_encode, LRCLIB_USER_AGENT};
 use super::normalize::{
-    fallback_non_empty, normalize_artist_for_lyrics, normalize_title_for_lyrics,
+    fallback_non_empty, normalize_artist_for_lyrics, normalize_title_for_lyrics_with_artist,
 };
 use super::{LyricsProvider, DEFAULT_LYRICS_PROVIDER_TIMEOUT_MS};
 
@@ -108,11 +108,14 @@ impl LyricsProvider for BetterLyricsProvider {
     }
 
     fn fetch_lyrics_payload(&self, track: &Track) -> Result<LyricsPayload, PlaybackError> {
-        let title = fallback_non_empty(&normalize_title_for_lyrics(&track.title), &track.title);
+        let artist = fallback_non_empty(&normalize_artist_for_lyrics(&track.artist), &track.artist);
+        let title = fallback_non_empty(
+            &normalize_title_for_lyrics_with_artist(&track.title, &artist),
+            &track.title,
+        );
         if title.is_empty() {
             return Ok(empty_lyrics_payload());
         }
-        let artist = fallback_non_empty(&normalize_artist_for_lyrics(&track.artist), &track.artist);
 
         let url = self.build_get_lyrics_url(track, &title, &artist);
         let response = self.http.get(&self.build_request(url))?;

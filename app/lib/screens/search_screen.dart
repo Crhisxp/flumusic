@@ -1,4 +1,6 @@
 // ignore: deprecated_member_use
+import 'package:flutter/cupertino.dart' show CupertinoIcons;
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
 import '../src/rust/third_party/flumusic_core/domain/types.dart';
@@ -33,79 +35,80 @@ class SearchGenreItem {
   final List<Color> gradientColors;
 }
 
-/// Curated 12 genres and moods shown when the search input is empty.
+/// Curated 12 genres and moods shown when the search input is empty, backed by
+/// the 6-tone [FlumusicGenreTones] obsidian token palette.
 const List<SearchGenreItem> kSearchGenres = <SearchGenreItem>[
   SearchGenreItem(
     label: 'Pop',
     query: 'Pop',
-    icon: Icons.star_rounded,
-    gradientColors: <Color>[Color(0xFF4A1942), Color(0xFF211226)],
+    icon: CupertinoIcons.star_fill,
+    gradientColors: FlumusicGenreTones.rose,
   ),
   SearchGenreItem(
     label: 'Rock',
     query: 'Rock',
-    icon: Icons.electric_bolt_rounded,
-    gradientColors: <Color>[Color(0xFF4A1C1C), Color(0xFF221315)],
+    icon: CupertinoIcons.bolt_fill,
+    gradientColors: FlumusicGenreTones.crimson,
   ),
   SearchGenreItem(
     label: 'Hip-Hop / Rap',
     query: 'Hip-Hop / Rap',
-    icon: Icons.mic_rounded,
-    gradientColors: <Color>[Color(0xFF473116), Color(0xFF201A13)],
+    icon: CupertinoIcons.mic_fill,
+    gradientColors: FlumusicGenreTones.amber,
   ),
   SearchGenreItem(
     label: 'Latina / Reggaetón',
     query: 'Latina / Reggaetón',
-    icon: Icons.local_fire_department_rounded,
-    gradientColors: <Color>[Color(0xFF52211D), Color(0xFF261414)],
+    icon: CupertinoIcons.flame_fill,
+    gradientColors: FlumusicGenreTones.crimson,
   ),
   SearchGenreItem(
     label: 'Electrónica',
     query: 'Electrónica',
-    icon: Icons.graphic_eq_rounded,
-    gradientColors: <Color>[Color(0xFF143C4A), Color(0xFF111D24)],
+    icon: CupertinoIcons.waveform,
+    gradientColors: FlumusicGenreTones.teal,
   ),
   SearchGenreItem(
     label: 'Indie / Alternativo',
     query: 'Indie / Alternativo',
-    icon: Icons.album_rounded,
-    gradientColors: <Color>[Color(0xFF1E3E33), Color(0xFF121E1B)],
+    icon: CupertinoIcons.music_albums_fill,
+    gradientColors: FlumusicGenreTones.emerald,
   ),
   SearchGenreItem(
     label: 'R&B / Soul',
     query: 'R&B / Soul',
-    icon: Icons.nightlight_round,
-    gradientColors: <Color>[Color(0xFF33204E), Color(0xFF1A1424)],
+    icon: CupertinoIcons.moon_stars_fill,
+    gradientColors: FlumusicGenreTones.indigo,
   ),
   SearchGenreItem(
     label: 'Baladas',
     query: 'Baladas',
-    icon: Icons.favorite_rounded,
-    gradientColors: <Color>[Color(0xFF4D1E34), Color(0xFF22131D)],
+    icon: CupertinoIcons.heart_fill,
+    gradientColors: FlumusicGenreTones.rose,
   ),
   SearchGenreItem(
     label: 'Relax / Lo-fi',
     query: 'Relax / Lo-fi',
-    icon: Icons.headphones_rounded,
-    gradientColors: <Color>[Color(0xFF1C3048), Color(0xFF121822)],
+    icon: CupertinoIcons.headphones,
+    gradientColors: FlumusicGenreTones.indigo,
   ),
   SearchGenreItem(
     label: 'Entrenamiento',
     query: 'Entrenamiento',
-    icon: Icons.fitness_center_rounded,
-    gradientColors: <Color>[Color(0xFF19422D), Color(0xFF111E18)],
+    icon: CupertinoIcons.sportscourt_fill,
+    gradientColors: FlumusicGenreTones.emerald,
   ),
   SearchGenreItem(
     label: 'Focus',
     query: 'Focus',
-    icon: Icons.center_focus_strong_rounded,
-    gradientColors: <Color>[Color(0xFF243442), Color(0xFF14191F)],
+    icon: CupertinoIcons.scope,
+    gradientColors: FlumusicGenreTones.teal,
   ),
   SearchGenreItem(
     label: 'Jazz',
     query: 'Jazz',
-    icon: Icons.music_note_rounded,
-    gradientColors: <Color>[Color(0xFF3E2E1D), Color(0xFF1D1813)],
+    icon: CupertinoIcons.music_note,
+    gradientColors: FlumusicGenreTones.amber,
   ),
 ];
 
@@ -326,7 +329,7 @@ class _SearchScreenState extends State<SearchScreen> {
         );
       case FlumusicViewState.empty:
         content = const FlumusicEmptyState(
-          icon: Icons.music_off_rounded,
+          icon: CupertinoIcons.slash_circle,
           title: 'Sin contenido para este género',
           subtitle: 'Prueba con otro género o realiza una búsqueda.',
         );
@@ -336,7 +339,7 @@ class _SearchScreenState extends State<SearchScreen> {
                 result.songs.isEmpty &&
                 result.albums.isEmpty)) {
           content = const FlumusicEmptyState(
-            icon: Icons.music_off_rounded,
+            icon: CupertinoIcons.slash_circle,
             title: 'Sin contenido para este género',
             subtitle: 'Prueba con otro género o realiza una búsqueda.',
           );
@@ -415,7 +418,7 @@ class _SearchScreenState extends State<SearchScreen> {
           children: <Widget>[
             IconButton(
               key: const ValueKey<String>('genre_browse_back_button'),
-              icon: const Icon(Icons.arrow_back_rounded),
+              icon: const Icon(CupertinoIcons.chevron_back),
               tooltip: 'Volver a géneros',
               onPressed: widget.onCloseGenreBrowse,
             ),
@@ -451,7 +454,7 @@ class _SearchScreenState extends State<SearchScreen> {
         final bool hasQuery = _controller.text.trim().isNotEmpty;
         if (hasQuery) {
           return const FlumusicEmptyState(
-            icon: Icons.search_off_rounded,
+            icon: CupertinoIcons.search,
             title: 'No results found',
             subtitle: 'Try a different track, artist, or album.',
           );
@@ -523,7 +526,7 @@ class _SearchScreenState extends State<SearchScreen> {
         final SearchResult? result = widget.searchResult;
         if (result == null) {
           return const FlumusicEmptyState(
-            icon: Icons.search_off_rounded,
+            icon: CupertinoIcons.search,
             title: 'No results found',
             subtitle: 'Try a different track, artist, or album.',
           );
@@ -544,7 +547,7 @@ class _SearchScreenState extends State<SearchScreen> {
 
         if (tracks.isEmpty && artists.isEmpty && albums.isEmpty) {
           return const FlumusicEmptyState(
-            icon: Icons.search_off_rounded,
+            icon: CupertinoIcons.search,
             title: 'No results found',
             subtitle: 'Try another filter or search query.',
           );
@@ -573,7 +576,7 @@ class _SearchScreenState extends State<SearchScreen> {
               const SizedBox(height: FlumusicSpacing.sm),
               ...artists.map(
                 (String artist) => _MetadataRow(
-                  icon: Icons.person_rounded,
+                  icon: CupertinoIcons.person_fill,
                   label: artist,
                   isCircular: true,
                   onTap: widget.onArtistTap != null
@@ -588,7 +591,7 @@ class _SearchScreenState extends State<SearchScreen> {
               const SizedBox(height: FlumusicSpacing.sm),
               ...albums.map(
                 (String album) => _MetadataRow(
-                  icon: Icons.album_rounded,
+                  icon: CupertinoIcons.music_albums_fill,
                   label: album,
                   isCircular: false,
                 ),
@@ -624,7 +627,7 @@ class _SearchScreenState extends State<SearchScreen> {
         videos.isEmpty;
     if (isEmpty) {
       return const FlumusicEmptyState(
-        icon: Icons.search_off_rounded,
+        icon: CupertinoIcons.search,
         title: 'No results found',
         subtitle: 'Prueba con otro filtro o búsqueda.',
       );
@@ -778,7 +781,7 @@ class _SearchBar extends StatelessWidget {
       child: Row(
         children: <Widget>[
           const Icon(
-            Icons.search_rounded,
+            CupertinoIcons.search,
             color: FlumusicColors.onSurfaceVariant,
           ),
           const SizedBox(width: FlumusicSpacing.sm),
@@ -799,7 +802,7 @@ class _SearchBar extends StatelessWidget {
           ),
           if (controller.text.isNotEmpty)
             IconButton(
-              icon: const Icon(Icons.close_rounded),
+              icon: const Icon(CupertinoIcons.xmark),
               tooltip: 'Clear search',
               onPressed: onClear,
             ),
@@ -933,7 +936,7 @@ class _RecentQueryChip extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
               const Icon(
-                Icons.history_rounded,
+                CupertinoIcons.clock,
                 size: 16.0,
                 color: FlumusicColors.onSurfaceVariant,
               ),
@@ -1050,7 +1053,7 @@ class _GenrePlaylistCard extends StatelessWidget {
                 _SquareSearchArtwork(
                   artworkUrl: playlist.artworkUrl,
                   size: 132.0,
-                  fallbackIcon: Icons.queue_music_rounded,
+                  fallbackIcon: CupertinoIcons.music_note_list,
                 ),
                 const SizedBox(height: FlumusicSpacing.xs + 2.0),
                 Text(
@@ -1124,7 +1127,7 @@ class _SearchTrackRow extends StatelessWidget {
                 style: FlumusicTypography.tabular(FlumusicTypography.bodySm),
               ),
               IconButton(
-                icon: const Icon(Icons.more_vert_rounded),
+                icon: const Icon(CupertinoIcons.ellipsis),
                 tooltip: 'More options',
                 onPressed: onMenuTap,
               ),
@@ -1276,8 +1279,8 @@ class _TopResultCard extends StatelessWidget {
           artworkUrl: artworkUrl,
           size: 64.0,
           fallbackIcon: topResult.kind == MusicSearchItemKind.album
-              ? Icons.album_rounded
-              : Icons.music_note_rounded,
+              ? CupertinoIcons.music_albums_fill
+              : CupertinoIcons.music_note,
         );
     }
 
@@ -1325,8 +1328,8 @@ class _TopResultCard extends StatelessWidget {
                 Icon(
                   topResult.kind == MusicSearchItemKind.artist ||
                           topResult.kind == MusicSearchItemKind.album
-                      ? Icons.chevron_right_rounded
-                      : Icons.play_circle_fill_rounded,
+                      ? CupertinoIcons.chevron_forward
+                      : CupertinoIcons.play_circle_fill,
                   color: FlumusicColors.accent,
                   size: 32.0,
                 ),
@@ -1416,7 +1419,7 @@ class _ArtistSearchRow extends StatelessWidget {
                   ),
                 ),
                 const Icon(
-                  Icons.chevron_right_rounded,
+                  CupertinoIcons.chevron_forward,
                   color: FlumusicColors.muted,
                 ),
               ],
@@ -1453,7 +1456,7 @@ class _AlbumSearchRow extends StatelessWidget {
           _SquareSearchArtwork(
             artworkUrl: album.artworkUrl,
             size: 48.0,
-            fallbackIcon: Icons.album_rounded,
+            fallbackIcon: CupertinoIcons.music_albums_fill,
           ),
           const SizedBox(width: FlumusicSpacing.md),
           Expanded(
@@ -1620,7 +1623,7 @@ class _CircularArtistAvatar extends StatelessWidget {
       color: FlumusicColors.surfaceContainer,
       alignment: Alignment.center,
       child: Icon(
-        Icons.person_rounded,
+        CupertinoIcons.person_fill,
         color: FlumusicColors.onSurfaceVariant,
         size: size * 0.5,
       ),
@@ -1719,7 +1722,7 @@ class _VideoPlaceholder extends StatelessWidget {
       color: FlumusicColors.surfaceContainer,
       alignment: Alignment.center,
       child: const Icon(
-        Icons.play_circle_outline_rounded,
+        CupertinoIcons.play_circle,
         color: FlumusicColors.onSurfaceVariant,
         size: 24.0,
       ),
@@ -1736,7 +1739,7 @@ class _ArtworkPlaceholder extends StatelessWidget {
       color: FlumusicColors.surfaceContainer,
       alignment: Alignment.center,
       child: const Icon(
-        Icons.music_note_rounded,
+        CupertinoIcons.music_note,
         color: FlumusicColors.onSurfaceVariant,
         size: 22.0,
       ),

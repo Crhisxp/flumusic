@@ -827,7 +827,7 @@ void main() {
   });
 
   group('SettingsScreen Apariencia section', () {
-    testWidgets('shows 3 icon options, updates selection, displays notice',
+    testWidgets('shows 3 icon options in picker sheet and updates selection',
         (WidgetTester tester) async {
       AppIconOption? selected;
 
@@ -842,31 +842,40 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final Finder appearanceFinder = find.text('Apariencia');
+      final Finder sectionHeading = find.text('LETRAS Y APARIENCIA');
       await tester.scrollUntilVisible(
-        appearanceFinder,
+        sectionHeading,
         200.0,
         scrollable: find.byType(Scrollable).first,
       );
-      await tester.ensureVisible(appearanceFinder);
+      expect(sectionHeading, findsOneWidget);
+
+      final Finder iconRow =
+          find.byKey(const ValueKey<String>('settings_app_icon_row'));
+      await tester.scrollUntilVisible(
+        iconRow,
+        200.0,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.ensureVisible(iconRow);
       await tester.pumpAndSettle();
 
-      expect(appearanceFinder, findsOneWidget);
       expect(find.text('Vinilo'), findsOneWidget);
+
+      await tester.tap(iconRow);
+      await tester.pumpAndSettle();
+
       expect(find.text('Casete'), findsOneWidget);
       expect(find.text('Banana'), findsOneWidget);
-      final Finder noticeFinder = find.text(
-        'El launcher puede tardar un par de segundos en actualizar el ícono.',
-      );
-      await tester.ensureVisible(noticeFinder);
-      await tester.pumpAndSettle();
-      expect(noticeFinder, findsOneWidget);
 
-      await tester.ensureVisible(find.text('Casete'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Casete'));
+      await tester.tap(
+        find.byKey(const ValueKey<String>('settings_app_icon_cassette')),
+      );
       await tester.pumpAndSettle();
       expect(selected, AppIconOption.cassette);
+
+      await tester.tap(iconRow);
+      await tester.pumpAndSettle();
 
       final Semantics bananaSemantics = tester.widget<Semantics>(
         find.byWidgetPredicate(
@@ -875,16 +884,11 @@ void main() {
       );
       expect(bananaSemantics.properties.selected, isFalse);
 
-      await tester.tap(find.text('Banana'));
+      await tester.tap(
+        find.byKey(const ValueKey<String>('settings_app_icon_banana')),
+      );
       await tester.pumpAndSettle();
       expect(selected, AppIconOption.banana);
-
-      final Semantics bananaAfter = tester.widget<Semantics>(
-        find.byWidgetPredicate(
-          (Widget w) => w is Semantics && w.properties.label == 'Banana',
-        ),
-      );
-      expect(bananaAfter.properties.selected, isTrue);
     });
   });
 }

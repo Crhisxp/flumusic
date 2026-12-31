@@ -12,6 +12,8 @@ import 'package:flumusic/widgets/mini_player.dart';
 import 'package:flumusic/widgets/state_views.dart';
 import 'package:flumusic/widgets/track_actions_sheet.dart';
 // ignore: deprecated_member_use
+import 'package:flutter/cupertino.dart' show CupertinoIcons;
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart' hide RepeatMode;
 import 'package:flutter_test/flutter_test.dart';
 
@@ -236,7 +238,7 @@ void main() {
           contains(const FontFeature.tabularFigures()),
         );
 
-        expect(find.byIcon(Icons.favorite_rounded), findsOneWidget);
+        expect(find.byIcon(CupertinoIcons.heart_fill), findsOneWidget);
         await tester.tap(find.byTooltip('Favorite'));
         await tester.tap(find.byTooltip('Shuffle'));
         await tester.tap(find.byTooltip('Previous'));
@@ -295,7 +297,7 @@ void main() {
           ),
         );
 
-        await tester.tap(find.byIcon(Icons.more_horiz_rounded));
+        await tester.tap(find.byIcon(CupertinoIcons.ellipsis));
         await tester.pumpAndSettle();
 
         expect(find.byType(TrackActionsSheet), findsOneWidget);
@@ -553,7 +555,7 @@ void main() {
         );
 
         expect(find.text('Midnight Echoes'), findsOneWidget);
-        expect(find.byIcon(Icons.graphic_eq_rounded), findsOneWidget);
+        expect(find.byIcon(CupertinoIcons.waveform), findsOneWidget);
         expect(find.text('Playing Next'), findsOneWidget);
         expect(find.text('Shuffle'), findsOneWidget);
         expect(find.text('Repeat'), findsOneWidget);
@@ -567,7 +569,7 @@ void main() {
         expect(find.byType(ReorderableListView), findsOneWidget);
         expect(find.text('Amber Horizon'), findsOneWidget);
         expect(find.text('Neon Rain'), findsOneWidget);
-        expect(find.byIcon(Icons.drag_handle_rounded), findsNWidgets(2));
+        expect(find.byIcon(CupertinoIcons.line_horizontal_3), findsNWidgets(2));
 
         final Text durationText = tester.widget<Text>(find.text('3:05'));
         expect(

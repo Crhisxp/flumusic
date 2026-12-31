@@ -1,6 +1,10 @@
-use std::sync::OnceLock;
+use std::collections::VecDeque;
+use std::sync::{Mutex, OnceLock};
 
 use crate::domain::PlaybackError;
+
+/// Maximum number of redacted diagnostic lines kept in memory for Settings export.
+pub const MAX_DIAGNOSTIC_LOG_LINES: usize = 500;
 
 /// Log severity levels emitted by `flumusic-core`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,6 +19,36 @@ pub enum LogLevel {
 pub type LogSinkFn = fn(LogLevel, &str);
 
 static LOG_SINK: OnceLock<LogSinkFn> = OnceLock::new();
+static DIAGNOSTIC_RING: OnceLock<Mutex<VecDeque<String>>> = OnceLock::new();
+
+fn diagnostic_ring() -> &'static Mutex<VecDeque<String>> {
+    DIAGNOSTIC_RING.get_or_init(|| Mutex::new(VecDeque::with_capacity(MAX_DIAGNOSTIC_LOG_LINES)))
+}
+
+fn level_tag(level: LogLevel) -> &'static str {
+    match level {
+        LogLevel::Debug => "DEBUG",
+        LogLevel::Info => "INFO",
+        LogLevel::Warn => "WARN",
+        LogLevel::Error => "ERROR",
+    }
+}
+
+/// Exports the bounded in-memory redacted diagnostics log for support / Settings sharing.
+///
+/// Every line is guaranteed to have passed [`redact_sensitive_text`] before entering the ring.
+pub fn export_redacted_diagnostics() -> String {
+    let guard = diagnostic_ring()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut out = String::from("Flumusic Redacted Diagnostics\n");
+    out.push_str(&format!("Buffered entries: {}\n", guard.len()));
+    for line in guard.iter() {
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
 
 const SENSITIVE_QUERY_KEYS: &[&str] = &[
     "sig",
@@ -65,8 +99,18 @@ pub fn register_log_sink(sink: LogSinkFn) {
     let _ = LOG_SINK.set(sink);
 }
 
-/// Emits a log line to the registered platform log sink, if any.
+/// Emits a log line to the registered platform log sink and redacted ring buffer.
 pub fn emit(level: LogLevel, message: &str) {
+    let safe_msg = redact_sensitive_text(message);
+    {
+        let mut ring = diagnostic_ring()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if ring.len() >= MAX_DIAGNOSTIC_LOG_LINES {
+            ring.pop_front();
+        }
+        ring.push_back(format!("[{}] {}", level_tag(level), safe_msg));
+    }
     if let Some(sink) = LOG_SINK.get() {
         sink(level, message);
     }

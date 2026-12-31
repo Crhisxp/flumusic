@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.OpenableColumns
+import android.provider.Settings
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
@@ -82,6 +83,19 @@ class MainActivity : FlutterActivity() {
                         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
                         result.success(pm.isPowerSaveMode)
                     }
+                    "isIgnoringBatteryOptimizations" -> {
+                        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                        val ignoring = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                            pm.isIgnoringBatteryOptimizations(packageName)
+                        } else {
+                            true
+                        }
+                        result.success(ignoring)
+                    }
+                    "openBatteryOptimizationSettings" -> {
+                        val opened = openBatteryOptimizationSettings()
+                        result.success(opened)
+                    }
                     "getAppIcon" -> {
                         result.success(getCurrentAppIcon())
                     }
@@ -144,6 +158,27 @@ class MainActivity : FlutterActivity() {
         "cassette" to "com.flumusic.app.MainActivityCassette",
         "banana" to "com.flumusic.app.MainActivityBanana",
     )
+
+    private fun openBatteryOptimizationSettings(): Boolean {
+        val candidates = buildList {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                add(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            }
+            add(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = Uri.fromParts("package", packageName, null)
+                },
+            )
+        }
+        for (intent in candidates) {
+            try {
+                startActivity(intent)
+                return true
+            } catch (_: ActivityNotFoundException) {
+            }
+        }
+        return false
+    }
 
     private fun getCurrentAppIcon(): String {
         for ((key, className) in iconAliases) {

@@ -188,6 +188,67 @@ class RustFlumusicGateway implements FlumusicGateway {
   Future<void> initRuntime({required String dbPath}) =>
       rust_api.initRuntime(dbPath: dbPath);
 
+  Future<void> setContentLocale({
+    required String languageCode,
+    required String countryCode,
+  }) =>
+      rust_api.setContentLocale(
+        languageCode: languageCode,
+        countryCode: countryCode,
+      );
+
+  Future<bool> prefetchStreamSource({required TrackId trackId}) =>
+      rust_api.prefetchStreamSource(trackId: trackId);
+
+  Future<BigInt> cancelPendingStreamResolutions() =>
+      rust_api.cancelPendingStreamResolutions();
+
+  Future<AppPreferences> getAppPreferences() => rust_api.getAppPreferences();
+
+  Future<AppPreferences> setAppPreferences({required AppPreferences prefs}) =>
+      rust_api.setAppPreferences(prefs: prefs);
+
+  Future<void> saveQueueSnapshot({required BigInt positionMs}) =>
+      rust_api.saveQueueSnapshot(positionMs: positionMs);
+
+  Future<void> updateQueuePositionMs({required BigInt positionMs}) =>
+      rust_api.updateQueuePositionMs(positionMs: positionMs);
+
+  Future<QueueSnapshot?> restoreQueueSnapshot() =>
+      rust_api.restoreQueueSnapshot();
+
+  Future<StorageStats> getStorageStats() => rust_api.getStorageStats();
+
+  Future<BigInt> clearCache({required CacheClearScope scope}) =>
+      rust_api.clearCache(scope: scope);
+
+  Future<String> exportRedactedDiagnostics() =>
+      rust_api.exportRedactedDiagnostics();
+
+  Future<DownloadedTrackInfo> downloadTrackOffline({
+    required Track track,
+    bool isAutoDownload = false,
+  }) =>
+      rust_api.downloadTrackOffline(
+        track: track,
+        isAutoDownload: isAutoDownload,
+      );
+
+  Future<bool> cancelTrackDownload({required TrackId trackId}) =>
+      rust_api.cancelTrackDownload(trackId: trackId);
+
+  Future<bool> deleteDownloadedTrack({required TrackId trackId}) =>
+      rust_api.deleteDownloadedTrack(trackId: trackId);
+
+  Future<List<DownloadedTrackInfo>> listDownloadedTracks() =>
+      rust_api.listDownloadedTracks();
+
+  Future<SmartDownloadPlan> planSmartDownloads() =>
+      rust_api.planSmartDownloads();
+
+  Future<BigInt> applySmartDownloadEviction() =>
+      rust_api.applySmartDownloadEviction();
+
   @override
   Future<SearchResult> search({required String query}) =>
       rust_api.search(query: query);

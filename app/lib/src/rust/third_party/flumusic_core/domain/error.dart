@@ -6,7 +6,66 @@
 import '../../../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `eq`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<PlaybackError>>
 abstract class PlaybackError implements RustOpaqueInterface {}
+
+/// Transparent, FFI-safe classification of playback and source resolution failures.
+///
+/// Prevents opaque Rust errors from collapsing into a generic `"track error"` in UI layers.
+enum PlaybackErrorCode {
+  loginRequired,
+  premiumRequired,
+  ageRestricted,
+  geoBlocked,
+  botCheck,
+  rateLimited,
+  streamExpired,
+  networkUnavailable,
+  sourceResolutionFailed,
+  decodeFailed,
+  audioOutputUnavailable,
+  audioFocusDenied,
+  invalidQueueIndex,
+  storageFailure,
+  lyricsUnavailable,
+  internalInvariantViolation,
+  ;
+}
+
+/// Transparent FFI DTO describing a [`PlaybackError`] with structured cause and retry hints.
+class PlaybackErrorDto {
+  final PlaybackErrorCode code;
+  final String message;
+  final bool recoverable;
+  final BigInt? retryAfterMs;
+  final String? codec;
+
+  const PlaybackErrorDto({
+    required this.code,
+    required this.message,
+    required this.recoverable,
+    this.retryAfterMs,
+    this.codec,
+  });
+
+  @override
+  int get hashCode =>
+      code.hashCode ^
+      message.hashCode ^
+      recoverable.hashCode ^
+      retryAfterMs.hashCode ^
+      codec.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PlaybackErrorDto &&
+          runtimeType == other.runtimeType &&
+          code == other.code &&
+          message == other.message &&
+          recoverable == other.recoverable &&
+          retryAfterMs == other.retryAfterMs &&
+          codec == other.codec;
+}

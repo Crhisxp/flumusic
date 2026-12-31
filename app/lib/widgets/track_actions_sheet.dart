@@ -1,4 +1,6 @@
 // ignore: deprecated_member_use
+import 'package:flutter/cupertino.dart' show CupertinoIcons;
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
 import '../src/rust/third_party/flumusic_core/domain/types.dart';
@@ -12,10 +14,14 @@ Future<void> showTrackActionsSheet(
   BuildContext context, {
   required Track track,
   bool isPowerSaveMode = false,
+  DownloadStatus downloadStatus = DownloadStatus.available,
+  String? albumId,
+  VoidCallback? onToggleDownload,
   VoidCallback? onPlayNext,
   VoidCallback? onAddToQueue,
   VoidCallback? onAddToPlaylist,
   VoidCallback? onGoToArtist,
+  VoidCallback? onGoToAlbum,
   VoidCallback? onShare,
 }) {
   return showModalBottomSheet<void>(
@@ -26,10 +32,14 @@ Future<void> showTrackActionsSheet(
       return TrackActionsSheet(
         track: track,
         isPowerSaveMode: isPowerSaveMode,
+        downloadStatus: downloadStatus,
+        albumId: albumId,
+        onToggleDownload: onToggleDownload,
         onPlayNext: onPlayNext,
         onAddToQueue: onAddToQueue,
         onAddToPlaylist: onAddToPlaylist,
         onGoToArtist: onGoToArtist,
+        onGoToAlbum: onGoToAlbum,
         onShare: onShare,
       );
     },
@@ -42,20 +52,37 @@ class TrackActionsSheet extends StatelessWidget {
     super.key,
     required this.track,
     this.isPowerSaveMode = false,
+    this.downloadStatus = DownloadStatus.available,
+    this.albumId,
+    this.onToggleDownload,
     this.onPlayNext,
     this.onAddToQueue,
     this.onAddToPlaylist,
     this.onGoToArtist,
+    this.onGoToAlbum,
     this.onShare,
   });
 
   final Track track;
   final bool isPowerSaveMode;
+  final DownloadStatus downloadStatus;
+  final String? albumId;
+  final VoidCallback? onToggleDownload;
   final VoidCallback? onPlayNext;
   final VoidCallback? onAddToQueue;
   final VoidCallback? onAddToPlaylist;
   final VoidCallback? onGoToArtist;
+  final VoidCallback? onGoToAlbum;
   final VoidCallback? onShare;
+
+  bool get _hasAlbumReference {
+    final String? explicitId = albumId?.trim();
+    if (explicitId != null && explicitId.isNotEmpty) {
+      return true;
+    }
+    final String? albumName = track.album?.trim();
+    return albumName != null && albumName.isNotEmpty;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -73,9 +100,12 @@ class TrackActionsSheet extends StatelessWidget {
         child: GlassSurface(
           borderRadius: FlumusicRadius.xl,
           useBlur: false,
+          variant: GlassSurfaceVariant.regular,
+          showOuterShadow: true,
           isPowerSaveMode: isPowerSaveMode,
+          backgroundColor: FlumusicColors.surfaceContainer,
           padding: const EdgeInsets.only(
-            top: FlumusicSpacing.sm + 4.0,
+            top: FlumusicSpacing.smMd,
             bottom: FlumusicSpacing.sm,
           ),
           child: Material(
@@ -85,12 +115,11 @@ class TrackActionsSheet extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
                 Center(
-                  child: Container(
-                    width: 36.0,
-                    height: 4.0,
-                    decoration: BoxDecoration(
+                  child: ClipRRect(
+                    borderRadius: FlumusicRadius.fullRadius,
+                    child: ColoredBox(
                       color: FlumusicColors.muted.withValues(alpha: 0.6),
-                      borderRadius: BorderRadius.circular(FlumusicRadius.full),
+                      child: const SizedBox(width: 36.0, height: 4.0),
                     ),
                   ),
                 ),
@@ -136,28 +165,55 @@ class TrackActionsSheet extends StatelessWidget {
                   color: FlumusicColors.glassBorder,
                 ),
                 const SizedBox(height: FlumusicSpacing.xs),
+                if (onToggleDownload != null)
+                  _ActionRow(
+                    icon: switch (downloadStatus) {
+                      DownloadStatus.downloaded =>
+                        CupertinoIcons.checkmark_circle_fill,
+                      DownloadStatus.downloading =>
+                        CupertinoIcons.xmark_circle,
+                      DownloadStatus.available ||
+                      DownloadStatus.failed =>
+                        CupertinoIcons.arrow_down_circle,
+                    },
+                    label: switch (downloadStatus) {
+                      DownloadStatus.downloaded => 'Eliminar descarga',
+                      DownloadStatus.downloading => 'Cancelar descarga',
+                      DownloadStatus.available ||
+                      DownloadStatus.failed =>
+                        'Descargar sin conexión',
+                    },
+                    onTap: () => _handleAction(context, onToggleDownload),
+                  ),
                 _ActionRow(
-                  icon: Icons.playlist_play_rounded,
+                  icon: CupertinoIcons.text_insert,
                   label: 'Play Next',
                   onTap: () => _handleAction(context, onPlayNext),
                 ),
                 _ActionRow(
-                  icon: Icons.queue_music_rounded,
+                  icon: CupertinoIcons.music_note_list,
                   label: 'Add to Queue',
                   onTap: () => _handleAction(context, onAddToQueue),
                 ),
                 _ActionRow(
-                  icon: Icons.playlist_add_rounded,
+                  icon: CupertinoIcons.text_badge_plus,
                   label: 'Add to Playlist',
                   onTap: () => _handleAction(context, onAddToPlaylist),
                 ),
                 _ActionRow(
-                  icon: Icons.person_outline_rounded,
+                  icon: CupertinoIcons.person,
                   label: 'Go to Artist',
                   onTap: () => _handleAction(context, onGoToArtist),
                 ),
+                if (_hasAlbumReference && onGoToAlbum != null)
+                  _ActionRow(
+                    key: const ValueKey<String>('track_action_go_to_album'),
+                    icon: CupertinoIcons.music_albums,
+                    label: 'Ir al álbum',
+                    onTap: () => _handleAction(context, onGoToAlbum),
+                  ),
                 _ActionRow(
-                  icon: Icons.share_rounded,
+                  icon: CupertinoIcons.share,
                   label: 'Share',
                   onTap: () => _handleAction(context, onShare),
                 ),
@@ -177,6 +233,7 @@ class TrackActionsSheet extends StatelessWidget {
 
 class _ActionRow extends StatelessWidget {
   const _ActionRow({
+    super.key,
     required this.icon,
     required this.label,
     required this.onTap,
@@ -239,7 +296,7 @@ class _TrackArtwork extends StatelessWidget {
         border: Border.all(color: FlumusicColors.glassBorder),
       ),
       child: const Icon(
-        Icons.music_note_rounded,
+        CupertinoIcons.music_note,
         size: 22.0,
         color: FlumusicColors.onSurfaceVariant,
       ),

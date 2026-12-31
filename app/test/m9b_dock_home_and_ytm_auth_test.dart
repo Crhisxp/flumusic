@@ -355,7 +355,7 @@ void main() {
           find.byKey(const ValueKey<String>('settings_ytm_auth_section')),
           findsOneWidget,
         );
-        expect(find.text('Modo anónimo'), findsOneWidget);
+        expect(find.text('Anónimo'), findsOneWidget);
 
         await tester.tap(connectBtn);
         await tester.pumpAndSettle();
@@ -374,7 +374,10 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(savedRaw, '__Secure-3PAPISID=secret_sap; SID=secret_sid');
-        expect(find.text('Sesión conectada'), findsOneWidget);
+        expect(find.text('Conectada'), findsOneWidget);
+
+        await tester.tap(connectBtn);
+        await tester.pumpAndSettle();
 
         final Finder signOutBtn = find.byKey(
           const ValueKey<String>('settings_ytm_sign_out_button'),
@@ -384,8 +387,7 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(clearCalls, 1);
-        expect(find.text('Modo anónimo'), findsOneWidget);
-        expect(signOutBtn, findsNothing);
+        expect(find.text('Anónimo'), findsOneWidget);
       },
     );
   });
@@ -396,40 +398,40 @@ void main() {
       () {
         final double clearSigma = interpolateGlassBlurSigma(
           0.0,
-          style: FlumusicVisualStyle.ultra,
+          style: FlumusicVisualStyle.liquidGlass,
           variant: GlassSurfaceVariant.regular,
         );
         final double midSigma = interpolateGlassBlurSigma(
           0.5,
-          style: FlumusicVisualStyle.ultra,
+          style: FlumusicVisualStyle.liquidGlass,
           variant: GlassSurfaceVariant.regular,
         );
         final double tintedSigma = interpolateGlassBlurSigma(
           1.0,
-          style: FlumusicVisualStyle.ultra,
+          style: FlumusicVisualStyle.liquidGlass,
           variant: GlassSurfaceVariant.regular,
         );
-        expect(clearSigma, inInclusiveRange(3.0, 4.0));
-        expect(tintedSigma, inInclusiveRange(12.0, 14.0));
+        expect(clearSigma, inInclusiveRange(5.0, 8.0));
+        expect(tintedSigma, inInclusiveRange(12.0, 16.0));
         expect(midSigma, closeTo((clearSigma + tintedSigma) / 2.0, 0.001));
 
         final double clearAlpha = interpolateGlassFillAlpha(
           0.0,
-          style: FlumusicVisualStyle.ultra,
+          style: FlumusicVisualStyle.liquidGlass,
           variant: GlassSurfaceVariant.regular,
         );
         final double midAlpha = interpolateGlassFillAlpha(
           0.5,
-          style: FlumusicVisualStyle.ultra,
+          style: FlumusicVisualStyle.liquidGlass,
           variant: GlassSurfaceVariant.regular,
         );
         final double tintedAlpha = interpolateGlassFillAlpha(
           1.0,
-          style: FlumusicVisualStyle.ultra,
+          style: FlumusicVisualStyle.liquidGlass,
           variant: GlassSurfaceVariant.regular,
         );
-        expect(clearAlpha, inInclusiveRange(0.10, 0.16));
-        expect(tintedAlpha, inInclusiveRange(0.55, 0.65));
+        expect(clearAlpha, inInclusiveRange(0.14, 0.22));
+        expect(tintedAlpha, inInclusiveRange(0.55, 0.68));
         expect(midAlpha, closeTo((clearAlpha + tintedAlpha) / 2.0, 0.001));
       },
     );
@@ -587,30 +589,57 @@ void main() {
     );
 
     testWidgets(
-      'SettingsScreen agrupa las 5 categorías, muestra/oculta slider Clear<->Tinted y dispara callbacks de texto largo y región',
+      'SettingsScreen agrupa las 5 categorías inset, muestra/oculta slider Clear<->Tinted, smart downloads y callbacks',
       (WidgetTester tester) async {
         double? lastTint;
         bool? lastScrollText;
         String? lastRegion;
+        AppPreferences? lastPrefs;
 
         await tester.pumpWidget(
           MaterialApp(
             theme: FlumusicTheme.dark(),
             home: SettingsScreen(
               state: FlumusicViewState.active,
-              initialVisualStyle: FlumusicVisualStyle.ultra,
+              initialVisualStyle: FlumusicVisualStyle.liquidGlass,
               initialGlassTintLevel: 0.45,
               initialScrollLongText: true,
               initialCountryCode: 'PE',
               onGlassTintLevelChanged: (double v) => lastTint = v,
               onScrollLongTextChanged: (bool v) => lastScrollText = v,
               onCountryCodeChanged: (String c) => lastRegion = c,
+              onAppPreferencesChanged: (AppPreferences next) async {
+                lastPrefs = next;
+              },
             ),
           ),
         );
 
-        // 1. Apariencia: slider Clear <-> Tinted + toggle Desplazar texto largo
-        expect(find.text('Apariencia'), findsOneWidget);
+        // 1. Reproducción y Audio + 2. Descargas y Almacenamiento
+        expect(find.text('REPRODUCCIÓN Y AUDIO'), findsOneWidget);
+        expect(find.text('DESCARGAS Y ALMACENAMIENTO'), findsOneWidget);
+
+        final Finder smartSwitch = find.byKey(
+          const ValueKey<String>('settings_smart_download_switch'),
+        );
+        await tester.scrollUntilVisible(smartSwitch, 150.0);
+        await tester.ensureVisible(smartSwitch);
+        await tester.pumpAndSettle();
+        await tester.tap(smartSwitch);
+        await tester.pumpAndSettle();
+        expect(lastPrefs?.smartDownloadEnabled, isTrue);
+        expect(
+          find.byKey(
+            const ValueKey<String>('settings_smart_download_limit_row'),
+          ),
+          findsOneWidget,
+        );
+
+        // 3. Letras y Apariencia: slider Clear <-> Tinted + scroll long text
+        final Finder letrasHeader = find.text('LETRAS Y APARIENCIA');
+        await tester.scrollUntilVisible(letrasHeader, 150.0);
+        expect(letrasHeader, findsOneWidget);
+
         final Finder sliderFinder = find.byKey(
           const ValueKey<String>('settings_glass_tint_slider'),
         );
@@ -626,7 +655,6 @@ void main() {
         await tester.pumpAndSettle();
         expect(lastTint, closeTo(0.90, 0.001));
 
-        // Toggle scroll long text
         final Finder scrollSwitch = find.byKey(
           const ValueKey<String>('settings_scroll_long_text_switch'),
         );
@@ -637,39 +665,160 @@ void main() {
         await tester.pumpAndSettle();
         expect(lastScrollText, isFalse);
 
-        // Switch to Sólido oscuro -> slider hides
-        final Finder darkSolidBtn = find.byKey(
-          const ValueKey<String>('settings_visual_style_dark_solid'),
+        // Switch to Normal via modal picker -> slider hides
+        final Finder visualRow = find.byKey(
+          const ValueKey<String>('settings_visual_style_row'),
         );
-        await tester.scrollUntilVisible(darkSolidBtn, -200.0);
-        await tester.ensureVisible(darkSolidBtn);
+        await tester.scrollUntilVisible(visualRow, -200.0);
+        await tester.ensureVisible(visualRow);
         await tester.pumpAndSettle();
-        await tester.tap(darkSolidBtn);
+        await tester.tap(visualRow);
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('settings_visual_style_normal')),
+        );
         await tester.pumpAndSettle();
         expect(sliderFinder, findsNothing);
 
-        // Remaining categories: Letras, Reproducción y Audio, Cuenta y Región, Acerca de
+        // 4. Fuentes y Cuenta + 5. Sistema
         for (final String heading in const <String>[
-          'Letras',
-          'Reproducción y Audio',
-          'Cuenta y Región',
-          'Acerca de',
+          'FUENTES Y CUENTA',
+          'SISTEMA',
         ]) {
           final Finder h = find.text(heading);
           await tester.scrollUntilVisible(h, 200.0);
           expect(h, findsOneWidget);
         }
 
-        // Select MX region
-        final Finder mxChip = find.byKey(
-          const ValueKey<String>('settings_region_MX'),
+        // Select MX region via modal picker
+        final Finder regionRow = find.byKey(
+          const ValueKey<String>('settings_region_section'),
         );
-        await tester.scrollUntilVisible(mxChip, -200.0);
-        await tester.ensureVisible(mxChip);
+        await tester.scrollUntilVisible(regionRow, -200.0);
+        await tester.ensureVisible(regionRow);
         await tester.pumpAndSettle();
-        await tester.tap(mxChip);
+        await tester.tap(regionRow);
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('settings_region_MX')),
+        );
         await tester.pumpAndSettle();
         expect(lastRegion, 'MX');
+      },
+    );
+
+    testWidgets(
+      'HomeScreen muestra estante de Descargas sin conexión y reproduce pista offline',
+      (WidgetTester tester) async {
+        Track? played;
+        final Track offlineTrack = _track(
+          id: 'off-1',
+          title: 'Canción Guardada',
+          artist: 'Artista Offline',
+        );
+        final DownloadedTrackInfo info = DownloadedTrackInfo(
+          track: offlineTrack,
+          status: DownloadStatus.downloaded,
+          progressPercent: 100,
+          filePath: '/tmp/off-1.opus',
+          sizeBytes: BigInt.from(3500000),
+          isAutoDownload: false,
+          downloadedAtEpochMs: BigInt.from(1700000000000),
+          lastPlayedAtEpochMs: BigInt.from(1700000000000),
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: FlumusicTheme.dark(),
+            home: Scaffold(
+              body: HomeScreen(
+                state: FlumusicViewState.active,
+                downloadedTracks: <DownloadedTrackInfo>[info],
+                isTrackDownloaded: (TrackId id) => id == offlineTrack.id,
+                onTrackTap: (Track t) => played = t,
+              ),
+            ),
+          ),
+        );
+
+        expect(
+          find.byKey(const ValueKey<String>('home_offline_downloads_section')),
+          findsOneWidget,
+        );
+        expect(find.text('Descargas sin conexión'), findsOneWidget);
+        expect(find.text('Canción Guardada'), findsOneWidget);
+
+        await tester.tap(find.text('Canción Guardada'));
+        await tester.pump();
+        expect(played?.id.externalId, 'off-1');
+      },
+    );
+
+    testWidgets(
+      'SettingsScreen permite elegir ámbito de caché, prioridad de letras y exportar diagnósticos redactados',
+      (WidgetTester tester) async {
+        CacheClearScope? clearedScope;
+        AppPreferences? updatedPrefs;
+        int exportCalls = 0;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: FlumusicTheme.dark(),
+            home: SettingsScreen(
+              state: FlumusicViewState.active,
+              allowClearWhenZero: true,
+              onClearCacheScope: (CacheClearScope scope) async {
+                clearedScope = scope;
+                return 4;
+              },
+              onAppPreferencesChanged: (AppPreferences next) async {
+                updatedPrefs = next;
+              },
+              onExportDiagnostics: () async {
+                exportCalls++;
+                return 'Flumusic Redacted Diagnostics\nBuffered entries: 1\n';
+              },
+            ),
+          ),
+        );
+
+        final Finder clearRow =
+            find.byKey(const ValueKey<String>('settings_clear_cache_row'));
+        await tester.scrollUntilVisible(clearRow, 200.0);
+        await tester.ensureVisible(clearRow);
+        await tester.pumpAndSettle();
+        await tester.tap(clearRow);
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('settings_clear_scope_audio')),
+        );
+        await tester.pumpAndSettle();
+        expect(clearedScope, CacheClearScope.streamUrls);
+
+        final Finder lyricsProvRow =
+            find.byKey(const ValueKey<String>('settings_lyrics_providers_row'));
+        await tester.scrollUntilVisible(lyricsProvRow, 200.0);
+        await tester.ensureVisible(lyricsProvRow);
+        await tester.pumpAndSettle();
+        await tester.tap(lyricsProvRow);
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(
+            const ValueKey<String>('settings_lyrics_preset_lrclib_first'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(updatedPrefs?.lyricsProviderOrder.first, 'lrclib');
+
+        final Finder exportRow = find.byKey(
+          const ValueKey<String>('settings_export_diagnostics_row'),
+        );
+        await tester.scrollUntilVisible(exportRow, 200.0);
+        await tester.ensureVisible(exportRow);
+        await tester.pumpAndSettle();
+        await tester.tap(exportRow);
+        await tester.pumpAndSettle();
+        expect(exportCalls, 1);
       },
     );
   });

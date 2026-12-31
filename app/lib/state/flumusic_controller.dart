@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 import 'dart:math';
 
@@ -31,8 +32,8 @@ class FlumusicController extends ChangeNotifier {
     AlbumPaletteService? paletteService,
     LyricsFontService? lyricsFontService,
     VisualPreferencesService? visualPreferencesService,
-    Duration searchDebounce = const Duration(milliseconds: 350),
-    Duration metadataDebounce = const Duration(milliseconds: 350),
+    Duration searchDebounce = const Duration(milliseconds: 200),
+    Duration metadataDebounce = const Duration(milliseconds: 550),
     Duration nativeRetryBaseDelay = const Duration(milliseconds: 300),
   })  : _gateway = gateway,
         _bridge = bridge ?? MethodChannelPlatformMediaBridge(),
@@ -51,6 +52,10 @@ class FlumusicController extends ChangeNotifier {
   }
 
   static const int kMaxNativeErrorRetries = 2;
+  static const int kMaxSearchCacheEntries = 64;
+
+  final LinkedHashMap<String, MusicSearchResult> _searchCache =
+      LinkedHashMap<String, MusicSearchResult>();
 
   final FlumusicGateway _gateway;
   final PlatformMediaBridge _bridge;
@@ -69,6 +74,8 @@ class FlumusicController extends ChangeNotifier {
   StreamSubscription<NativeAudioPlayerEvent>? _nativeAudioSub;
   Timer? _searchDebounceTimer;
   Timer? _deferredMetadataTimer;
+  Timer? _nextTrackPrefetchTimer;
+  TrackId? _lastPrefetchedNextTrackId;
   int _trackMetadataGeneration = 0;
   bool _disposed = false;
 
@@ -168,9 +175,42 @@ class FlumusicController extends ChangeNotifier {
   TrackId? _lyricsInFlightTrackId;
   int? _lyricsInFlightGeneration;
 
+  static const List<String> kDefaultLyricsProviderOrder = <String>[
+    'unison',
+    'better_lyrics',
+    'lrclib',
+    'musixmatch',
+    'kugou',
+  ];
+
   StreamingQualityOption _selectedQuality = StreamingQualityOption.high;
   AppIconOption _selectedAppIcon = AppIconOption.vinyl;
   int _lastClearedLyricsCount = 0;
+
+  AppPreferences _appPreferences = const AppPreferences(
+    audioQualityWifi: AudioQuality.high,
+    audioQualityCellular: AudioQuality.standard,
+    autoplayEnabled: false,
+    lyricsProviderOrder: kDefaultLyricsProviderOrder,
+    audioCacheLimitMb: 512,
+    offlineOnlyMode: false,
+    smartDownloadEnabled: false,
+    smartDownloadWifiOnly: true,
+    smartDownloadLimitMb: 512,
+  );
+  StorageStats? _storageStats;
+  int _audioCacheUsedBytes = 0;
+  int _audioCacheLimitBytes = 512 * 1024 * 1024;
+  bool? _isIgnoringBatteryOptimizations;
+  final Map<TrackId, DownloadedTrackInfo> _downloadsByTrackId =
+      <TrackId, DownloadedTrackInfo>{};
+  final Set<TrackId> _activeDownloadTrackIds = <TrackId>{};
+  final Map<TrackId, Track> _playlistTracksCache = <TrackId, Track>{};
+  final Map<String, AlbumSearchItem> _resolvedAlbumByKey =
+      <String, AlbumSearchItem>{};
+  int _lastSavedQueuePositionMs = -1;
+  DateTime _lastQueuePositionPersistAt = DateTime.fromMillisecondsSinceEpoch(0);
+  bool _smartDownloadMaintenanceInFlight = false;
 
   bool _autoplayEnabled = false;
   bool _isPreloadingAutoplay = false;
@@ -187,6 +227,11 @@ class FlumusicController extends ChangeNotifier {
   final Set<TrackId> _artworkLookupInFlight = <TrackId>{};
 
   final ValueNotifier<int> _positionMsNotifier = ValueNotifier<int>(0);
+  final ValueNotifier<int> _playbackStateRevision = ValueNotifier<int>(0);
+  final ValueNotifier<int> _lyricsRevision = ValueNotifier<int>(0);
+
+  ValueListenable<int> get playbackListenable => _playbackStateRevision;
+  ValueListenable<int> get lyricsListenable => _lyricsRevision;
 
   PlaybackState get playbackState => _playbackState;
 
@@ -304,7 +349,39 @@ class FlumusicController extends ChangeNotifier {
 
   StreamingQualityOption get selectedQuality => _selectedQuality;
   AppIconOption get selectedAppIcon => _selectedAppIcon;
+  AppPreferences get appPreferences => _appPreferences;
+  StorageStats? get storageStats => _storageStats;
+  int get audioCacheUsedBytes => _audioCacheUsedBytes;
+  int get audioCacheLimitBytes => _audioCacheLimitBytes;
+  bool get isBatteryOptimizationExempt =>
+      _isIgnoringBatteryOptimizations ?? !_isPowerSaveMode;
+  List<DownloadedTrackInfo> get downloadedTracks => _downloadsByTrackId.values
+      .where((DownloadedTrackInfo d) => d.status == DownloadStatus.downloaded)
+      .toList(growable: false)
+    ..sort(
+      (DownloadedTrackInfo a, DownloadedTrackInfo b) =>
+          b.downloadedAtEpochMs.compareTo(a.downloadedAtEpochMs),
+    );
+  int get downloadedTrackCount => _downloadsByTrackId.values
+      .where((DownloadedTrackInfo d) => d.status == DownloadStatus.downloaded)
+      .length;
+
+  DownloadStatus downloadStatusFor(TrackId trackId) {
+    if (_activeDownloadTrackIds.contains(trackId)) {
+      return DownloadStatus.downloading;
+    }
+    return _downloadsByTrackId[trackId]?.status ?? DownloadStatus.available;
+  }
+
+  int downloadProgressFor(TrackId trackId) {
+    return _downloadsByTrackId[trackId]?.progressPercent ?? 0;
+  }
+
+  bool isTrackDownloaded(TrackId trackId) =>
+      downloadStatusFor(trackId) == DownloadStatus.downloaded;
   FlumusicVisualStyle get visualStyle => _visualPreferencesService.visualStyle;
+  PlayerBackgroundStyle get playerBackgroundStyle =>
+      _visualPreferencesService.playerBackgroundStyle;
   bool get dynamicLyricsBackground =>
       _visualPreferencesService.dynamicLyricsBackground;
   double get glassTintLevel => _visualPreferencesService.glassTintLevel;
@@ -321,6 +398,12 @@ class FlumusicController extends ChangeNotifier {
     for (final Track t in _favorites) {
       tracks[t.id] = t;
     }
+    for (final DownloadedTrackInfo info in _downloadsByTrackId.values) {
+      tracks.putIfAbsent(info.track.id, () => info.track);
+    }
+    for (final MapEntry<TrackId, Track> entry in _playlistTracksCache.entries) {
+      tracks.putIfAbsent(entry.key, () => entry.value);
+    }
     for (final Track t in _recentHistory) {
       tracks.putIfAbsent(t.id, () => t);
     }
@@ -330,6 +413,15 @@ class FlumusicController extends ChangeNotifier {
     final Track? current = _playbackState.currentTrack;
     if (current != null) {
       tracks.putIfAbsent(current.id, () => current);
+    }
+    final HomeFeed? feed = _homeFeed;
+    if (feed != null) {
+      for (final Track t in feed.basedOnTracks) {
+        tracks.putIfAbsent(t.id, () => t);
+      }
+      for (final Track t in feed.trendingTracks) {
+        tracks.putIfAbsent(t.id, () => t);
+      }
     }
     final SearchResult? result = _searchResult;
     if (result != null) {
@@ -347,6 +439,28 @@ class FlumusicController extends ChangeNotifier {
       }
     }
     return tracks;
+  }
+
+  List<Track> tracksForPlaylist(Playlist playlist) {
+    final Map<TrackId, Track> known = _knownTracksById();
+    return playlist.trackIds.map((TrackId id) {
+      return known[id] ??
+          Track(
+            id: id,
+            title: id.externalId,
+            artist: '',
+            durationMs: BigInt.zero,
+            explicit: false,
+          );
+    }).toList(growable: false);
+  }
+
+  Map<String, List<Track>> get playlistTracksById {
+    final Map<String, List<Track>> byId = <String, List<Track>>{};
+    for (final Playlist playlist in _playlists) {
+      byId[playlist.id] = tracksForPlaylist(playlist);
+    }
+    return byId;
   }
 
   Map<String, List<String>> get playlistArtworkUrls {
@@ -388,6 +502,10 @@ class FlumusicController extends ChangeNotifier {
   /// loads initial library/queue state, and triggers background cache cleanup.
   Future<void> initialize() async {
     _isPowerSaveMode = await _bridge.isPowerSaveMode();
+    if (_bridge is MethodChannelPlatformMediaBridge) {
+      _isIgnoringBatteryOptimizations =
+          await _bridge.isIgnoringBatteryOptimizations();
+    }
     _selectedAppIcon = AppIconOption.fromIconKey(await _bridge.getAppIcon());
     final String? dataDir = await _bridge.getAppDataDir();
     final String dbPath = (dataDir != null && dataDir.isNotEmpty)
@@ -396,13 +514,43 @@ class FlumusicController extends ChangeNotifier {
 
     await _gateway.initRuntime(dbPath: dbPath);
 
+    if (_gateway is RustFlumusicGateway) {
+      final RustFlumusicGateway rustGateway = _gateway;
+      try {
+        _appPreferences = await rustGateway.getAppPreferences();
+        _autoplayEnabled = _appPreferences.autoplayEnabled;
+        _selectedQuality =
+            _streamingQualityFromAudioQuality(_appPreferences.audioQualityWifi);
+      } catch (error) {
+        debugPrint(
+          '[Flumusic] getAppPreferences failed: ${sanitizeErrorForLog(error)}',
+        );
+      }
+      try {
+        final List<DownloadedTrackInfo> savedDownloads =
+            await rustGateway.listDownloadedTracks();
+        _downloadsByTrackId
+          ..clear()
+          ..addEntries(
+            savedDownloads.map(
+              (DownloadedTrackInfo info) =>
+                  MapEntry<TrackId, DownloadedTrackInfo>(info.track.id, info),
+            ),
+          );
+      } catch (error) {
+        debugPrint(
+          '[Flumusic] listDownloadedTracks failed: ${sanitizeErrorForLog(error)}',
+        );
+      }
+    }
+
     try {
       _autoplayEnabled = await _gateway.isAutoplayEnabled();
     } catch (error) {
       debugPrint(
         '[Flumusic] isAutoplayEnabled failed: ${sanitizeErrorForLog(error)}',
       );
-      _autoplayEnabled = false;
+      _autoplayEnabled = _appPreferences.autoplayEnabled;
     }
 
     try {
@@ -436,6 +584,7 @@ class FlumusicController extends ChangeNotifier {
         '[Flumusic] visualPreferencesService.initialize failed: ${sanitizeErrorForLog(error)}',
       );
     }
+    _syncRustContentLocale();
 
     _useNativeAudioPlayer = await _audioPlayer.isSupported();
 
@@ -487,11 +636,99 @@ class FlumusicController extends ChangeNotifier {
       if (_useNativeAudioPlayer) _refreshQueue() else _refreshPlaybackSnapshot(),
     ]);
 
+    if (_audioPlayer is MethodChannelNativeAudioPlayerBridge) {
+      unawaited(
+        _audioPlayer.setAudioCacheLimitMb(_appPreferences.audioCacheLimitMb),
+      );
+    }
+
+    if (_gateway is RustFlumusicGateway && _queue.items.isEmpty) {
+      await _restorePersistedQueueSnapshot(_gateway);
+    }
+
+    unawaited(refreshStorageStats());
     unawaited(_clearExpiredLyricsInBackground());
     unawaited(refreshHomeFeed());
+    if (_appPreferences.smartDownloadEnabled) {
+      unawaited(runSmartDownloadMaintenance());
+    }
 
     _isInitialized = true;
     _safeNotify();
+  }
+
+  Future<void> _restorePersistedQueueSnapshot(
+    RustFlumusicGateway rustGateway,
+  ) async {
+    try {
+      final QueueSnapshot? snapshot = await rustGateway.restoreQueueSnapshot();
+      if (_disposed || snapshot == null || snapshot.queue.items.isEmpty) {
+        return;
+      }
+      _queue = snapshot.queue;
+      _queueState = FlumusicViewState.active;
+      final int? idx = snapshot.queue.currentIndex?.toInt();
+      if (idx != null && idx >= 0 && idx < snapshot.queue.items.length) {
+        final Track track = snapshot.queue.items[idx];
+        final BigInt posMs = snapshot.positionMs;
+        _nativeLastKnownPositionMs = posMs.toInt();
+        if (_useNativeAudioPlayer) {
+          _nativeNeedsReloadOnPlay = true;
+          _playbackState = _buildNativePlaybackState(
+            status: PlaybackStatus.paused,
+            currentTrack: track,
+            positionMs: posMs,
+            bufferedMs: BigInt.zero,
+            durationMs: track.durationMs,
+            queueIndex: BigInt.from(idx),
+            repeatMode: snapshot.queue.repeatMode,
+            shuffleEnabled: snapshot.queue.shuffleEnabled,
+          );
+          _positionMsNotifier.value = posMs.toInt();
+          _updatePaletteForTrack(_withResolvedArtwork(track));
+        }
+      }
+    } catch (error) {
+      debugPrint(
+        '[Flumusic] restoreQueueSnapshot failed: ${sanitizeErrorForLog(error)}',
+      );
+    }
+  }
+
+  void _persistQueueSnapshotInBackground() {
+    if (_disposed || _gateway is! RustFlumusicGateway) return;
+    final RustFlumusicGateway rustGateway = _gateway;
+    final BigInt posMs = _playbackState.positionMs;
+    _lastSavedQueuePositionMs = posMs.toInt();
+    _lastQueuePositionPersistAt = DateTime.now();
+    unawaited(
+      rustGateway
+          .saveQueueSnapshot(positionMs: posMs)
+          .catchError((Object _) {}),
+    );
+  }
+
+  void _maybePersistQueuePosition(PlaybackState state, {bool force = false}) {
+    if (_disposed ||
+        _gateway is! RustFlumusicGateway ||
+        state.currentTrack == null) {
+      return;
+    }
+    final int posMs = state.positionMs.toInt();
+    final DateTime now = DateTime.now();
+    final bool elapsedEnough =
+        now.difference(_lastQueuePositionPersistAt).inSeconds >= 5;
+    final bool deltaEnough = (posMs - _lastSavedQueuePositionMs).abs() >= 3000;
+    if (!force && !(elapsedEnough && deltaEnough)) {
+      return;
+    }
+    _lastSavedQueuePositionMs = posMs;
+    _lastQueuePositionPersistAt = now;
+    unawaited(
+      _gateway
+          .updateQueuePositionMs(positionMs: state.positionMs)
+          .catchError((Object _) {}),
+    );
   }
 
   Future<void> _clearExpiredLyricsInBackground() async {
@@ -551,12 +788,6 @@ class FlumusicController extends ChangeNotifier {
     final Track? current = state.currentTrack;
     final String? prevArtworkUrl = prevState.currentTrack?.artworkUrl;
     if (current != null) {
-      unawaited(
-        _bridge.updatePlaybackProjection(
-          state,
-          manageAudioFocus: !_useNativeAudioPlayer,
-        ),
-      );
       if (current.id != prevTrackId) {
         _playbackDiscontinuity++;
         _anchoredTrackId = null;
@@ -628,6 +859,14 @@ class FlumusicController extends ChangeNotifier {
       _lastPaletteUrl = null;
     }
 
+    if (current != null) {
+      _maybePersistQueuePosition(
+        state,
+        force: state.status == PlaybackStatus.paused &&
+            prevState.status != PlaybackStatus.paused,
+      );
+    }
+
     // Isolate high-frequency (<= 10 Hz) positionMs/bufferedMs ticks from full
     // controller rebuilds so only progress indicators and time labels repaint.
     // Always notify when playbackDiscontinuity advances (e.g. same-track seek)
@@ -641,7 +880,23 @@ class FlumusicController extends ChangeNotifier {
       return;
     }
 
-    _safeNotify();
+    if (current != null) {
+      unawaited(
+        _bridge.updatePlaybackProjection(
+          state,
+          manageAudioFocus: !_useNativeAudioPlayer,
+        ),
+      );
+    }
+
+    final bool trackChanged = current?.id != prevTrackId;
+    final bool miniPlayerVisibilityChanged =
+        (prevTrackId == null) != (current == null);
+    if (trackChanged || miniPlayerVisibilityChanged) {
+      _safeNotify();
+    } else {
+      _notifyPlaybackOnly();
+    }
   }
 
   void _handlePlatformMediaEvent(PlatformMediaEvent event) {
@@ -724,6 +979,12 @@ class FlumusicController extends ChangeNotifier {
     bool checkAutoplay = true,
   }) async {
     final int gen = ++_nativePlaybackGeneration;
+    _nextTrackPrefetchTimer?.cancel();
+    if (_gateway is RustFlumusicGateway) {
+      unawaited(
+        _gateway.cancelPendingStreamResolutions().catchError((Object _) => BigInt.zero),
+      );
+    }
     final int safeStartMs = startPositionMs < 0 ? 0 : startPositionMs;
 
     if (!isRetry) {
@@ -796,6 +1057,8 @@ class FlumusicController extends ChangeNotifier {
         startPositionMs: safeStartMs,
         metadata: track,
         mimeType: resolved.mimeType,
+        ipMode: resolved.ipMode,
+        winningClient: resolved.winningClient,
         autoPlay: autoPlay,
       );
       return true;
@@ -984,6 +1247,8 @@ class FlumusicController extends ChangeNotifier {
             startPositionMs: safeResumePosMs,
             metadata: track,
             mimeType: resolved.mimeType,
+            ipMode: resolved.ipMode,
+            winningClient: resolved.winningClient,
             autoPlay: shouldResumePlaying,
           );
           return true;
@@ -1087,6 +1352,7 @@ class FlumusicController extends ChangeNotifier {
       _nativeErrorRetryCount = 0;
       _nativeExcludedClientsForTrack.clear();
       _nativeNeedsReloadOnPlay = false;
+      _scheduleNextTrackPrefetch();
     }
 
     final BigInt effectiveDurationMs = event.durationMs > 0
@@ -1219,6 +1485,41 @@ class FlumusicController extends ChangeNotifier {
     }
   }
 
+  void _scheduleNextTrackPrefetch() {
+    if (_disposed ||
+        !_useNativeAudioPlayer ||
+        _playbackState.repeatMode == RepeatMode.one ||
+        _gateway is! RustFlumusicGateway) {
+      return;
+    }
+    final int? nextIdx = _computeAdjacentQueueIndex(1);
+    if (nextIdx == null || nextIdx < 0 || nextIdx >= _queue.items.length) {
+      return;
+    }
+    final Track nextTrack = _queue.items[nextIdx];
+    if (_lastPrefetchedNextTrackId == nextTrack.id ||
+        _playbackState.currentTrack?.id == nextTrack.id) {
+      return;
+    }
+    final RustFlumusicGateway rustGateway = _gateway;
+    final int generation = _nativePlaybackGeneration;
+    _nextTrackPrefetchTimer?.cancel();
+    _nextTrackPrefetchTimer = Timer(const Duration(milliseconds: 2200), () {
+      if (_disposed ||
+          generation != _nativePlaybackGeneration ||
+          _playbackState.status != PlaybackStatus.playing ||
+          _playbackState.repeatMode == RepeatMode.one) {
+        return;
+      }
+      _lastPrefetchedNextTrackId = nextTrack.id;
+      unawaited(
+        rustGateway
+            .prefetchStreamSource(trackId: nextTrack.id)
+            .catchError((Object _) => false),
+      );
+    });
+  }
+
   int? _computeAdjacentQueueIndex(int delta) {
     final int length = _queue.items.length;
     if (length == 0) return null;
@@ -1272,13 +1573,6 @@ class FlumusicController extends ChangeNotifier {
     _queue = updatedQueue;
     _queueState =
         _queue.items.isEmpty ? FlumusicViewState.empty : FlumusicViewState.active;
-    try {
-      await _gateway.loadQueue(queue: updatedQueue);
-    } catch (error) {
-      debugPrint(
-        '[Flumusic] loadQueue sync failed: ${sanitizeErrorForLog(error)}',
-      );
-    }
 
     final Track track = _queue.items[targetIndex];
     _activeMediaMode = mode;
@@ -1286,17 +1580,29 @@ class FlumusicController extends ChangeNotifier {
         mode == PlaybackMediaMode.video ? videoThumbnailUrl : null;
     _mediaModeNotice = null;
 
+    // Sync queue to Rust concurrently without blocking frame-0 optimistic UI or stream resolution.
+    final Future<void> queueSync = _gateway.loadQueue(queue: updatedQueue).then(
+      (_) {},
+      onError: (Object error) {
+        debugPrint(
+          '[Flumusic] loadQueue sync failed: ${sanitizeErrorForLog(error)}',
+        );
+      },
+    );
+
     final bool ok = await _nativeResolveAndLoad(
       track: track,
       mode: mode,
       startPositionMs: 0,
       checkAutoplay: false,
     );
+    await queueSync;
     if (ok) {
       await _gateway.recordPlay(
         track: track,
         playedAtEpochMs: BigInt.from(DateTime.now().millisecondsSinceEpoch),
       );
+      _persistQueueSnapshotInBackground();
       await _refreshHistory();
       _safeNotify();
     }
@@ -1416,6 +1722,7 @@ class FlumusicController extends ChangeNotifier {
       final YouTubeAuthStatus status =
           await _gateway.setYouTubeAuthCookies(rawCookies: rawCookies);
       _youtubeAuthStatus = status;
+      _searchCache.clear();
       unawaited(refreshHomeFeed(forceRefresh: true));
       return status;
     } finally {
@@ -1432,6 +1739,7 @@ class FlumusicController extends ChangeNotifier {
     try {
       final YouTubeAuthStatus status = await _gateway.clearYouTubeAuthCookies();
       _youtubeAuthStatus = status;
+      _searchCache.clear();
       unawaited(refreshHomeFeed(forceRefresh: true));
       return status;
     } finally {
@@ -1508,28 +1816,45 @@ class FlumusicController extends ChangeNotifier {
     _mediaModeNotice = null;
     try {
       if (_useNativeAudioPlayer) {
-        final AudioQueue queue = await _gateway.selectQueueTracks(
-          tracks: <Track>[track],
-          startIndex: 0,
+        final AudioQueue optimisticQueue = AudioQueue(
+          items: <Track>[track],
+          currentIndex: BigInt.zero,
+          repeatMode: _queue.repeatMode,
+          shuffleEnabled: _queue.shuffleEnabled,
+          shuffleOrder: Uint64List(0),
         );
-        _queue = queue;
-        _queueState = _queue.items.isEmpty
-            ? FlumusicViewState.empty
-            : FlumusicViewState.active;
+        _queue = optimisticQueue;
+        _queueState = FlumusicViewState.active;
         _activeMediaMode = mode;
         _videoPreviewThumbnailUrl =
             mode == PlaybackMediaMode.video ? videoThumbnailUrl : null;
-        final bool ok = await _nativeResolveAndLoad(
+
+        // Start FFI queue sync and stream resolution concurrently; frame-0 optimistic
+        // loading state is painted synchronously inside _nativeResolveAndLoad.
+        final Future<AudioQueue> queueSyncFuture = _gateway.selectQueueTracks(
+          tracks: <Track>[track],
+          startIndex: 0,
+        );
+        final Future<bool> resolveFuture = _nativeResolveAndLoad(
           track: track,
           mode: mode,
           startPositionMs: 0,
           checkAutoplay: false,
         );
+        final AudioQueue syncedQueue = await queueSyncFuture;
+        if (!_disposed && _playbackState.currentTrack?.id == track.id) {
+          _queue = syncedQueue;
+          _queueState = _queue.items.isEmpty
+              ? FlumusicViewState.empty
+              : FlumusicViewState.active;
+        }
+        final bool ok = await resolveFuture;
         if (ok) {
           await _gateway.recordPlay(
             track: track,
             playedAtEpochMs: BigInt.from(DateTime.now().millisecondsSinceEpoch),
           );
+          _persistQueueSnapshotInBackground();
           await _refreshHistory();
           _safeNotify();
         }
@@ -1548,6 +1873,7 @@ class FlumusicController extends ChangeNotifier {
           _refreshQueue(),
           _refreshHistory(),
         ]);
+        _persistQueueSnapshotInBackground();
         _safeNotify();
       }
     } catch (_) {
@@ -1565,32 +1891,48 @@ class FlumusicController extends ChangeNotifier {
   Future<void> playTracks(List<Track> tracks, {int startIndex = 0}) async {
     if (tracks.isEmpty) return;
     final int clampedIndex = startIndex.clamp(0, tracks.length - 1);
+    final Track selectedTrack = tracks[clampedIndex];
     _inQueueTransition = true;
-    _pendingMediaModeTrackId = tracks[clampedIndex].id;
+    _pendingMediaModeTrackId = selectedTrack.id;
     _activeMediaMode = PlaybackMediaMode.song;
     _videoPreviewThumbnailUrl = null;
     _mediaModeNotice = null;
     try {
       if (_useNativeAudioPlayer) {
-        final AudioQueue queue = await _gateway.selectQueueTracks(
+        final AudioQueue optimisticQueue = AudioQueue(
+          items: List<Track>.unmodifiable(tracks),
+          currentIndex: BigInt.from(clampedIndex),
+          repeatMode: _queue.repeatMode,
+          shuffleEnabled: _queue.shuffleEnabled,
+          shuffleOrder: Uint64List(0),
+        );
+        _queue = optimisticQueue;
+        _queueState = FlumusicViewState.active;
+
+        final Future<AudioQueue> queueSyncFuture = _gateway.selectQueueTracks(
           tracks: tracks,
           startIndex: clampedIndex,
         );
-        _queue = queue;
-        _queueState = _queue.items.isEmpty
-            ? FlumusicViewState.empty
-            : FlumusicViewState.active;
-        final bool ok = await _nativeResolveAndLoad(
-          track: tracks[clampedIndex],
+        final Future<bool> resolveFuture = _nativeResolveAndLoad(
+          track: selectedTrack,
           mode: PlaybackMediaMode.song,
           startPositionMs: 0,
           checkAutoplay: false,
         );
+        final AudioQueue syncedQueue = await queueSyncFuture;
+        if (!_disposed && _playbackState.currentTrack?.id == selectedTrack.id) {
+          _queue = syncedQueue;
+          _queueState = _queue.items.isEmpty
+              ? FlumusicViewState.empty
+              : FlumusicViewState.active;
+        }
+        final bool ok = await resolveFuture;
         if (ok) {
           await _gateway.recordPlay(
-            track: tracks[clampedIndex],
+            track: selectedTrack,
             playedAtEpochMs: BigInt.from(DateTime.now().millisecondsSinceEpoch),
           );
+          _persistQueueSnapshotInBackground();
           await _refreshHistory();
           _safeNotify();
         }
@@ -1609,6 +1951,7 @@ class FlumusicController extends ChangeNotifier {
           _refreshQueue(),
           _refreshHistory(),
         ]);
+        _persistQueueSnapshotInBackground();
         _safeNotify();
       }
     } finally {
@@ -1782,6 +2125,8 @@ class FlumusicController extends ChangeNotifier {
           startPositionMs: savedPositionMs.toInt(),
           metadata: counterpart.track,
           mimeType: resolved.mimeType,
+          ipMode: resolved.ipMode,
+          winningClient: resolved.winningClient,
         );
         return true;
       }
@@ -2085,6 +2430,7 @@ class FlumusicController extends ChangeNotifier {
     _queue = await _gateway.addToQueue(track: track);
     _queueState =
         _queue.items.isEmpty ? FlumusicViewState.empty : FlumusicViewState.active;
+    _persistQueueSnapshotInBackground();
     _safeNotify();
   }
 
@@ -2092,6 +2438,7 @@ class FlumusicController extends ChangeNotifier {
     _queue = await _gateway.insertNext(track: track);
     _queueState =
         _queue.items.isEmpty ? FlumusicViewState.empty : FlumusicViewState.active;
+    _persistQueueSnapshotInBackground();
     _safeNotify();
   }
 
@@ -2100,6 +2447,7 @@ class FlumusicController extends ChangeNotifier {
     _queue = await _gateway.removeFromQueue(index: absoluteIndex);
     _queueState =
         _queue.items.isEmpty ? FlumusicViewState.empty : FlumusicViewState.active;
+    _persistQueueSnapshotInBackground();
     _safeNotify();
     unawaited(_maybePreloadAutoplay());
   }
@@ -2107,6 +2455,7 @@ class FlumusicController extends ChangeNotifier {
   Future<void> setAutoplayEnabled(bool enabled) async {
     final bool updated = await _gateway.setAutoplayEnabled(enabled: enabled);
     _autoplayEnabled = updated;
+    _appPreferences = _copyAppPreferences(autoplayEnabled: updated);
     _safeNotify();
     if (_autoplayEnabled) {
       unawaited(_maybePreloadAutoplay());
@@ -2132,7 +2481,7 @@ class FlumusicController extends ChangeNotifier {
     if (upcomingCount > 2) return;
 
     _isPreloadingAutoplay = true;
-    _safeNotify();
+    _notifyPlaybackOnly();
     try {
       final List<Track> suggestions = await _gateway.fetchAutoplaySuggestions(
         seedTrack: currentTrack,
@@ -2152,7 +2501,7 @@ class FlumusicController extends ChangeNotifier {
       );
     } finally {
       _isPreloadingAutoplay = false;
-      _safeNotify();
+      _notifyPlaybackOnly();
     }
   }
 
@@ -2296,6 +2645,84 @@ class FlumusicController extends ChangeNotifier {
     _safeNotify();
   }
 
+  String _searchCacheKey(String trimmedQuery, SearchFilter filter) =>
+      '${filter.name}|${trimmedQuery.toLowerCase()}';
+
+  MusicSearchResult? _lookupExactSearchCache(
+    String trimmedQuery,
+    SearchFilter filter,
+  ) {
+    final String key = _searchCacheKey(trimmedQuery, filter);
+    final MusicSearchResult? hit = _searchCache.remove(key);
+    if (hit != null) {
+      // Refresh LRU recency.
+      _searchCache[key] = hit;
+    }
+    return hit;
+  }
+
+  MusicSearchResult? _lookupPrefixSearchCache(
+    String trimmedQuery,
+    SearchFilter filter,
+  ) {
+    final String prefixBase = '${filter.name}|';
+    final String lower = trimmedQuery.toLowerCase();
+    MusicSearchResult? bestMatch;
+    int bestLen = 0;
+    for (final MapEntry<String, MusicSearchResult> entry
+        in _searchCache.entries) {
+      if (!entry.key.startsWith(prefixBase)) continue;
+      final String cachedQuery = entry.key.substring(prefixBase.length);
+      if (cachedQuery.length >= 2 &&
+          cachedQuery.length < lower.length &&
+          lower.startsWith(cachedQuery) &&
+          cachedQuery.length > bestLen) {
+        bestLen = cachedQuery.length;
+        bestMatch = entry.value;
+      }
+    }
+    return bestMatch;
+  }
+
+  void _storeSearchCache(
+    String trimmedQuery,
+    SearchFilter filter,
+    MusicSearchResult result,
+  ) {
+    final String key = _searchCacheKey(trimmedQuery, filter);
+    _searchCache.remove(key);
+    if (_searchCache.length >= kMaxSearchCacheEntries) {
+      _searchCache.remove(_searchCache.keys.first);
+    }
+    _searchCache[key] = result;
+  }
+
+  void _applyMusicSearchResult(String trimmedQuery, MusicSearchResult enriched) {
+    _musicSearchResult = enriched;
+    _searchResult = SearchResult(
+      tracks: enriched.songs,
+      artists: enriched.artists
+          .map((ArtistSearchItem a) => a.name)
+          .toList(growable: false),
+      albums: enriched.albums
+          .map((AlbumSearchItem a) => a.title)
+          .toList(growable: false),
+    );
+    _recentQueries.remove(trimmedQuery);
+    _recentQueries.insert(0, trimmedQuery);
+    if (_recentQueries.length > 10) {
+      _recentQueries.removeRange(10, _recentQueries.length);
+    }
+
+    final bool isEmpty = enriched.topResult == null &&
+        enriched.songs.isEmpty &&
+        enriched.artists.isEmpty &&
+        enriched.albums.isEmpty &&
+        enriched.videos.isEmpty;
+    _searchState = isEmpty ? FlumusicViewState.empty : FlumusicViewState.active;
+    _searchErrorMessage = null;
+  }
+
   void onSearchQueryChanged(String query) {
     _searchDebounceTimer?.cancel();
     _resetGenreBrowseState();
@@ -2312,8 +2739,24 @@ class FlumusicController extends ChangeNotifier {
       return;
     }
 
+    final MusicSearchResult? exactCached =
+        _lookupExactSearchCache(trimmed, _searchFilter);
+    if (exactCached != null) {
+      _searchGeneration++;
+      _applyMusicSearchResult(trimmed, exactCached);
+      _safeNotify();
+      return;
+    }
+
     _searchErrorMessage = null;
-    _searchState = FlumusicViewState.loading;
+    final MusicSearchResult? prefixWarm =
+        _lookupPrefixSearchCache(trimmed, _searchFilter);
+    if (prefixWarm != null) {
+      _musicSearchResult = prefixWarm;
+      _searchState = FlumusicViewState.active;
+    } else {
+      _searchState = FlumusicViewState.loading;
+    }
     _safeNotify();
 
     _searchDebounceTimer = Timer(_searchDebounce, () {
@@ -2373,7 +2816,7 @@ class FlumusicController extends ChangeNotifier {
     _searchErrorMessage = null;
     _searchState = FlumusicViewState.loading;
     _safeNotify();
-    await _executeSearch(trimmed);
+    await _executeSearch(trimmed, bypassCache: true);
   }
 
   static MusicSearchFilter _toRustSearchFilter(SearchFilter filter) {
@@ -2452,45 +2895,46 @@ class FlumusicController extends ChangeNotifier {
     );
   }
 
-  Future<void> _executeSearch(String trimmedQuery) async {
+  Future<void> _executeSearch(
+    String trimmedQuery, {
+    bool bypassCache = false,
+  }) async {
     if (_disposed || _searchQuery.trim() != trimmedQuery) return;
+    final SearchFilter activeFilter = _searchFilter;
+    if (!bypassCache) {
+      final MusicSearchResult? cached =
+          _lookupExactSearchCache(trimmedQuery, activeFilter);
+      if (cached != null) {
+        _searchGeneration++;
+        _applyMusicSearchResult(trimmedQuery, cached);
+        _safeNotify();
+        return;
+      }
+    }
+
     final int generation = ++_searchGeneration;
     try {
       final MusicSearchResult rawResult = await _gateway.searchMusic(
         query: trimmedQuery,
-        filter: _toRustSearchFilter(_searchFilter),
+        filter: _toRustSearchFilter(activeFilter),
       );
       if (_disposed ||
           generation != _searchGeneration ||
-          _searchQuery.trim() != trimmedQuery) {
+          _searchQuery.trim() != trimmedQuery ||
+          _searchFilter != activeFilter) {
         return;
       }
 
       final MusicSearchResult enriched = _enrichMusicSearchResult(rawResult);
-      _musicSearchResult = enriched;
-      _searchResult = SearchResult(
-        tracks: enriched.songs,
-        artists: enriched.artists
-            .map((ArtistSearchItem a) => a.name)
-            .toList(growable: false),
-        albums: enriched.albums
-            .map((AlbumSearchItem a) => a.title)
-            .toList(growable: false),
-      );
-      _recentQueries.remove(trimmedQuery);
-      _recentQueries.insert(0, trimmedQuery);
-      if (_recentQueries.length > 10) {
-        _recentQueries.removeRange(10, _recentQueries.length);
-      }
-
       final bool isEmpty = enriched.topResult == null &&
           enriched.songs.isEmpty &&
           enriched.artists.isEmpty &&
           enriched.albums.isEmpty &&
           enriched.videos.isEmpty;
-      _searchState =
-          isEmpty ? FlumusicViewState.empty : FlumusicViewState.active;
-      _searchErrorMessage = null;
+      if (!isEmpty) {
+        _storeSearchCache(trimmedQuery, activeFilter, enriched);
+      }
+      _applyMusicSearchResult(trimmedQuery, enriched);
     } catch (error) {
       if (_disposed ||
           generation != _searchGeneration ||
@@ -2543,6 +2987,7 @@ class FlumusicController extends ChangeNotifier {
   }
 
   Future<void> addTrackToPlaylist(String playlistId, Track track) async {
+    _playlistTracksCache[track.id] = track;
     await _gateway.addTrackToPlaylist(playlistId: playlistId, track: track);
     _playlists = await _gateway.listPlaylists();
     _safeNotify();
@@ -2571,6 +3016,90 @@ class FlumusicController extends ChangeNotifier {
 
   Future<AlbumDetail> fetchAlbumDetail(String browseId) =>
       _gateway.fetchAlbumDetail(browseId: browseId);
+
+  Future<AlbumSearchItem?> resolveAlbumForTrack(
+    Track track, {
+    String? albumId,
+  }) async {
+    final String? explicitId = albumId?.trim();
+    if (explicitId != null && explicitId.isNotEmpty) {
+      return AlbumSearchItem(
+        browseId: explicitId,
+        title: (track.album != null && track.album!.trim().isNotEmpty)
+            ? track.album!.trim()
+            : track.title,
+        artist: track.artist,
+        artworkUrl: resolvedArtworkUrlFor(track),
+        isSingle: false,
+      );
+    }
+
+    final String albumTitle = track.album?.trim() ?? '';
+    if (albumTitle.isEmpty) {
+      return null;
+    }
+    if (albumTitle.startsWith('MPREb_') || albumTitle.startsWith('OLAK5uy_')) {
+      return AlbumSearchItem(
+        browseId: albumTitle,
+        title: track.title,
+        artist: track.artist,
+        artworkUrl: resolvedArtworkUrlFor(track),
+        isSingle: false,
+      );
+    }
+
+    final String artistLower = track.artist.trim().toLowerCase();
+    final String albumLower = albumTitle.toLowerCase();
+    final String cacheKey = '$albumLower::$artistLower';
+    final AlbumSearchItem? cached = _resolvedAlbumByKey[cacheKey];
+    if (cached != null) {
+      return cached;
+    }
+
+    AlbumSearchItem? pickBest(List<AlbumSearchItem> candidates) {
+      if (candidates.isEmpty) return null;
+      for (final AlbumSearchItem item in candidates) {
+        if (item.title.trim().toLowerCase() == albumLower &&
+            (artistLower.isEmpty ||
+                item.artist.trim().toLowerCase().contains(artistLower) ||
+                artistLower.contains(item.artist.trim().toLowerCase()))) {
+          return item;
+        }
+      }
+      for (final AlbumSearchItem item in candidates) {
+        final String candTitle = item.title.trim().toLowerCase();
+        if (candTitle == albumLower ||
+            candTitle.contains(albumLower) ||
+            albumLower.contains(candTitle)) {
+          return item;
+        }
+      }
+      return candidates.first;
+    }
+
+    final MusicSearchResult? existingSearch = _musicSearchResult;
+    if (existingSearch != null && existingSearch.albums.isNotEmpty) {
+      for (final AlbumSearchItem item in existingSearch.albums) {
+        if (item.title.trim().toLowerCase() == albumLower) {
+          _resolvedAlbumByKey[cacheKey] = item;
+          return item;
+        }
+      }
+    }
+
+    final String query =
+        artistLower.isEmpty ? albumTitle : '$albumTitle ${track.artist.trim()}';
+    final MusicSearchResult result = await _gateway.searchMusic(
+      query: query,
+      filter: MusicSearchFilter.albums,
+    );
+    final AlbumSearchItem? match = pickBest(result.albums) ??
+        (result.topResult?.album != null ? result.topResult!.album : null);
+    if (match != null) {
+      _resolvedAlbumByKey[cacheKey] = match;
+    }
+    return match;
+  }
 
   void _scheduleDeferredTrackMetadata(Track track, int generation) {
     _deferredMetadataTimer?.cancel();
@@ -2673,13 +3202,13 @@ class FlumusicController extends ChangeNotifier {
       _lyricsKind = LyricsKind.none;
       _lyricsErrorMessage = null;
       _lyricsState = FlumusicViewState.empty;
-      _safeNotify();
+      _notifyLyricsOnly();
       return;
     }
 
     if (!forceRefresh && _lyricsCache.containsKey(track.id)) {
       _applyCachedLyrics(track.id);
-      _safeNotify();
+      _notifyLyricsOnly();
       return;
     }
 
@@ -2693,7 +3222,7 @@ class FlumusicController extends ChangeNotifier {
     _lyricsInFlightGeneration = generation;
     _lyricsErrorMessage = null;
     _lyricsState = FlumusicViewState.loading;
-    _safeNotify();
+    _notifyLyricsOnly();
 
     try {
       final LyricsPayload payload = await _gateway.fetchLyrics(
@@ -2735,7 +3264,7 @@ class FlumusicController extends ChangeNotifier {
         _lyricsInFlightGeneration = null;
       }
     }
-    _safeNotify();
+    _notifyLyricsOnly();
   }
 
   Future<void> setLyricsOffsetMs(int offsetMs) async {
@@ -2743,7 +3272,7 @@ class FlumusicController extends ChangeNotifier {
     final int persisted = await _gateway.setLyricsOffsetMs(offsetMs: clamped);
     _lyricsOffsetMs = persisted.clamp(-1500, 1500);
     _playbackDiscontinuity++;
-    _safeNotify();
+    _notifyLyricsOnly();
   }
 
   Future<void> adjustLyricsOffsetMs(int deltaMs) =>
@@ -2773,6 +3302,9 @@ class FlumusicController extends ChangeNotifier {
   Future<void> setVisualStyle(FlumusicVisualStyle style) =>
       _visualPreferencesService.setVisualStyle(style);
 
+  Future<void> setPlayerBackgroundStyle(PlayerBackgroundStyle style) =>
+      _visualPreferencesService.setPlayerBackgroundStyle(style);
+
   Future<void> setDynamicLyricsBackground(bool enabled) =>
       _visualPreferencesService.setDynamicLyricsBackground(enabled);
 
@@ -2784,11 +3316,30 @@ class FlumusicController extends ChangeNotifier {
 
   Future<void> setRecommendationCountryCode(String code) async {
     await _visualPreferencesService.setCountryCode(code);
+    _searchCache.clear();
+    _syncRustContentLocale();
     unawaited(
       refreshHomeFeed(
         countryCode: _visualPreferencesService.countryCode,
         forceRefresh: true,
       ),
+    );
+  }
+
+  void _syncRustContentLocale() {
+    if (_gateway is! RustFlumusicGateway) return;
+    final String country = _detectRegionCountryCode();
+    String language = 'en';
+    try {
+      final String rawLang = PlatformDispatcher.instance.locale.languageCode;
+      if (rawLang.trim().length == 2) {
+        language = rawLang.trim().toLowerCase();
+      }
+    } catch (_) {}
+    unawaited(
+      _gateway
+          .setContentLocale(languageCode: language, countryCode: country)
+          .catchError((Object _) {}),
     );
   }
 
@@ -2846,7 +3397,7 @@ class FlumusicController extends ChangeNotifier {
         _lastPaletteUrl = url;
         if (_currentPalette != palette) {
           _currentPalette = palette;
-          _safeNotify();
+          _notifyPlaybackOnly();
         }
       }),
     );
@@ -2861,10 +3412,306 @@ class FlumusicController extends ChangeNotifier {
     return _lastClearedLyricsCount;
   }
 
+  static StreamingQualityOption _streamingQualityFromAudioQuality(
+    AudioQuality quality,
+  ) {
+    return switch (quality) {
+      AudioQuality.standard => StreamingQualityOption.low,
+      AudioQuality.high => StreamingQualityOption.high,
+      AudioQuality.lossless => StreamingQualityOption.high,
+    };
+  }
+
+  static AudioQuality _audioQualityFromStreamingOption(
+    StreamingQualityOption option,
+  ) {
+    return switch (option) {
+      StreamingQualityOption.low => AudioQuality.standard,
+      StreamingQualityOption.balanced => AudioQuality.high,
+      StreamingQualityOption.high => AudioQuality.lossless,
+    };
+  }
+
+  AppPreferences _copyAppPreferences({
+    AudioQuality? audioQualityWifi,
+    AudioQuality? audioQualityCellular,
+    bool? autoplayEnabled,
+    List<String>? lyricsProviderOrder,
+    int? audioCacheLimitMb,
+    bool? offlineOnlyMode,
+    bool? smartDownloadEnabled,
+    bool? smartDownloadWifiOnly,
+    int? smartDownloadLimitMb,
+  }) {
+    return AppPreferences(
+      audioQualityWifi: audioQualityWifi ?? _appPreferences.audioQualityWifi,
+      audioQualityCellular:
+          audioQualityCellular ?? _appPreferences.audioQualityCellular,
+      autoplayEnabled: autoplayEnabled ?? _appPreferences.autoplayEnabled,
+      lyricsProviderOrder:
+          lyricsProviderOrder ?? _appPreferences.lyricsProviderOrder,
+      audioCacheLimitMb: audioCacheLimitMb ?? _appPreferences.audioCacheLimitMb,
+      offlineOnlyMode: offlineOnlyMode ?? _appPreferences.offlineOnlyMode,
+      smartDownloadEnabled:
+          smartDownloadEnabled ?? _appPreferences.smartDownloadEnabled,
+      smartDownloadWifiOnly:
+          smartDownloadWifiOnly ?? _appPreferences.smartDownloadWifiOnly,
+      smartDownloadLimitMb:
+          smartDownloadLimitMb ?? _appPreferences.smartDownloadLimitMb,
+    );
+  }
+
+  Future<AppPreferences> updateAppPreferences(AppPreferences next) async {
+    final bool lyricsOrderChanged =
+        !listEquals(_appPreferences.lyricsProviderOrder, next.lyricsProviderOrder);
+    final bool cacheLimitChanged =
+        _appPreferences.audioCacheLimitMb != next.audioCacheLimitMb;
+    final bool smartEnabledTurnedOn =
+        !_appPreferences.smartDownloadEnabled && next.smartDownloadEnabled;
+
+    AppPreferences applied = next;
+    if (_gateway is RustFlumusicGateway) {
+      applied = await _gateway.setAppPreferences(prefs: next);
+    }
+
+    _appPreferences = applied;
+    _autoplayEnabled = applied.autoplayEnabled;
+    _selectedQuality =
+        _streamingQualityFromAudioQuality(applied.audioQualityWifi);
+
+    if (lyricsOrderChanged) {
+      _lyricsCache.clear();
+    }
+    if (cacheLimitChanged &&
+        _audioPlayer is MethodChannelNativeAudioPlayerBridge) {
+      unawaited(_audioPlayer.setAudioCacheLimitMb(applied.audioCacheLimitMb));
+    }
+    _safeNotify();
+
+    if (smartEnabledTurnedOn) {
+      unawaited(runSmartDownloadMaintenance());
+    }
+    return applied;
+  }
+
+  Future<void> refreshStorageStats() async {
+    if (_gateway is RustFlumusicGateway) {
+      try {
+        _storageStats = await _gateway.getStorageStats();
+      } catch (error) {
+        debugPrint(
+          '[Flumusic] getStorageStats failed: ${sanitizeErrorForLog(error)}',
+        );
+      }
+    }
+    if (_audioPlayer is MethodChannelNativeAudioPlayerBridge) {
+      final (int, int)? audioCache = await _audioPlayer.getAudioCacheStats();
+      if (audioCache != null) {
+        _audioCacheUsedBytes = audioCache.$1;
+        _audioCacheLimitBytes = audioCache.$2;
+      }
+    }
+    _safeNotify();
+  }
+
+  Future<int> clearCacheScope(CacheClearScope scope) async {
+    int cleared = 0;
+    if (_gateway is RustFlumusicGateway) {
+      cleared = (await _gateway.clearCache(scope: scope)).toInt();
+    } else if (scope == CacheClearScope.lyrics ||
+        scope == CacheClearScope.all) {
+      cleared = await clearExpiredCache();
+    }
+
+    if ((scope == CacheClearScope.all ||
+            scope == CacheClearScope.streamUrls) &&
+        _audioPlayer is MethodChannelNativeAudioPlayerBridge) {
+      await _audioPlayer.clearAudioCache();
+    }
+    if (scope == CacheClearScope.all || scope == CacheClearScope.lyrics) {
+      _lyricsCache.clear();
+      _lastClearedLyricsCount = cleared;
+    }
+    if (scope == CacheClearScope.all || scope == CacheClearScope.artwork) {
+      _resolvedArtworkUrls.clear();
+    }
+    if (scope == CacheClearScope.all || scope == CacheClearScope.homeFeed) {
+      _homeFeed = null;
+    }
+    if (scope == CacheClearScope.downloads) {
+      _downloadsByTrackId.clear();
+      _activeDownloadTrackIds.clear();
+    }
+    await refreshStorageStats();
+    return cleared;
+  }
+
+  Future<String> exportRedactedDiagnostics() async {
+    if (_gateway is RustFlumusicGateway) {
+      return _gateway.exportRedactedDiagnostics();
+    }
+    return 'Flumusic Redacted Diagnostics\nBuffered entries: 0\n';
+  }
+
+  Future<DownloadedTrackInfo?> downloadTrack(
+    Track track, {
+    bool isAutoDownload = false,
+  }) async {
+    if (_gateway is! RustFlumusicGateway) return null;
+    if (_activeDownloadTrackIds.contains(track.id)) {
+      return _downloadsByTrackId[track.id];
+    }
+
+    final int nowMs = DateTime.now().millisecondsSinceEpoch;
+    _activeDownloadTrackIds.add(track.id);
+    _downloadsByTrackId[track.id] = DownloadedTrackInfo(
+      track: track,
+      status: DownloadStatus.downloading,
+      progressPercent: 1,
+      filePath: null,
+      sizeBytes: BigInt.zero,
+      isAutoDownload: isAutoDownload,
+      downloadedAtEpochMs: BigInt.from(nowMs),
+      lastPlayedAtEpochMs: BigInt.from(nowMs),
+    );
+    _safeNotify();
+
+    try {
+      final DownloadedTrackInfo completed = await _gateway.downloadTrackOffline(
+        track: track,
+        isAutoDownload: isAutoDownload,
+      );
+      if (_disposed) return completed;
+      _downloadsByTrackId[track.id] = completed;
+      unawaited(refreshStorageStats());
+      return completed;
+    } catch (error) {
+      debugPrint(
+        '[Flumusic] downloadTrackOffline failed: ${sanitizeErrorForLog(error)}',
+      );
+      if (!_disposed) {
+        if (_downloadsByTrackId.containsKey(track.id)) {
+          _downloadsByTrackId[track.id] = DownloadedTrackInfo(
+            track: track,
+            status: DownloadStatus.failed,
+            progressPercent: 0,
+            filePath: null,
+            sizeBytes: BigInt.zero,
+            isAutoDownload: isAutoDownload,
+            downloadedAtEpochMs: BigInt.from(nowMs),
+            lastPlayedAtEpochMs: BigInt.from(nowMs),
+          );
+        }
+      }
+      return null;
+    } finally {
+      _activeDownloadTrackIds.remove(track.id);
+      _safeNotify();
+    }
+  }
+
+  Future<bool> cancelDownload(TrackId trackId) async {
+    bool cancelled = false;
+    if (_gateway is RustFlumusicGateway) {
+      cancelled = await _gateway.cancelTrackDownload(trackId: trackId);
+    }
+    _activeDownloadTrackIds.remove(trackId);
+    _downloadsByTrackId.remove(trackId);
+    _safeNotify();
+    return cancelled;
+  }
+
+  Future<bool> deleteDownload(TrackId trackId) async {
+    bool deleted = false;
+    if (_gateway is RustFlumusicGateway) {
+      deleted = await _gateway.deleteDownloadedTrack(trackId: trackId);
+    }
+    _activeDownloadTrackIds.remove(trackId);
+    _downloadsByTrackId.remove(trackId);
+    unawaited(refreshStorageStats());
+    _safeNotify();
+    return deleted;
+  }
+
+  Future<void> toggleDownloadTrack(Track track) async {
+    switch (downloadStatusFor(track.id)) {
+      case DownloadStatus.downloaded:
+        await deleteDownload(track.id);
+      case DownloadStatus.downloading:
+        await cancelDownload(track.id);
+      case DownloadStatus.available:
+      case DownloadStatus.failed:
+        await downloadTrack(track);
+    }
+  }
+
+  Future<void> downloadTracksBatch(List<Track> tracks) async {
+    for (final Track track in tracks) {
+      if (_disposed) return;
+      final DownloadStatus status = downloadStatusFor(track.id);
+      if (status == DownloadStatus.downloaded ||
+          status == DownloadStatus.downloading) {
+        continue;
+      }
+      await downloadTrack(track);
+    }
+  }
+
+  Future<void> runSmartDownloadMaintenance() async {
+    if (_disposed ||
+        _smartDownloadMaintenanceInFlight ||
+        _gateway is! RustFlumusicGateway ||
+        !_appPreferences.smartDownloadEnabled ||
+        _appPreferences.offlineOnlyMode) {
+      return;
+    }
+    _smartDownloadMaintenanceInFlight = true;
+    try {
+      final RustFlumusicGateway rustGateway = _gateway;
+      await rustGateway.applySmartDownloadEviction();
+      final SmartDownloadPlan plan = await rustGateway.planSmartDownloads();
+      for (final Track candidate in plan.candidatesToDownload.take(3)) {
+        if (_disposed || !_appPreferences.smartDownloadEnabled) {
+          break;
+        }
+        await downloadTrack(candidate, isAutoDownload: true);
+      }
+      final List<DownloadedTrackInfo> refreshed =
+          await rustGateway.listDownloadedTracks();
+      if (!_disposed) {
+        _downloadsByTrackId
+          ..clear()
+          ..addEntries(
+            refreshed.map(
+              (DownloadedTrackInfo info) =>
+                  MapEntry<TrackId, DownloadedTrackInfo>(info.track.id, info),
+            ),
+          );
+      }
+      await refreshStorageStats();
+    } catch (error) {
+      debugPrint(
+        '[Flumusic] runSmartDownloadMaintenance failed: ${sanitizeErrorForLog(error)}',
+      );
+    } finally {
+      _smartDownloadMaintenanceInFlight = false;
+    }
+  }
+
   void setStreamingQuality(StreamingQualityOption option) {
     if (_selectedQuality == option) return;
     _selectedQuality = option;
-    _safeNotify();
+    final AudioQuality mapped = _audioQualityFromStreamingOption(option);
+    if (_gateway is RustFlumusicGateway) {
+      unawaited(
+        updateAppPreferences(
+          _copyAppPreferences(audioQualityWifi: mapped),
+        ),
+      );
+    } else {
+      _appPreferences = _copyAppPreferences(audioQualityWifi: mapped);
+      _safeNotify();
+    }
   }
 
   Future<bool> setAppIcon(AppIconOption option) async {
@@ -2874,9 +3721,36 @@ class FlumusicController extends ChangeNotifier {
     return updated;
   }
 
+  Future<bool> openBatteryOptimizationSettings() async {
+    bool opened = false;
+    if (_bridge is MethodChannelPlatformMediaBridge) {
+      opened = await _bridge.openBatteryOptimizationSettings();
+    }
+    await refreshPowerSaveMode();
+    return opened;
+  }
+
   Future<void> refreshPowerSaveMode() async {
     _isPowerSaveMode = await _bridge.isPowerSaveMode();
+    if (_bridge is MethodChannelPlatformMediaBridge) {
+      _isIgnoringBatteryOptimizations =
+          await _bridge.isIgnoringBatteryOptimizations();
+    }
     _safeNotify();
+  }
+
+  void _notifyPlaybackOnly() {
+    if (!_disposed) {
+      _lastNotifiedDiscontinuity = _playbackDiscontinuity;
+      _playbackStateRevision.value++;
+    }
+  }
+
+  void _notifyLyricsOnly() {
+    if (!_disposed) {
+      _lastNotifiedDiscontinuity = _playbackDiscontinuity;
+      _lyricsRevision.value++;
+    }
   }
 
   void _safeNotify() {
@@ -2899,7 +3773,10 @@ class FlumusicController extends ChangeNotifier {
     }
     _searchDebounceTimer?.cancel();
     _deferredMetadataTimer?.cancel();
+    _nextTrackPrefetchTimer?.cancel();
     _positionMsNotifier.dispose();
+    _playbackStateRevision.dispose();
+    _lyricsRevision.dispose();
     unawaited(_playbackSub?.cancel());
     unawaited(_nativeAudioSub?.cancel());
     unawaited(_bridgeEventsSub?.cancel());

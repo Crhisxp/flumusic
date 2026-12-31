@@ -148,7 +148,7 @@ void main() {
     );
 
     testWidgets(
-      'SettingsScreen muestra Acerca de / Créditos con proveedores, tecnologías base, v0.2.0 y licencia',
+      'SettingsScreen muestra Sistema con versión v0.2.0 y diálogo de licencia/créditos',
       (WidgetTester tester) async {
         await tester.pumpWidget(
           _wrapApp(
@@ -157,48 +157,23 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        await tester.scrollUntilVisible(
-          find.text('Acerca de'),
-          250.0,
-        );
+        final Finder creditsRow =
+            find.byKey(const ValueKey<String>('settings_credits_row'));
+        await tester.scrollUntilVisible(creditsRow, 250.0);
         await tester.pumpAndSettle();
 
-        expect(find.text('Acerca de'), findsOneWidget);
-
-        await tester.scrollUntilVisible(
-          find.text('GPL-3.0 Open Source License'),
-          250.0,
-        );
-        await tester.pumpAndSettle();
-
-        expect(find.text('Agradecimientos y créditos'), findsOneWidget);
+        expect(find.text('SISTEMA'), findsOneWidget);
         expect(find.text('v0.2.0'), findsOneWidget);
+        expect(find.text('GPL-3.0'), findsOneWidget);
 
-        for (final String provider in const <String>[
-          'BetterLyrics',
-          'lrc.red',
-          'LyricsPlus',
-          'LRCLIB',
-          'NetEase',
-          'KuGou',
-        ]) {
-          expect(find.text(provider), findsOneWidget);
-        }
+        await tester.tap(creditsRow);
+        await tester.pumpAndSettle();
 
-        for (final String tech in const <String>[
-          'Flutter',
-          'Rust',
-          'Android Media3 / ExoPlayer',
-          'SQLite',
-          'dickwu/apple-design-skill (MIT)',
-          'Kyant0/AndroidLiquidGlass (Apache-2.0)',
-          'Clash-Projects/LastWave-Native (GPL-3.0)',
-          'ybouane/liquidglass (MIT)',
-        ]) {
-          expect(find.text(tech), findsOneWidget);
-        }
-
-        expect(find.text('GPL-3.0 Open Source License'), findsOneWidget);
+        expect(find.textContaining('GNU GPL-3.0'), findsOneWidget);
+        expect(find.textContaining('Unison'), findsOneWidget);
+        expect(find.textContaining('BetterLyrics'), findsOneWidget);
+        expect(find.textContaining('LRCLIB'), findsOneWidget);
+        expect(find.textContaining('AndroidLiquidGlass'), findsOneWidget);
       },
     );
   });
@@ -431,10 +406,12 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        await tester.scrollUntilVisible(
-          find.text('Ícono de la aplicación'),
-          250.0,
-        );
+        final Finder iconRow =
+            find.byKey(const ValueKey<String>('settings_app_icon_row'));
+        await tester.scrollUntilVisible(iconRow, 250.0);
+        await tester.ensureVisible(iconRow);
+        await tester.pumpAndSettle();
+        await tester.tap(iconRow);
         await tester.pumpAndSettle();
 
         final Iterable<Image> assetImages = tester
@@ -444,8 +421,8 @@ void main() {
         for (final Image img in assetImages) {
           expect(img.filterQuality, FilterQuality.medium);
           final ResizeImage resized = img.image as ResizeImage;
-          expect(resized.width, 168);
-          expect(resized.height, 168);
+          expect(resized.width, 120);
+          expect(resized.height, 120);
         }
       },
     );

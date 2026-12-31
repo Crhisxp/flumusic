@@ -26,6 +26,7 @@ pub use auth::{
 
 pub use client::{
     YouTubeAudioSourceProvider, YouTubeSessionConfig, DEFAULT_CLIENT_BLACKLIST_TTL_MS,
+    MAX_STREAM_CACHE_ENTRIES,
 };
 pub use genres::{
     build_genre_category_payload, build_moods_and_genres_payload, parse_genre_category_response,
@@ -41,18 +42,20 @@ pub use home::{
 };
 pub use innertube::{
     build_innertube_request, build_innertube_request_with_options, build_player_payload,
-    build_player_payload_with_context, build_search_payload, build_visitor_id_payload,
-    extract_expire_epoch_ms, parse_player_response, parse_player_response_with_diagnostics,
-    parse_search_response, parse_sw_js_data_visitor_data, parse_visitor_id_response,
-    InnerTubeClient, PlayerResponseDiagnostics, DEFAULT_VISITOR_DATA_TTL_MS, INNERTUBE_BASE_URL,
-    INNERTUBE_CASCADE, INNERTUBE_PLAYER_PATH, INNERTUBE_SEARCH_PATH, INNERTUBE_VISITOR_ID_PATH,
+    build_player_payload_with_context, build_player_payload_with_locale, build_search_payload,
+    build_search_payload_with_locale, build_visitor_id_payload, extract_expire_epoch_ms,
+    parse_hls_audio_playlist_url, parse_player_response, parse_player_response_with_diagnostics,
+    parse_player_response_with_options, parse_search_response, parse_sw_js_data_visitor_data,
+    parse_visitor_id_response, InnerTubeClient, PlayerResponseDiagnostics, StreamSelectOptions,
+    DEFAULT_VISITOR_DATA_TTL_MS, INNERTUBE_BASE_URL, INNERTUBE_CASCADE, INNERTUBE_PLAYER_PATH,
+    INNERTUBE_SEARCH_PATH, INNERTUBE_VISITOR_ID_PATH, VISIONOS_HLS_CLIENT_NAME,
     YOUTUBE_SW_JS_DATA_PATH,
 };
 pub use music_search::{
     build_music_search_payload, music_search_params, parse_music_search_response,
-    MusicSearchResolver, COUNTERPART_DURATION_TOLERANCE_MS, DEFAULT_MUSIC_SEARCH_TIMEOUT_MS,
-    MUSIC_SEARCH_ALBUMS_PARAMS, MUSIC_SEARCH_ARTISTS_PARAMS, MUSIC_SEARCH_SONGS_PARAMS,
-    MUSIC_SEARCH_VIDEOS_PARAMS,
+    MusicSearchResolver, COUNTERPART_DURATION_TOLERANCE_MS, DEFAULT_MUSIC_SEARCH_CACHE_TTL_MS,
+    DEFAULT_MUSIC_SEARCH_TIMEOUT_MS, MAX_MUSIC_SEARCH_CACHE_ENTRIES, MUSIC_SEARCH_ALBUMS_PARAMS,
+    MUSIC_SEARCH_ARTISTS_PARAMS, MUSIC_SEARCH_SONGS_PARAMS, MUSIC_SEARCH_VIDEOS_PARAMS,
 };
 pub use radio::{
     build_music_next_payload, build_music_next_request, build_radio_playlist_id,
@@ -84,6 +87,20 @@ pub trait AudioSourceProvider: Send + Sync {
         let _ = excluded_clients;
         self.resolve_stream(track_id)
     }
+    /// Resolves a playable stream optimized for platform-native players (e.g. Android Media3/ExoPlayer)
+    /// that decode `Opus` (`itag 251`) natively and support HLS fallback (`VISIONOS_HLS`), using
+    /// the in-memory URL cache when `excluded_clients` is empty.
+    fn resolve_stream_native(
+        &self,
+        track_id: &TrackId,
+        excluded_clients: &[&str],
+    ) -> Result<StreamSource, PlaybackError> {
+        if excluded_clients.is_empty() {
+            self.resolve_stream(track_id)
+        } else {
+            self.resolve_stream_excluding(track_id, excluded_clients)
+        }
+    }
     fn fetch_radio_tracks(&self, seed_video_id: &str) -> Result<Vec<Track>, PlaybackError> {
         let _ = seed_video_id;
         Ok(Vec::new())
@@ -102,6 +119,25 @@ pub trait AudioSourceProvider: Send + Sync {
         let _ = track;
         None
     }
+    /// Updates the active YouTube Music authentication session in-place (optional no-op for mocks).
+    fn set_auth_session(&self, session: Option<YouTubeAuthSession>) {
+        let _ = session;
+    }
+    /// Updates the active `(hl, gl)` content locale in-place (optional no-op for mocks).
+    fn set_content_locale(&self, hl: &str, gl: &str) {
+        let _ = (hl, gl);
+    }
+    /// Advances the cancellation generation so any superseded in-flight resolution aborts cleanly.
+    fn bump_resolution_generation(&self) -> u64 {
+        0
+    }
+    /// Non-disruptively pre-resolves and caches the native stream URL for `track_id` (`N+1` prefetch).
+    fn prefetch_stream_native(&self, track_id: &TrackId) -> Result<bool, PlaybackError> {
+        let _ = track_id;
+        Ok(false)
+    }
+    /// Clears any in-memory cached stream URLs (optional no-op for mocks).
+    fn clear_stream_cache(&self) {}
 }
 
 /// Optional proof-of-origin token provider injected into InnerTube Web requests.

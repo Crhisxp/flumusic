@@ -1,5 +1,7 @@
 import 'dart:async';
 
+// ignore: deprecated_member_use
+import 'package:flutter/cupertino.dart' show CupertinoIcons;
 import 'package:flumusic/screens/app_shell.dart';
 import 'package:flumusic/screens/artist_screen.dart';
 import 'package:flumusic/screens/now_playing_screen.dart';
@@ -887,7 +889,7 @@ void main() {
       await tester.tap(
         find.descendant(
           of: find.byType(SearchScreen),
-          matching: find.byIcon(Icons.person_rounded),
+          matching: find.byIcon(CupertinoIcons.person_fill),
         ),
       );
       await tester.pumpAndSettle();
@@ -895,7 +897,7 @@ void main() {
       expect(gateway.artistDetailCalls.last.$1, 'Daft Punk');
 
       // Go back, open NowPlayingScreen, and tap artist link.
-      await tester.tap(find.byIcon(Icons.arrow_back_rounded));
+      await tester.tap(find.byIcon(CupertinoIcons.chevron_back));
       await tester.pumpAndSettle();
       expect(find.byType(ArtistScreen), findsNothing);
 
@@ -936,7 +938,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // No X close button anywhere.
-      expect(find.byIcon(Icons.close_rounded), findsNothing);
+      expect(find.byIcon(CupertinoIcons.xmark), findsNothing);
 
       // Artwork close control exists with tooltip & semantics.
       final Finder artworkClose =

@@ -1,4 +1,6 @@
 // ignore: deprecated_member_use
+import 'package:flutter/cupertino.dart' show CupertinoIcons;
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flumusic/theme/flumusic_theme.dart';
@@ -16,7 +18,7 @@ void main() {
       expect(FlumusicColors.surfaceContainer, const Color(0xFF1C1C24));
       expect(FlumusicColors.onSurface, const Color(0xFFFFFFFF));
       expect(FlumusicColors.onSurfaceVariant, const Color(0xFFB3B3BE));
-      expect(FlumusicColors.muted, const Color(0xFF71717D));
+      expect(FlumusicColors.muted, const Color(0xFF83838F));
       expect(FlumusicColors.primary, const Color(0xFFFFFFFF));
       expect(FlumusicColors.onPrimary, const Color(0xFF0B0B0F));
       expect(FlumusicColors.secondary, const Color(0xFFB3B3BE));
@@ -39,9 +41,12 @@ void main() {
 
       expect(FlumusicSpacing.xs, 4.0);
       expect(FlumusicSpacing.sm, 8.0);
+      expect(FlumusicSpacing.smMd, 12.0);
       expect(FlumusicSpacing.md, 16.0);
+      expect(FlumusicSpacing.mdLg, 20.0);
       expect(FlumusicSpacing.lg, 24.0);
       expect(FlumusicSpacing.xl, 32.0);
+      expect(FlumusicSpacing.xxl, 40.0);
       expect(FlumusicSpacing.section, 48.0);
       expect(FlumusicSpacing.pageMargin, 24.0);
 
@@ -227,7 +232,7 @@ void main() {
         ),
       );
 
-      expect(find.byIcon(Icons.favorite_border_rounded), findsOneWidget);
+      expect(find.byIcon(CupertinoIcons.heart), findsOneWidget);
       expect(find.text('No favorites yet'), findsOneWidget);
       expect(find.textContaining('for quick access'), findsOneWidget);
       expect(find.textContaining('offline listening'), findsNothing);

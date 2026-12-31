@@ -2,7 +2,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::domain::{
-    AudioCodec, AudioQuality, PlaybackError, ProviderId, SearchResult, StreamSource, Track, TrackId,
+    classify_playability_error, AudioCodec, AudioQuality, PlaybackError, PlaybackErrorCode,
+    ProviderId, SearchResult, StreamSource, Track, TrackId,
 };
 use crate::logging;
 use crate::providers::http::HttpRequest;
@@ -25,23 +26,27 @@ pub const YOUTUBE_SW_JS_DATA_PATH: &str = "/sw.js_data";
 /// Default TTL (30 minutes) for cached `visitorData` tokens.
 pub const DEFAULT_VISITOR_DATA_TTL_MS: u64 = 30 * 60 * 1_000;
 
-/// Ordered cascade of InnerTube client identities for stream resolution.
-pub const INNERTUBE_CASCADE: [InnerTubeClient; 10] = [
-    InnerTubeClient::AndroidVr,
+/// Winning client identifier emitted when `VISIONOS` falls back to its HLS audio manifest.
+pub const VISIONOS_HLS_CLIENT_NAME: &str = "VISIONOS_HLS";
+
+/// Ordered fast-path cascade of direct-URL InnerTube client identities for stream resolution.
+///
+/// Cipher-only web clients (`WEB`, `MWEB`, `WEB_REMIX`, `WEB_EMBEDDED_PLAYER`, `TVHTML5_SIMPLY`,
+/// `TVHTML5_SIMPLY_EMBEDDED_PLAYER`) are intentionally excluded from the anonymous hot cascade
+/// because they return `signatureCipher` payloads without an embedded JS solver.
+pub const INNERTUBE_CASCADE: [InnerTubeClient; 5] = [
     InnerTubeClient::VisionOs,
+    InnerTubeClient::IosProducer,
+    InnerTubeClient::AndroidVr,
     InnerTubeClient::Ios,
     InnerTubeClient::Android,
-    InnerTubeClient::WebEmbeddedPlayer,
-    InnerTubeClient::TvHtml5SimplyEmbeddedPlayer,
-    InnerTubeClient::Mweb,
-    InnerTubeClient::WebRemix,
-    InnerTubeClient::TvHtml5Simply,
-    InnerTubeClient::Web,
 ];
 
 /// InnerTube client identity used to request player/search payloads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InnerTubeClient {
+    VisionOs,
+    IosProducer,
     AndroidVr,
     Ios,
     Android,
@@ -50,13 +55,29 @@ pub enum InnerTubeClient {
     Mweb,
     WebRemix,
     TvHtml5Simply,
-    VisionOs,
     Web,
+}
+
+/// Codec selection options for parsing InnerTube `/player` responses.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StreamSelectOptions {
+    /// When `true` (e.g. Android Media3/ExoPlayer), prefers adaptive `Opus` (`itag 251`)
+    /// over `AAC`. When `false` (pure-Rust Symphonia), prefers `AAC` over `Opus`.
+    pub prefer_opus: bool,
+}
+
+impl StreamSelectOptions {
+    /// Selection options for native players (Media3/ExoPlayer) with hardware/native Opus decoding.
+    pub const fn native_player() -> Self {
+        Self { prefer_opus: true }
+    }
 }
 
 impl InnerTubeClient {
     pub fn client_name(self) -> &'static str {
         match self {
+            Self::VisionOs => "VISIONOS",
+            Self::IosProducer => "IOS_PRODUCER",
             Self::AndroidVr => "ANDROID_VR",
             Self::Ios => "IOS",
             Self::Android => "ANDROID",
@@ -65,13 +86,14 @@ impl InnerTubeClient {
             Self::Mweb => "MWEB",
             Self::WebRemix => "WEB_REMIX",
             Self::TvHtml5Simply => "TVHTML5_SIMPLY",
-            Self::VisionOs => "VISIONOS",
             Self::Web => "WEB",
         }
     }
 
     pub fn client_version(self) -> &'static str {
         match self {
+            Self::VisionOs => "1.02",
+            Self::IosProducer => "0.147.945",
             Self::AndroidVr => "1.65.10",
             Self::Ios => "20.10.4",
             Self::Android => "20.10.38",
@@ -80,13 +102,14 @@ impl InnerTubeClient {
             Self::Mweb => "2.20250311.03.00",
             Self::WebRemix => "1.20250310.01.00",
             Self::TvHtml5Simply => "1.0",
-            Self::VisionOs => "1.02",
             Self::Web => "2.20250311.03.00",
         }
     }
 
     pub fn client_id_header(self) -> &'static str {
         match self {
+            Self::VisionOs => "101",
+            Self::IosProducer => "92",
             Self::AndroidVr => "28",
             Self::Ios => "5",
             Self::Android => "3",
@@ -95,13 +118,18 @@ impl InnerTubeClient {
             Self::Mweb => "2",
             Self::WebRemix => "67",
             Self::TvHtml5Simply => "75",
-            Self::VisionOs => "101",
             Self::Web => "1",
         }
     }
 
     pub fn user_agent(self) -> &'static str {
         match self {
+            Self::VisionOs => {
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
+            }
+            Self::IosProducer => {
+                "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
+            }
             Self::AndroidVr => {
                 "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
             }
@@ -120,9 +148,6 @@ impl InnerTubeClient {
             Self::Mweb => {
                 "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Mobile Safari/537.36"
             }
-            Self::VisionOs => {
-                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
-            }
         }
     }
 
@@ -135,7 +160,11 @@ impl InnerTubeClient {
             | Self::Web => Some(INNERTUBE_BASE_URL),
             Self::Mweb => Some("https://m.youtube.com"),
             Self::WebRemix => Some("https://music.youtube.com"),
-            Self::AndroidVr | Self::Ios | Self::Android | Self::VisionOs => None,
+            Self::AndroidVr
+            | Self::Ios
+            | Self::IosProducer
+            | Self::Android
+            | Self::VisionOs => None,
         }
     }
 
@@ -193,11 +222,26 @@ pub fn build_player_payload_with_context(
     po_token: Option<&str>,
     visitor_data: Option<&str>,
 ) -> String {
+    build_player_payload_with_locale(video_id, client, po_token, visitor_data, "en", "US")
+}
+
+/// Builds an InnerTube `/player` JSON payload with explicit `(hl, gl)` locale, optional `poToken`,
+/// and optional `visitorData`.
+pub fn build_player_payload_with_locale(
+    video_id: &str,
+    client: InnerTubeClient,
+    po_token: Option<&str>,
+    visitor_data: Option<&str>,
+    hl: &str,
+    gl: &str,
+) -> String {
+    let normalized_hl = normalize_hl(hl);
+    let normalized_gl = normalize_gl(gl);
     let mut client_map = serde_json::Map::new();
     client_map.insert("clientName".to_string(), json!(client.client_name()));
     client_map.insert("clientVersion".to_string(), json!(client.client_version()));
-    client_map.insert("hl".to_string(), json!("en"));
-    client_map.insert("gl".to_string(), json!("US"));
+    client_map.insert("hl".to_string(), json!(normalized_hl));
+    client_map.insert("gl".to_string(), json!(normalized_gl));
 
     match client {
         InnerTubeClient::AndroidVr => {
@@ -207,7 +251,7 @@ pub fn build_player_payload_with_context(
             client_map.insert("osVersion".to_string(), json!("12L"));
             client_map.insert("androidSdkVersion".to_string(), json!(32));
         }
-        InnerTubeClient::Ios => {
+        InnerTubeClient::Ios | InnerTubeClient::IosProducer => {
             client_map.insert("deviceMake".to_string(), json!("Apple"));
             client_map.insert("deviceModel".to_string(), json!("iPhone16,2"));
             client_map.insert("osName".to_string(), json!("iPhone"));
@@ -267,18 +311,46 @@ pub fn build_player_payload_with_context(
 
 /// Builds an InnerTube `/search` JSON payload.
 pub fn build_search_payload(query: &str, client: InnerTubeClient) -> String {
+    build_search_payload_with_locale(query, client, "en", "US")
+}
+
+/// Builds an InnerTube `/search` JSON payload with explicit `(hl, gl)` locale.
+pub fn build_search_payload_with_locale(
+    query: &str,
+    client: InnerTubeClient,
+    hl: &str,
+    gl: &str,
+) -> String {
     json!({
         "query": query,
         "context": {
             "client": {
                 "clientName": client.client_name(),
                 "clientVersion": client.client_version(),
-                "hl": "en",
-                "gl": "US"
+                "hl": normalize_hl(hl),
+                "gl": normalize_gl(gl)
             }
         }
     })
     .to_string()
+}
+
+pub(crate) fn normalize_hl(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.len() == 2 && trimmed.bytes().all(|b| b.is_ascii_alphabetic()) {
+        trimmed.to_ascii_lowercase()
+    } else {
+        "en".to_string()
+    }
+}
+
+pub(crate) fn normalize_gl(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.len() == 2 && trimmed.bytes().all(|b| b.is_ascii_alphabetic()) {
+        trimmed.to_ascii_uppercase()
+    } else {
+        "US".to_string()
+    }
 }
 
 /// Builds an InnerTube `/visitor_id` JSON payload.
@@ -470,6 +542,8 @@ struct StreamingData {
     adaptive_formats: Vec<RawFormat>,
     #[serde(default)]
     formats: Vec<RawFormat>,
+    #[serde(rename = "hlsManifestUrl")]
+    hls_manifest_url: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -543,6 +617,8 @@ pub struct PlayerResponseDiagnostics {
     pub cipher_count: usize,
     pub selected_itag: Option<u32>,
     pub selected_mime: Option<String>,
+    pub hls_manifest_url: Option<String>,
+    pub playability_error_code: Option<PlaybackErrorCode>,
 }
 
 impl PlayerResponseDiagnostics {
@@ -566,16 +642,29 @@ pub fn parse_player_response(
     track_id: &TrackId,
     client: InnerTubeClient,
 ) -> Result<StreamSource, PlaybackError> {
-    parse_player_response_with_diagnostics(body, track_id, client).0
+    parse_player_response_with_options(body, track_id, client, StreamSelectOptions::default()).0
 }
 
 /// Parses an InnerTube `/player` JSON response and returns both the resolution result and
 /// redacted-safe diagnostics (`playability_status`, `playability_reason`, `direct_url_count`,
-/// `cipher_count`).
+/// `cipher_count`, `hls_manifest_url`).
 pub fn parse_player_response_with_diagnostics(
     body: &str,
     track_id: &TrackId,
     client: InnerTubeClient,
+) -> (
+    Result<StreamSource, PlaybackError>,
+    PlayerResponseDiagnostics,
+) {
+    parse_player_response_with_options(body, track_id, client, StreamSelectOptions::default())
+}
+
+/// Parses an InnerTube `/player` JSON response with explicit codec preference options.
+pub fn parse_player_response_with_options(
+    body: &str,
+    track_id: &TrackId,
+    client: InnerTubeClient,
+    options: StreamSelectOptions,
 ) -> (
     Result<StreamSource, PlaybackError>,
     PlayerResponseDiagnostics,
@@ -612,10 +701,18 @@ pub fn parse_player_response_with_diagnostics(
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
 
+    let hls_manifest_url = parsed
+        .streaming_data
+        .as_ref()
+        .and_then(|sd| sd.hls_manifest_url.as_deref())
+        .map(str::trim)
+        .filter(|u| u.starts_with("http"))
+        .map(ToString::to_string);
+
     let (adaptive_selection, muxed_selection) = match parsed.streaming_data.as_ref() {
         Some(sd) => (
-            select_best_audio_format(&sd.adaptive_formats, false),
-            select_best_audio_format(&sd.formats, true),
+            select_best_audio_format(&sd.adaptive_formats, false, options.prefer_opus),
+            select_best_audio_format(&sd.formats, true, options.prefer_opus),
         ),
         None => (
             FormatSelection {
@@ -642,6 +739,11 @@ pub fn parse_player_response_with_diagnostics(
             .saturating_add(muxed_selection.cipher_count),
         selected_itag: None,
         selected_mime: None,
+        hls_manifest_url,
+        playability_error_code: classify_playability_error(
+            playability_status.as_deref(),
+            playability_reason.as_deref(),
+        ),
     };
 
     if let Some(status) = parsed.playability_status {
@@ -650,18 +752,27 @@ pub fn parse_player_response_with_diagnostics(
                 .reason
                 .unwrap_or_else(|| status.status.unwrap_or_else(|| "UNKNOWN".to_string()));
             let safe_reason = logging::redact_sensitive_text(&reason);
+            let detail = match diagnostics.playability_error_code {
+                Some(code) => format!(
+                    "{} playability rejected [code:{}]: {safe_reason}",
+                    client.client_name(),
+                    code.tag()
+                ),
+                None => format!(
+                    "{} playability rejected: {safe_reason}",
+                    client.client_name()
+                ),
+            };
             logging::warn(&format!(
-                "innertube /player client={} playability_rejected reason={} action=skip_client",
+                "innertube /player client={} playability_rejected code={:?} reason={} action=skip_client",
                 client.client_name(),
+                diagnostics.playability_error_code,
                 safe_reason
             ));
             return (
                 Err(PlaybackError::SourceResolutionFailed {
                     provider: ProviderId::YouTube,
-                    detail: format!(
-                        "{} playability rejected: {safe_reason}",
-                        client.client_name()
-                    ),
+                    detail,
                     recoverable: true,
                 }),
                 diagnostics,
@@ -702,9 +813,12 @@ pub fn parse_player_response_with_diagnostics(
 
     let best = match (adaptive_selection.best, muxed_selection.best) {
         (Some(adaptive), Some(muxed)) => {
-            // Prefer MP4/AAC over WebM/Opus across adaptive/muxed because Symphonia 0.5
-            // decodes AAC in pure Rust while lacking an Opus decoder.
-            if codec_priority(muxed.codec) > codec_priority(adaptive.codec) {
+            if options.prefer_opus {
+                // Native Media3/ExoPlayer decodes adaptive Opus/AAC directly; never downgrade
+                // an audio-only adaptive stream to a muxed video+audio format.
+                adaptive
+            } else if codec_priority(muxed.codec, false) > codec_priority(adaptive.codec, false) {
+                // Pure-Rust Symphonia 0.5 decodes MP4/AAC while lacking an Opus decoder.
                 muxed
             } else {
                 adaptive
@@ -783,13 +897,89 @@ pub fn parse_player_response_with_diagnostics(
     )
 }
 
+/// Parses a `VISIONOS` HLS master playlist (`m3u8`) and returns the audio media playlist URI,
+/// preferring AAC-LC group `"234"` (`DEFAULT=YES` / `AUTOSELECT=YES` first) before falling back
+/// to any `TYPE=AUDIO` media playlist URI.
+pub fn parse_hls_audio_playlist_url(master_m3u8: &str) -> Option<String> {
+    let mut best: Option<(u8, String)> = None;
+
+    for raw_line in master_m3u8.lines() {
+        let line = raw_line.trim();
+        if !line.starts_with("#EXT-X-MEDIA:") {
+            continue;
+        }
+        let attrs = &line["#EXT-X-MEDIA:".len()..];
+        let media_type = extract_hls_attr(attrs, "TYPE");
+        if !media_type
+            .as_deref()
+            .is_some_and(|t| t.eq_ignore_ascii_case("AUDIO"))
+        {
+            continue;
+        }
+        let Some(uri) = extract_hls_attr(attrs, "URI")
+            .map(|u| u.trim().to_string())
+            .filter(|u| u.starts_with("http"))
+        else {
+            continue;
+        };
+
+        let group_id = extract_hls_attr(attrs, "GROUP-ID");
+        let is_group_234 = group_id.as_deref() == Some("234");
+        let is_default = extract_hls_attr(attrs, "DEFAULT")
+            .as_deref()
+            .is_some_and(|v| v.eq_ignore_ascii_case("YES"));
+        let is_autoselect = extract_hls_attr(attrs, "AUTOSELECT")
+            .as_deref()
+            .is_some_and(|v| v.eq_ignore_ascii_case("YES"));
+
+        let rank = match (is_group_234, is_default, is_autoselect) {
+            (true, true, _) => 4,
+            (true, false, true) => 3,
+            (true, false, false) => 2,
+            (false, true, _) => 1,
+            (false, false, _) => 0,
+        };
+
+        if best.as_ref().is_none_or(|(best_rank, _)| rank > *best_rank) {
+            best = Some((rank, uri));
+        }
+    }
+
+    best.map(|(_, uri)| uri)
+}
+
+fn extract_hls_attr(attrs: &str, key: &str) -> Option<String> {
+    let mut rest = attrs;
+    while !rest.is_empty() {
+        rest = rest.trim_start_matches([',', ' ', '\t']);
+        let (attr_key, after_eq) = rest.split_once('=')?;
+        let (val, next) = if let Some(quoted) = after_eq.strip_prefix('"') {
+            let end_quote = quoted.find('"')?;
+            (&quoted[..end_quote], &quoted[end_quote + 1..])
+        } else if let Some((unquoted, remainder)) = after_eq.split_once(',') {
+            (unquoted, remainder)
+        } else {
+            (after_eq, "")
+        };
+        if attr_key.trim().eq_ignore_ascii_case(key) {
+            return Some(val.to_string());
+        }
+        rest = next;
+    }
+    None
+}
+
 struct FormatSelection {
     best: Option<SelectedFormat>,
     direct_url_count: usize,
     cipher_count: usize,
 }
 
-fn select_best_audio_format(formats: &[RawFormat], allow_muxed: bool) -> FormatSelection {
+fn select_best_audio_format(
+    formats: &[RawFormat],
+    allow_muxed: bool,
+    prefer_opus: bool,
+) -> FormatSelection {
     let mut best: Option<SelectedFormat> = None;
     let mut direct_url_count = 0usize;
     let mut cipher_count = 0usize;
@@ -837,10 +1027,12 @@ fn select_best_audio_format(formats: &[RawFormat], allow_muxed: bool) -> FormatS
             .unwrap_or(default_sample_rate);
         let channels = raw.audio_channels.unwrap_or(2);
 
-        let candidate_rank = (codec_priority(codec), bitrate_bps);
+        let candidate_rank = (codec_priority(codec, prefer_opus), bitrate_bps);
         let replace = match &best {
             None => true,
-            Some(current) => candidate_rank > (codec_priority(current.codec), current.bitrate_bps),
+            Some(current) => {
+                candidate_rank > (codec_priority(current.codec, prefer_opus), current.bitrate_bps)
+            }
         };
 
         if replace {
@@ -865,15 +1057,24 @@ fn select_best_audio_format(formats: &[RawFormat], allow_muxed: bool) -> FormatS
 
 /// Ranks audio codecs for stream selection.
 ///
-/// `AudioCodec::Aac` (`MP4/AAC`) is preferred over `AudioCodec::Opus` because `symphonia 0.5`
-/// decodes `MP4/AAC` in pure Rust on Android NDK (`arm64-v8a` / `armeabi-v7a`) without
-/// requiring a C `libopus` toolchain.
-fn codec_priority(codec: AudioCodec) -> u8 {
-    match codec {
-        AudioCodec::Aac => 3,
-        AudioCodec::Mp3 => 2,
-        AudioCodec::Opus => 1,
-        _ => 0,
+/// When `prefer_opus` is `true` (native Media3/ExoPlayer), `AudioCodec::Opus` (`itag 251`) is
+/// ranked highest. Otherwise (`symphonia 0.5` pure-Rust backend), `AudioCodec::Aac` (`MP4/AAC`)
+/// is preferred.
+fn codec_priority(codec: AudioCodec, prefer_opus: bool) -> u8 {
+    if prefer_opus {
+        match codec {
+            AudioCodec::Opus => 3,
+            AudioCodec::Aac => 2,
+            AudioCodec::Mp3 => 1,
+            _ => 0,
+        }
+    } else {
+        match codec {
+            AudioCodec::Aac => 3,
+            AudioCodec::Mp3 => 2,
+            AudioCodec::Opus => 1,
+            _ => 0,
+        }
     }
 }
 
@@ -914,19 +1115,34 @@ fn detect_audio_codec(
     }
 }
 
-/// Extracts the UNIX `expire` query parameter (seconds) and converts it to epoch milliseconds.
+/// Extracts the UNIX `expire` timestamp (seconds) from either query parameters (`?expire=...`)
+/// or YouTube HLS path segments (`/expire/<secs>/...`) and converts it to epoch milliseconds.
 pub fn extract_expire_epoch_ms(url: &str) -> Option<u64> {
-    let (_, query_with_frag) = url.split_once('?')?;
-    let query = query_with_frag
-        .split_once('#')
-        .map_or(query_with_frag, |(q, _)| q);
+    if let Some((_, query_with_frag)) = url.split_once('?') {
+        let query = query_with_frag
+            .split_once('#')
+            .map_or(query_with_frag, |(q, _)| q);
 
-    for pair in query.split('&') {
-        if let Some((key, value)) = pair.split_once('=') {
-            if key == "expire" {
-                let secs = value.trim().parse::<u64>().ok()?;
-                return secs.checked_mul(1_000);
+        for pair in query.split('&') {
+            if let Some((key, value)) = pair.split_once('=') {
+                if key == "expire" {
+                    let secs = value.trim().parse::<u64>().ok()?;
+                    return secs.checked_mul(1_000);
+                }
             }
+        }
+    }
+
+    let path_only = url
+        .split_once('?')
+        .map_or(url, |(p, _)| p)
+        .split_once('#')
+        .map_or(url, |(p, _)| p);
+    let mut segments = path_only.split('/');
+    while let Some(seg) = segments.next() {
+        if seg == "expire" {
+            let secs = segments.next()?.trim().parse::<u64>().ok()?;
+            return secs.checked_mul(1_000);
         }
     }
 
@@ -1397,22 +1613,25 @@ mod tests {
     }
 
     #[test]
-    fn cascade_order_and_client_headers_match_m5f_profiles() {
+    fn cascade_order_and_client_headers_match_fast_path_profiles() {
         assert_eq!(
             INNERTUBE_CASCADE,
             [
-                InnerTubeClient::AndroidVr,
                 InnerTubeClient::VisionOs,
+                InnerTubeClient::IosProducer,
+                InnerTubeClient::AndroidVr,
                 InnerTubeClient::Ios,
                 InnerTubeClient::Android,
-                InnerTubeClient::WebEmbeddedPlayer,
-                InnerTubeClient::TvHtml5SimplyEmbeddedPlayer,
-                InnerTubeClient::Mweb,
-                InnerTubeClient::WebRemix,
-                InnerTubeClient::TvHtml5Simply,
-                InnerTubeClient::Web,
             ]
         );
+
+        assert_eq!(InnerTubeClient::IosProducer.client_name(), "IOS_PRODUCER");
+        assert_eq!(InnerTubeClient::IosProducer.client_id_header(), "92");
+        assert_eq!(InnerTubeClient::IosProducer.client_version(), "0.147.945");
+        assert!(InnerTubeClient::IosProducer
+            .user_agent()
+            .contains("youtubeproducer/0.147.945"));
+        assert_eq!(InnerTubeClient::IosProducer.origin_url(), None);
 
         assert_eq!(InnerTubeClient::AndroidVr.client_id_header(), "28");
         assert_eq!(InnerTubeClient::AndroidVr.client_version(), "1.65.10");
@@ -1468,10 +1687,11 @@ mod tests {
         assert_eq!(extract_http_error_summary("   "), None);
 
         for native in [
+            InnerTubeClient::VisionOs,
+            InnerTubeClient::IosProducer,
             InnerTubeClient::AndroidVr,
             InnerTubeClient::Ios,
             InnerTubeClient::Android,
-            InnerTubeClient::VisionOs,
         ] {
             assert_eq!(native.origin_url(), None);
             let stream_headers = native.stream_headers();
@@ -1772,5 +1992,116 @@ mod tests {
             detect_audio_codec(None, Some(18), true),
             Some(AudioCodec::Aac)
         );
+    }
+
+    #[test]
+    fn patch1_visionos_first_and_no_cipher_web_clients_in_hot_cascade() {
+        assert_eq!(INNERTUBE_CASCADE[0], InnerTubeClient::VisionOs);
+        assert_eq!(INNERTUBE_CASCADE[1], InnerTubeClient::IosProducer);
+        assert!(!INNERTUBE_CASCADE.contains(&InnerTubeClient::Web));
+        assert!(!INNERTUBE_CASCADE.contains(&InnerTubeClient::WebRemix));
+        assert!(!INNERTUBE_CASCADE.contains(&InnerTubeClient::Mweb));
+        assert!(!INNERTUBE_CASCADE.contains(&InnerTubeClient::WebEmbeddedPlayer));
+        assert!(!INNERTUBE_CASCADE.contains(&InnerTubeClient::TvHtml5Simply));
+        assert!(!INNERTUBE_CASCADE.contains(&InnerTubeClient::TvHtml5SimplyEmbeddedPlayer));
+    }
+
+    #[test]
+    fn patch1_native_options_prefer_opus_and_parse_hls_group_234_and_path_expire() {
+        let json = r#"{
+            "playabilityStatus": {"status": "OK"},
+            "streamingData": {
+                "hlsManifestUrl": "https://manifest.googlevideo.com/api/manifest/hls_variant/expire/1800000999/id/abc/file/index.m3u8",
+                "adaptiveFormats": [
+                    {
+                        "itag": 140,
+                        "url": "https://cdn.example/aac140?expire=1800000000",
+                        "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+                        "bitrate": 128000
+                    },
+                    {
+                        "itag": 251,
+                        "url": "https://cdn.example/opus251?expire=1800000000",
+                        "mimeType": "audio/webm; codecs=\"opus\"",
+                        "bitrate": 160000
+                    }
+                ],
+                "formats": [
+                    {
+                        "itag": 18,
+                        "url": "https://cdn.example/muxed18?expire=1800000000",
+                        "mimeType": "video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"",
+                        "bitrate": 96000
+                    }
+                ]
+            }
+        }"#;
+
+        let (res, diag) = parse_player_response_with_options(
+            json,
+            &sample_track_id(),
+            InnerTubeClient::VisionOs,
+            StreamSelectOptions::native_player(),
+        );
+        let source = res.unwrap();
+        assert_eq!(source.codec, AudioCodec::Opus);
+        assert_eq!(source.uri, "https://cdn.example/opus251?expire=1800000000");
+        assert!(diag
+            .hls_manifest_url
+            .as_deref()
+            .unwrap()
+            .contains("hls_variant"));
+        assert_eq!(
+            extract_expire_epoch_ms(diag.hls_manifest_url.as_deref().unwrap()),
+            Some(1_800_000_999_000)
+        );
+
+        let master = concat!(
+            "#EXTM3U\n",
+            "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"233\",NAME=\"English\",DEFAULT=YES,URI=\"https://manifest.googlevideo.com/api/manifest/hls_playlist/expire/1800000500/itag/233/index.m3u8\"\n",
+            "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"234\",NAME=\"English\",DEFAULT=NO,AUTOSELECT=YES,URI=\"https://manifest.googlevideo.com/api/manifest/hls_playlist/expire/1800000600/itag/234/index.m3u8\"\n",
+            "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"234\",NAME=\"Original\",DEFAULT=YES,AUTOSELECT=YES,URI=\"https://manifest.googlevideo.com/api/manifest/hls_playlist/expire/1800000700/itag/234-default/index.m3u8\"\n",
+        );
+        assert_eq!(
+            parse_hls_audio_playlist_url(master).as_deref(),
+            Some("https://manifest.googlevideo.com/api/manifest/hls_playlist/expire/1800000700/itag/234-default/index.m3u8")
+        );
+    }
+
+    #[test]
+    fn patch3_playability_rejections_classify_exact_error_codes_not_generic() {
+        let cases = [
+            (
+                r#"{"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"Sign in to confirm you're not a bot"}}"#,
+                "bot",
+            ),
+            (
+                r#"{"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"Sign in to confirm your age"}}"#,
+                "age",
+            ),
+            (
+                r#"{"playabilityStatus":{"status":"UNPLAYABLE","reason":"This video is available to Music Premium members only"}}"#,
+                "premium",
+            ),
+            (
+                r#"{"playabilityStatus":{"status":"UNPLAYABLE","reason":"The uploader has not made this video available in your country"}}"#,
+                "geo",
+            ),
+            (
+                r#"{"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"Sign in to watch this video"}}"#,
+                "login",
+            ),
+        ];
+
+        for (body, expected_tag) in cases {
+            let err =
+                parse_player_response(body, &sample_track_id(), InnerTubeClient::VisionOs)
+                    .unwrap_err();
+            let err_str = err.to_string().to_ascii_lowercase();
+            assert!(
+                err_str.contains(&format!("[code:{expected_tag}]")),
+                "expected classified error tag [code:{expected_tag}] in: {err_str}"
+            );
+        }
     }
 }

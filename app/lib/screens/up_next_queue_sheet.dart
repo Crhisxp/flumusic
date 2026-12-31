@@ -1,4 +1,6 @@
 // ignore: deprecated_member_use
+import 'package:flutter/cupertino.dart' show CupertinoIcons;
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart' hide RepeatMode;
 
 import '../src/rust/third_party/flumusic_core/domain/types.dart';
@@ -118,9 +120,12 @@ class UpNextQueueSheet extends StatelessWidget {
         child: GlassSurface(
           borderRadius: FlumusicRadius.xl,
           useBlur: false,
+          variant: GlassSurfaceVariant.regular,
+          showOuterShadow: true,
           isPowerSaveMode: isPowerSaveMode,
+          backgroundColor: FlumusicColors.surfaceContainer,
           padding: const EdgeInsets.only(
-            top: FlumusicSpacing.sm + 4.0,
+            top: FlumusicSpacing.smMd,
             bottom: FlumusicSpacing.sm,
           ),
           child: Material(
@@ -130,12 +135,11 @@ class UpNextQueueSheet extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
                 Center(
-                  child: Container(
-                    width: 36.0,
-                    height: 4.0,
-                    decoration: BoxDecoration(
+                  child: ClipRRect(
+                    borderRadius: FlumusicRadius.fullRadius,
+                    child: ColoredBox(
                       color: FlumusicColors.muted.withValues(alpha: 0.6),
-                      borderRadius: BorderRadius.circular(FlumusicRadius.full),
+                      child: const SizedBox(width: 36.0, height: 4.0),
                     ),
                   ),
                 ),
@@ -185,7 +189,7 @@ class UpNextQueueSheet extends StatelessWidget {
 
   Widget _buildEmptyState() {
     return FlumusicEmptyState(
-      icon: Icons.queue_music_rounded,
+      icon: CupertinoIcons.music_note_list,
       title: 'Your queue is empty',
       subtitle: 'Add tracks from Search or Home to build your Up Next queue.',
       actionLabel: onExplore != null ? 'Explore' : null,
@@ -233,7 +237,7 @@ class UpNextQueueSheet extends StatelessWidget {
               ),
               const SizedBox(width: FlumusicSpacing.sm),
               _ModePillButton(
-                icon: Icons.shuffle_rounded,
+                icon: CupertinoIcons.shuffle,
                 label: 'Shuffle',
                 isActive: currentQueue.shuffleEnabled,
                 onTap: onToggleShuffle,
@@ -241,8 +245,8 @@ class UpNextQueueSheet extends StatelessWidget {
               const SizedBox(width: FlumusicSpacing.sm),
               _ModePillButton(
                 icon: currentQueue.repeatMode == RepeatMode.one
-                    ? Icons.repeat_one_rounded
-                    : Icons.repeat_rounded,
+                    ? CupertinoIcons.repeat_1
+                    : CupertinoIcons.repeat,
                 label: 'Repeat',
                 isActive: currentQueue.repeatMode != RepeatMode.off,
                 onTap: onCycleRepeat,
@@ -316,7 +320,7 @@ class UpNextQueueSheet extends StatelessWidget {
                         ),
                         color: FlumusicColors.error.withValues(alpha: 0.2),
                         child: const Icon(
-                          Icons.delete_outline_rounded,
+                          CupertinoIcons.trash,
                           color: FlumusicColors.error,
                         ),
                       ),
@@ -380,7 +384,7 @@ class _CurrentTrackCard extends StatelessWidget {
           ),
           const SizedBox(width: FlumusicSpacing.sm),
           Icon(
-            Icons.graphic_eq_rounded,
+            CupertinoIcons.waveform,
             size: 22.0,
             color: isPlaying
                 ? FlumusicColors.accent
@@ -423,7 +427,7 @@ class _AutoplayBar extends StatelessWidget {
       child: Row(
         children: <Widget>[
           Icon(
-            Icons.all_inclusive_rounded,
+            CupertinoIcons.infinite,
             size: 20.0,
             color: enabled
                 ? FlumusicColors.accent
@@ -591,7 +595,7 @@ class _QueueTrackTile extends StatelessWidget {
               child: const Padding(
                 padding: EdgeInsets.all(FlumusicSpacing.xs),
                 child: Icon(
-                  Icons.drag_handle_rounded,
+                  CupertinoIcons.line_horizontal_3,
                   size: 20.0,
                   color: FlumusicColors.muted,
                 ),
@@ -625,7 +629,7 @@ class _QueueArtwork extends StatelessWidget {
         border: Border.all(color: FlumusicColors.glassBorder),
       ),
       child: const Icon(
-        Icons.music_note_rounded,
+        CupertinoIcons.music_note,
         size: 20.0,
         color: FlumusicColors.onSurfaceVariant,
       ),

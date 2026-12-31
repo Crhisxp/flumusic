@@ -1,9 +1,13 @@
 // ignore: deprecated_member_use
+import 'package:flutter/cupertino.dart' show CupertinoIcons;
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
 import '../src/rust/third_party/flumusic_core/domain/types.dart';
+import '../state/album_palette_service.dart';
 import '../theme/flumusic_theme.dart';
 import '../theme/flumusic_tokens.dart';
+import '../widgets/ambient_background.dart';
 import '../widgets/artwork_image.dart';
 import '../widgets/glass_surface.dart';
 import '../widgets/state_views.dart';
@@ -33,6 +37,8 @@ class LibraryScreen extends StatefulWidget {
     this.history = const <Track>[],
     this.playlistArtworkUrls = const <String, List<String>>{},
     this.playlistDurationsMs = const <String, BigInt>{},
+    this.playlistTracksById = const <String, List<Track>>{},
+    this.trackDownloadStatus,
     this.errorTitle = 'Library unavailable',
     this.errorMessage = 'Failed to read your local library. Please retry.',
     this.errorCode,
@@ -40,6 +46,9 @@ class LibraryScreen extends StatefulWidget {
     this.onCreatePlaylist,
     this.onImportPlaylist,
     this.onTrackTap,
+    this.onTrackMenuTap,
+    this.onToggleTrackDownload,
+    this.onDownloadTracks,
     this.onPlaylistTap,
     this.onRenamePlaylist,
     this.onDeletePlaylist,
@@ -55,6 +64,8 @@ class LibraryScreen extends StatefulWidget {
   final List<Track> history;
   final Map<String, List<String>> playlistArtworkUrls;
   final Map<String, BigInt> playlistDurationsMs;
+  final Map<String, List<Track>> playlistTracksById;
+  final DownloadStatus Function(TrackId trackId)? trackDownloadStatus;
   final String errorTitle;
   final String errorMessage;
   final String? errorCode;
@@ -62,6 +73,9 @@ class LibraryScreen extends StatefulWidget {
   final VoidCallback? onCreatePlaylist;
   final VoidCallback? onImportPlaylist;
   final ValueChanged<Track>? onTrackTap;
+  final ValueChanged<Track>? onTrackMenuTap;
+  final ValueChanged<Track>? onToggleTrackDownload;
+  final ValueChanged<List<Track>>? onDownloadTracks;
   final ValueChanged<Playlist>? onPlaylistTap;
   final ValueChanged<Playlist>? onRenamePlaylist;
   final ValueChanged<Playlist>? onDeletePlaylist;
@@ -139,20 +153,83 @@ class _LibraryScreenState extends State<LibraryScreen> {
             if (widget.favorites.isEmpty) {
               return const FlumusicEmptyState.favorites();
             }
-            return _TrackListSection(
-              tracks: widget.favorites,
-              onTrackTap: widget.onTrackTap,
-            );
+            return _buildFavoritesTab();
           case LibraryTab.history:
             if (widget.history.isEmpty) {
               return _buildTabEmptyState();
             }
             return _TrackListSection(
               tracks: widget.history,
+              trackDownloadStatus: widget.trackDownloadStatus,
+              onToggleTrackDownload: widget.onToggleTrackDownload,
               onTrackTap: widget.onTrackTap,
+              onTrackLongPress: widget.onTrackMenuTap,
             );
         }
     }
+  }
+
+  Widget _buildFavoritesTab() {
+    final bool allDownloaded = widget.favorites.isNotEmpty &&
+        widget.trackDownloadStatus != null &&
+        widget.favorites.every(
+          (Track t) =>
+              widget.trackDownloadStatus!(t.id) == DownloadStatus.downloaded,
+        );
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        if (widget.onDownloadTracks != null) ...<Widget>[
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  '${widget.favorites.length} canciones',
+                  style: FlumusicTypography.tabular(FlumusicTypography.bodySm)
+                      .copyWith(color: FlumusicColors.muted),
+                ),
+              ),
+              OutlinedButton.icon(
+                key: const ValueKey<String>(
+                  'library_favorites_download_all_button',
+                ),
+                onPressed: () => widget.onDownloadTracks!(widget.favorites),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: allDownloaded
+                      ? FlumusicColors.accent
+                      : FlumusicColors.onSurface,
+                  side: const BorderSide(color: FlumusicColors.glassBorder),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: FlumusicSpacing.smMd,
+                    vertical: FlumusicSpacing.xs + 2.0,
+                  ),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                icon: Icon(
+                  allDownloaded
+                      ? CupertinoIcons.checkmark_circle_fill
+                      : CupertinoIcons.arrow_down_circle,
+                  size: 16.0,
+                ),
+                label: Text(
+                  allDownloaded ? 'Descargado' : 'Descargar todo',
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: FlumusicSpacing.smMd),
+        ],
+        _TrackListSection(
+          tracks: widget.favorites,
+          trackDownloadStatus: widget.trackDownloadStatus,
+          onToggleTrackDownload: widget.onToggleTrackDownload,
+          onTrackTap: widget.onTrackTap,
+          onTrackLongPress: widget.onTrackMenuTap,
+        ),
+      ],
+    );
   }
 
   Widget _buildTabEmptyState({bool showImportButton = true}) {
@@ -164,7 +241,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
             FlumusicEmptyState(
-              icon: Icons.queue_music_rounded,
+              icon: CupertinoIcons.music_note_list,
               title: 'Create your first playlist',
               subtitle: 'Organize your tracks into local playlists.',
               actionLabel: '+ New Playlist',
@@ -175,7 +252,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
               OutlinedButton.icon(
                 key: const ValueKey<String>('library_import_url_button'),
                 onPressed: widget.onImportPlaylist,
-                icon: const Icon(Icons.link_rounded, size: 16.0),
+                icon: const Icon(CupertinoIcons.link, size: 16.0),
                 label: const Text('Importar por URL'),
               ),
             ],
@@ -183,7 +260,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
         );
       case LibraryTab.history:
         return const FlumusicEmptyState(
-          icon: Icons.history_rounded,
+          icon: CupertinoIcons.clock,
           title: 'No listening history yet',
           subtitle: 'Tracks you play will appear here.',
         );
@@ -221,7 +298,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     ),
                     onPressed: widget.onImportPlaylist,
-                    icon: const Icon(Icons.link_rounded, size: 16.0),
+                    icon: const Icon(CupertinoIcons.link, size: 16.0),
                     label: const Text('Importar por URL'),
                   ),
                   FilledButton(
@@ -246,23 +323,40 @@ class _LibraryScreenState extends State<LibraryScreen> {
           _buildTabEmptyState(showImportButton: false)
         else
           ...widget.playlists.map(
-            (Playlist playlist) => Padding(
-              padding: const EdgeInsets.only(bottom: FlumusicSpacing.sm + 4.0),
-              child: _PlaylistCard(
-                playlist: playlist,
-                artworkUrls:
-                    widget.playlistArtworkUrls[playlist.id] ?? const <String>[],
-                durationMs: widget.playlistDurationsMs[playlist.id],
-                isPowerSaveMode: widget.isPowerSaveMode,
-                onTap: () => widget.onPlaylistTap?.call(playlist),
-                onRename: widget.onRenamePlaylist == null
-                    ? null
-                    : () => widget.onRenamePlaylist!(playlist),
-                onDelete: widget.onDeletePlaylist == null
-                    ? null
-                    : () => widget.onDeletePlaylist!(playlist),
-              ),
-            ),
+            (Playlist playlist) {
+              final List<Track> playlistTracks =
+                  widget.playlistTracksById[playlist.id] ?? const <Track>[];
+              final bool allDownloaded = playlistTracks.isNotEmpty &&
+                  widget.trackDownloadStatus != null &&
+                  playlistTracks.every(
+                    (Track t) =>
+                        widget.trackDownloadStatus!(t.id) ==
+                        DownloadStatus.downloaded,
+                  );
+              return Padding(
+                padding:
+                    const EdgeInsets.only(bottom: FlumusicSpacing.sm + 4.0),
+                child: _PlaylistCard(
+                  playlist: playlist,
+                  artworkUrls: widget.playlistArtworkUrls[playlist.id] ??
+                      const <String>[],
+                  durationMs: widget.playlistDurationsMs[playlist.id],
+                  isPowerSaveMode: widget.isPowerSaveMode,
+                  allDownloaded: allDownloaded,
+                  onTap: () => widget.onPlaylistTap?.call(playlist),
+                  onDownloadAll: (widget.onDownloadTracks != null &&
+                          playlistTracks.isNotEmpty)
+                      ? () => widget.onDownloadTracks!(playlistTracks)
+                      : null,
+                  onRename: widget.onRenamePlaylist == null
+                      ? null
+                      : () => widget.onRenamePlaylist!(playlist),
+                  onDelete: widget.onDeletePlaylist == null
+                      ? null
+                      : () => widget.onDeletePlaylist!(playlist),
+                ),
+              );
+            },
           ),
       ],
     );
@@ -347,7 +441,9 @@ class _PlaylistCard extends StatelessWidget {
     required this.artworkUrls,
     required this.durationMs,
     required this.isPowerSaveMode,
+    this.allDownloaded = false,
     required this.onTap,
+    this.onDownloadAll,
     this.onRename,
     this.onDelete,
   });
@@ -356,7 +452,9 @@ class _PlaylistCard extends StatelessWidget {
   final List<String> artworkUrls;
   final BigInt? durationMs;
   final bool isPowerSaveMode;
+  final bool allDownloaded;
   final VoidCallback onTap;
+  final VoidCallback? onDownloadAll;
   final VoidCallback? onRename;
   final VoidCallback? onDelete;
 
@@ -405,11 +503,31 @@ class _PlaylistCard extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: FlumusicSpacing.sm),
+                if (onDownloadAll != null)
+                  IconButton(
+                    key: ValueKey<String>(
+                      'library_playlist_download_${playlist.id}',
+                    ),
+                    onPressed: onDownloadAll,
+                    visualDensity: VisualDensity.compact,
+                    tooltip: allDownloaded
+                        ? 'Playlist descargada'
+                        : 'Descargar playlist',
+                    icon: Icon(
+                      allDownloaded
+                          ? CupertinoIcons.checkmark_circle_fill
+                          : CupertinoIcons.arrow_down_circle,
+                      size: 20.0,
+                      color: allDownloaded
+                          ? FlumusicColors.accent
+                          : FlumusicColors.onSurfaceVariant,
+                    ),
+                  ),
                 if (onRename != null || onDelete != null)
                   PopupMenuButton<String>(
                     tooltip: 'Playlist actions',
                     icon: const Icon(
-                      Icons.more_vert_rounded,
+                      CupertinoIcons.ellipsis,
                       color: FlumusicColors.onSurfaceVariant,
                     ),
                     color: FlumusicColors.surfaceContainer,
@@ -435,7 +553,7 @@ class _PlaylistCard extends StatelessWidget {
                   )
                 else
                   const Icon(
-                    Icons.chevron_right_rounded,
+                    CupertinoIcons.chevron_forward,
                     color: FlumusicColors.onSurfaceVariant,
                   ),
               ],
@@ -448,9 +566,13 @@ class _PlaylistCard extends StatelessWidget {
 }
 
 class _PlaylistCollage extends StatelessWidget {
-  const _PlaylistCollage({required this.artworkUrls});
+  const _PlaylistCollage({
+    required this.artworkUrls,
+    this.size = 56.0,
+  });
 
   final List<String> artworkUrls;
+  final double size;
 
   String? _urlAt(int index) {
     if (index < artworkUrls.length) {
@@ -461,19 +583,33 @@ class _PlaylistCollage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final double cellLogicalSize = size * 0.5;
+    final double cellIconSize = (size * 0.25).clamp(14.0, 32.0);
     return ClipRRect(
       borderRadius: BorderRadius.circular(FlumusicRadius.sm),
       child: SizedBox(
-        width: 56.0,
-        height: 56.0,
+        width: size,
+        height: size,
         child: Column(
           children: <Widget>[
             Expanded(
               child: Row(
                 children: <Widget>[
-                  Expanded(child: _ArtworkCell(artworkUrl: _urlAt(0))),
+                  Expanded(
+                    child: _ArtworkCell(
+                      artworkUrl: _urlAt(0),
+                      iconSize: cellIconSize,
+                      logicalSize: cellLogicalSize,
+                    ),
+                  ),
                   const SizedBox(width: 1.0),
-                  Expanded(child: _ArtworkCell(artworkUrl: _urlAt(1))),
+                  Expanded(
+                    child: _ArtworkCell(
+                      artworkUrl: _urlAt(1),
+                      iconSize: cellIconSize,
+                      logicalSize: cellLogicalSize,
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -481,9 +617,21 @@ class _PlaylistCollage extends StatelessWidget {
             Expanded(
               child: Row(
                 children: <Widget>[
-                  Expanded(child: _ArtworkCell(artworkUrl: _urlAt(2))),
+                  Expanded(
+                    child: _ArtworkCell(
+                      artworkUrl: _urlAt(2),
+                      iconSize: cellIconSize,
+                      logicalSize: cellLogicalSize,
+                    ),
+                  ),
                   const SizedBox(width: 1.0),
-                  Expanded(child: _ArtworkCell(artworkUrl: _urlAt(3))),
+                  Expanded(
+                    child: _ArtworkCell(
+                      artworkUrl: _urlAt(3),
+                      iconSize: cellIconSize,
+                      logicalSize: cellLogicalSize,
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -497,74 +645,440 @@ class _PlaylistCollage extends StatelessWidget {
 class _TrackListSection extends StatelessWidget {
   const _TrackListSection({
     required this.tracks,
+    this.trackDownloadStatus,
+    this.onToggleTrackDownload,
     required this.onTrackTap,
+    this.onTrackLongPress,
   });
 
   final List<Track> tracks;
+  final DownloadStatus Function(TrackId trackId)? trackDownloadStatus;
+  final ValueChanged<Track>? onToggleTrackDownload;
   final ValueChanged<Track>? onTrackTap;
+  final ValueChanged<Track>? onTrackLongPress;
 
   @override
   Widget build(BuildContext context) {
     return Column(
-      children: tracks
-          .map(
-            (Track track) => Material(
-              type: MaterialType.transparency,
-              child: InkWell(
-                borderRadius: BorderRadius.circular(FlumusicRadius.base),
-                onTap: () => onTrackTap?.call(track),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    vertical: FlumusicSpacing.sm,
+      children: tracks.map((Track track) {
+        final DownloadStatus status =
+            trackDownloadStatus?.call(track.id) ?? DownloadStatus.available;
+        return Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(FlumusicRadius.base),
+            onTap: () => onTrackTap?.call(track),
+            onLongPress: onTrackLongPress == null
+                ? null
+                : () => onTrackLongPress!(track),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(
+                vertical: FlumusicSpacing.sm,
+              ),
+              child: Row(
+                children: <Widget>[
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(FlumusicRadius.sm),
+                    child: SizedBox(
+                      width: 48.0,
+                      height: 48.0,
+                      child: _ArtworkCell(
+                        artworkUrl: track.artworkUrl,
+                        iconSize: 22.0,
+                        logicalSize: 48.0,
+                      ),
+                    ),
                   ),
-                  child: Row(
+                  const SizedBox(width: FlumusicSpacing.md),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          track.title,
+                          style: FlumusicTypography.titleMd,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        Text(
+                          track.artist,
+                          style: FlumusicTypography.bodySm,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (onToggleTrackDownload != null)
+                    _TrackDownloadButton(
+                      trackId: track.id.externalId,
+                      status: status,
+                      onPressed: () => onToggleTrackDownload!(track),
+                    ),
+                  const SizedBox(width: FlumusicSpacing.xs),
+                  Text(
+                    _formatTrackDuration(track.durationMs),
+                    style: FlumusicTypography.tabular(
+                      FlumusicTypography.bodySm,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      }).toList(growable: false),
+    );
+  }
+}
+
+class _TrackDownloadButton extends StatelessWidget {
+  const _TrackDownloadButton({
+    required this.trackId,
+    required this.status,
+    required this.onPressed,
+  });
+
+  final String trackId;
+  final DownloadStatus status;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return IconButton(
+      key: ValueKey<String>('track_download_button_$trackId'),
+      onPressed: onPressed,
+      visualDensity: VisualDensity.compact,
+      tooltip: switch (status) {
+        DownloadStatus.downloaded => 'Eliminar descarga',
+        DownloadStatus.downloading => 'Cancelar descarga',
+        DownloadStatus.available || DownloadStatus.failed => 'Descargar',
+      },
+      icon: switch (status) {
+        DownloadStatus.downloading => const SizedBox(
+            width: 18.0,
+            height: 18.0,
+            child: CircularProgressIndicator(
+              strokeWidth: 2.0,
+              color: FlumusicColors.accent,
+            ),
+          ),
+        DownloadStatus.downloaded => const Icon(
+            CupertinoIcons.checkmark_circle_fill,
+            size: 20.0,
+            color: FlumusicColors.accent,
+          ),
+        DownloadStatus.available || DownloadStatus.failed => Icon(
+            CupertinoIcons.arrow_down_circle,
+            size: 20.0,
+            color: status == DownloadStatus.failed
+                ? FlumusicColors.error
+                : FlumusicColors.muted,
+          ),
+      },
+    );
+  }
+}
+
+/// Detail view for a user-created local [Playlist] with 1-tap full playlist
+/// download and per-track offline download actions.
+class LocalPlaylistDetailScreen extends StatelessWidget {
+  const LocalPlaylistDetailScreen({
+    super.key,
+    required this.playlist,
+    required this.tracks,
+    this.artworkUrls = const <String>[],
+    this.isPowerSaveMode = false,
+    this.ambientPalette,
+    this.bottomPadding = FlumusicSpacing.section,
+    this.trackDownloadStatus,
+    this.onPlayAll,
+    this.onShufflePlay,
+    this.onDownloadAll,
+    this.onTrackTap,
+    this.onToggleTrackDownload,
+    this.onTrackMenuTap,
+  });
+
+  final Playlist playlist;
+  final List<Track> tracks;
+  final List<String> artworkUrls;
+  final bool isPowerSaveMode;
+  final AlbumPalette? ambientPalette;
+  final double bottomPadding;
+  final DownloadStatus Function(TrackId trackId)? trackDownloadStatus;
+  final ValueChanged<List<Track>>? onPlayAll;
+  final ValueChanged<List<Track>>? onShufflePlay;
+  final ValueChanged<List<Track>>? onDownloadAll;
+  final void Function(List<Track> tracks, int index)? onTrackTap;
+  final ValueChanged<Track>? onToggleTrackDownload;
+  final ValueChanged<Track>? onTrackMenuTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final double topInset = MediaQuery.paddingOf(context).top;
+    final bool allDownloaded = tracks.isNotEmpty &&
+        trackDownloadStatus != null &&
+        tracks.every(
+          (Track t) =>
+              trackDownloadStatus!(t.id) == DownloadStatus.downloaded,
+        );
+
+    return Scaffold(
+      backgroundColor: FlumusicColors.obsidian,
+      body: AmbientBackground(
+        palette: ambientPalette,
+        isPowerSaveMode: isPowerSaveMode,
+        child: SafeArea(
+          top: false,
+          child: CustomScrollView(
+            slivers: <Widget>[
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    FlumusicSpacing.pageMargin,
+                    topInset + FlumusicSpacing.sm,
+                    FlumusicSpacing.pageMargin,
+                    FlumusicSpacing.md,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.center,
                     children: <Widget>[
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(FlumusicRadius.sm),
-                        child: SizedBox(
-                          width: 48.0,
-                          height: 48.0,
-                          child: _ArtworkCell(
-                            artworkUrl: track.artworkUrl,
-                            iconSize: 22.0,
-                            logicalSize: 48.0,
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: Container(
+                          width: 40.0,
+                          height: 40.0,
+                          decoration: BoxDecoration(
+                            color: FlumusicColors.obsidian.withValues(
+                              alpha: 0.55,
+                            ),
+                            borderRadius: BorderRadius.circular(
+                              FlumusicRadius.full,
+                            ),
+                            border: Border.all(
+                              color: FlumusicColors.glassBorder,
+                            ),
+                          ),
+                          child: IconButton(
+                            onPressed: () => Navigator.of(context).maybePop(),
+                            tooltip: 'Atrás',
+                            padding: EdgeInsets.zero,
+                            icon: const Icon(
+                              CupertinoIcons.chevron_back,
+                              color: FlumusicColors.onSurface,
+                              size: 22.0,
+                            ),
                           ),
                         ),
                       ),
-                      const SizedBox(width: FlumusicSpacing.md),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: <Widget>[
-                            Text(
-                              track.title,
-                              style: FlumusicTypography.titleMd,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            Text(
-                              track.artist,
-                              style: FlumusicTypography.bodySm,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ],
+                      const SizedBox(height: FlumusicSpacing.md),
+                      ClipRRect(
+                        borderRadius: FlumusicRadius.xlRadius,
+                        child: _PlaylistCollage(
+                          artworkUrls: artworkUrls,
+                          size: 180.0,
                         ),
                       ),
-                      const SizedBox(width: FlumusicSpacing.sm),
+                      const SizedBox(height: FlumusicSpacing.lg),
                       Text(
-                        _formatTrackDuration(track.durationMs),
+                        playlist.name,
+                        style: FlumusicTypography.displayLgMobile,
+                        textAlign: TextAlign.center,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      const SizedBox(height: FlumusicSpacing.xs),
+                      Text(
+                        tracks.length == 1
+                            ? '1 canción'
+                            : '${tracks.length} canciones',
                         style: FlumusicTypography.tabular(
                           FlumusicTypography.bodySm,
-                        ),
+                        ).copyWith(color: FlumusicColors.muted),
+                      ),
+                      const SizedBox(height: FlumusicSpacing.lg),
+                      Wrap(
+                        alignment: WrapAlignment.center,
+                        spacing: FlumusicSpacing.sm + 4.0,
+                        runSpacing: FlumusicSpacing.sm,
+                        children: <Widget>[
+                          FilledButton.icon(
+                            onPressed: tracks.isNotEmpty
+                                ? () => onPlayAll?.call(tracks)
+                                : null,
+                            style: FilledButton.styleFrom(
+                              backgroundColor: FlumusicColors.primary,
+                              foregroundColor: FlumusicColors.onPrimary,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: FlumusicSpacing.lg,
+                                vertical: FlumusicSpacing.sm + 4.0,
+                              ),
+                              shape: const StadiumBorder(),
+                            ),
+                            icon: const Icon(
+                              CupertinoIcons.play_fill,
+                              size: 20.0,
+                            ),
+                            label: const Text('Reproducir todo'),
+                          ),
+                          OutlinedButton.icon(
+                            onPressed: tracks.isNotEmpty
+                                ? () => onShufflePlay?.call(tracks)
+                                : null,
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: FlumusicColors.onSurface,
+                              side: const BorderSide(
+                                color: FlumusicColors.glassBorder,
+                              ),
+                              backgroundColor: FlumusicColors
+                                  .surfaceContainerLow
+                                  .withValues(alpha: 0.7),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: FlumusicSpacing.lg,
+                                vertical: FlumusicSpacing.sm + 4.0,
+                              ),
+                              shape: const StadiumBorder(),
+                            ),
+                            icon: const Icon(
+                              CupertinoIcons.shuffle,
+                              size: 18.0,
+                            ),
+                            label: const Text('Aleatorio'),
+                          ),
+                          if (onDownloadAll != null && tracks.isNotEmpty)
+                            IconButton(
+                              key: const ValueKey<String>(
+                                'playlist_detail_download_all_button',
+                              ),
+                              onPressed: () => onDownloadAll!(tracks),
+                              tooltip: allDownloaded
+                                  ? 'Playlist descargada'
+                                  : 'Descargar playlist completa',
+                              style: IconButton.styleFrom(
+                                foregroundColor: allDownloaded
+                                    ? FlumusicColors.accent
+                                    : FlumusicColors.onSurface,
+                                backgroundColor: FlumusicColors
+                                    .surfaceContainerLow
+                                    .withValues(alpha: 0.7),
+                                side: const BorderSide(
+                                  color: FlumusicColors.glassBorder,
+                                ),
+                              ),
+                              icon: Icon(
+                                allDownloaded
+                                    ? CupertinoIcons.checkmark_circle_fill
+                                    : CupertinoIcons.arrow_down_circle,
+                                size: 22.0,
+                              ),
+                            ),
+                        ],
                       ),
                     ],
                   ),
                 ),
               ),
-            ),
-          )
-          .toList(growable: false),
+              if (tracks.isEmpty)
+                const SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: FlumusicEmptyState(
+                    icon: CupertinoIcons.music_note_list,
+                    title: 'Playlist vacía',
+                    subtitle: 'Agrega canciones desde Buscar o Inicio.',
+                  ),
+                )
+              else
+                SliverPadding(
+                  padding: EdgeInsets.fromLTRB(
+                    FlumusicSpacing.pageMargin,
+                    FlumusicSpacing.sm,
+                    FlumusicSpacing.pageMargin,
+                    bottomPadding,
+                  ),
+                  sliver: SliverList.builder(
+                    itemCount: tracks.length,
+                    itemBuilder: (BuildContext context, int index) {
+                      final Track track = tracks[index];
+                      final DownloadStatus status =
+                          trackDownloadStatus?.call(track.id) ??
+                              DownloadStatus.available;
+                      return Material(
+                        type: MaterialType.transparency,
+                        child: InkWell(
+                          borderRadius:
+                              BorderRadius.circular(FlumusicRadius.base),
+                          onTap: () => onTrackTap?.call(tracks, index),
+                          onLongPress: onTrackMenuTap == null
+                              ? null
+                              : () => onTrackMenuTap!(track),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              vertical: FlumusicSpacing.sm,
+                            ),
+                            child: Row(
+                              children: <Widget>[
+                                ClipRRect(
+                                  borderRadius:
+                                      BorderRadius.circular(FlumusicRadius.sm),
+                                  child: SizedBox(
+                                    width: 48.0,
+                                    height: 48.0,
+                                    child: _ArtworkCell(
+                                      artworkUrl: track.artworkUrl,
+                                      iconSize: 22.0,
+                                      logicalSize: 48.0,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: FlumusicSpacing.md),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: <Widget>[
+                                      Text(
+                                        track.title,
+                                        style: FlumusicTypography.titleMd,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                      if (track.artist.trim().isNotEmpty)
+                                        Text(
+                                          track.artist,
+                                          style: FlumusicTypography.bodySm,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                                if (onToggleTrackDownload != null)
+                                  _TrackDownloadButton(
+                                    trackId: track.id.externalId,
+                                    status: status,
+                                    onPressed: () =>
+                                        onToggleTrackDownload!(track),
+                                  ),
+                                const SizedBox(width: FlumusicSpacing.xs),
+                                Text(
+                                  _formatTrackDuration(track.durationMs),
+                                  style: FlumusicTypography.tabular(
+                                    FlumusicTypography.bodySm,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
@@ -612,7 +1126,7 @@ class _ArtworkPlaceholder extends StatelessWidget {
       color: FlumusicColors.surfaceContainer,
       alignment: Alignment.center,
       child: Icon(
-        Icons.music_note_rounded,
+        CupertinoIcons.music_note,
         color: FlumusicColors.onSurfaceVariant,
         size: iconSize,
       ),

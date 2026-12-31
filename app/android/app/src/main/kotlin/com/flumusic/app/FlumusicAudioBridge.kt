@@ -13,15 +13,35 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.datasource.BaseDataSource
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.cache.CacheDataSink
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.session.MediaSession
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
+import java.io.IOException
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import kotlin.math.min
+import okhttp3.ConnectionPool
+import okhttp3.Dns
+import okhttp3.OkHttpClient
 
 class FlumusicAudioBridge(private val appContext: Context) {
     companion object {
@@ -29,10 +49,22 @@ class FlumusicAudioBridge(private val appContext: Context) {
         const val EVENT_CHANNEL = "com.flumusic.app/audio_engine_events"
         private const val TAG = "FlumusicAudioBridge"
         private const val MEDIA_SESSION_ID = "flumusic_media3_session"
-        private const val CONNECT_TIMEOUT_MS = 10_000
-        private const val READ_TIMEOUT_MS = 15_000
+        private const val CONNECT_TIMEOUT_SEC = 10L
+        private const val READ_TIMEOUT_SEC = 15L
         private const val POSITION_TICK_MS = 100L
         private const val MAX_CAUSE_DEPTH = 12
+        private const val CHUNK_SIZE_512_KIB = 512L * 1024L
+        private const val CHUNK_SIZE_1_MIB = 1024L * 1024L
+        private const val DEFAULT_AUDIO_CACHE_LIMIT_BYTES = 512L * 1024L * 1024L
+        private const val AUDIO_CACHE_DIR_NAME = "audio_cache"
+
+        private val ipv4Dns = object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> {
+                val all = Dns.SYSTEM.lookup(hostname)
+                val ipv4 = all.filterIsInstance<Inet4Address>()
+                return if (ipv4.isNotEmpty()) ipv4 else all
+            }
+        }
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -40,9 +72,38 @@ class FlumusicAudioBridge(private val appContext: Context) {
     private var eventChannel: EventChannel? = null
     private var eventSink: EventChannel.EventSink? = null
 
-    private var httpDataSourceFactory: DefaultHttpDataSource.Factory? = null
+    private val sharedConnectionPool = ConnectionPool(5, 5, TimeUnit.MINUTES)
+    private val autoOkHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectionPool(sharedConnectionPool)
+            .connectTimeout(CONNECT_TIMEOUT_SEC, TimeUnit.SECONDS)
+            .readTimeout(READ_TIMEOUT_SEC, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
+    private val ipv4OkHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectionPool(sharedConnectionPool)
+            .dns(ipv4Dns)
+            .connectTimeout(CONNECT_TIMEOUT_SEC, TimeUnit.SECONDS)
+            .readTimeout(READ_TIMEOUT_SEC, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
     private var exoPlayer: ExoPlayer? = null
     private var mediaSession: MediaSession? = null
+    @OptIn(UnstableApi::class)
+    @Volatile
+    private var audioCache: SimpleCache? = null
+    @OptIn(UnstableApi::class)
+    private var cacheDbProvider: StandaloneDatabaseProvider? = null
+    private val cacheLock = Any()
+    private val cacheInitExecutor = Executors.newSingleThreadExecutor()
+    @Volatile
+    private var isReleased = false
+    private var audioCacheLimitBytes: Long = DEFAULT_AUDIO_CACHE_LIMIT_BYTES
 
     private var hasLoadedMedia = false
     private var hasReachedReadyForCurrentMedia = false
@@ -122,6 +183,18 @@ class FlumusicAudioBridge(private val appContext: Context) {
                 }
             })
         }
+        // Pre-warm SimpleCache off the Android main thread so the first play tap
+        // never blocks on SQLite/filesystem cache indexing.
+        warmUpAudioCacheAsync()
+    }
+
+    private fun warmUpAudioCacheAsync() {
+        if (isReleased || cacheInitExecutor.isShutdown) return
+        try {
+            cacheInitExecutor.execute { ensureAudioCache() }
+        } catch (_: Throwable) {
+            // Ignore rejected task if bridge is shutting down.
+        }
     }
 
     private fun handleMethodCall(call: MethodCall, result: MethodChannel.Result) {
@@ -191,19 +264,100 @@ class FlumusicAudioBridge(private val appContext: Context) {
                 ensurePlayer().volume = volume
                 result.success(null)
             }
+            "getAudioCacheStats" -> {
+                val cacheDir = File(appContext.noBackupFilesDir, AUDIO_CACHE_DIR_NAME)
+                val usedBytes = computeDirectorySizeBytes(cacheDir)
+                result.success(
+                    mapOf(
+                        "usedBytes" to usedBytes,
+                        "limitBytes" to audioCacheLimitBytes,
+                    ),
+                )
+            }
+            "clearAudioCache" -> {
+                val cleared = clearAudioCacheDir()
+                result.success(cleared)
+            }
+            "setAudioCacheLimitMb" -> {
+                val mb = (call.argument<Number>("limitMb")?.toLong() ?: 512L).coerceIn(64L, 4096L)
+                val nextBytes = mb * 1024L * 1024L
+                if (nextBytes != audioCacheLimitBytes) {
+                    audioCacheLimitBytes = nextBytes
+                    releaseAudioCache()
+                    warmUpAudioCacheAsync()
+                }
+                result.success(audioCacheLimitBytes)
+            }
             else -> result.notImplemented()
         }
     }
 
     @OptIn(UnstableApi::class)
+    private fun ensureAudioCache(): SimpleCache? {
+        if (isReleased) return null
+        audioCache?.let { return it }
+        synchronized(cacheLock) {
+            if (isReleased) return null
+            audioCache?.let { return it }
+            return try {
+                val cacheDir = File(appContext.noBackupFilesDir, AUDIO_CACHE_DIR_NAME)
+                if (!cacheDir.exists()) {
+                    cacheDir.mkdirs()
+                }
+                val dbProvider = cacheDbProvider ?: StandaloneDatabaseProvider(appContext).also {
+                    cacheDbProvider = it
+                }
+                val evictor = LeastRecentlyUsedCacheEvictor(audioCacheLimitBytes)
+                SimpleCache(cacheDir, evictor, dbProvider).also { audioCache = it }
+            } catch (t: Throwable) {
+                Log.w(TAG, "SimpleCache initialization failed; continuing without disk cache", t)
+                null
+            }
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun releaseAudioCache() {
+        synchronized(cacheLock) {
+            try {
+                audioCache?.release()
+            } catch (t: Throwable) {
+                Log.w(TAG, "SimpleCache release failed", t)
+            } finally {
+                audioCache = null
+            }
+        }
+    }
+
+    private fun clearAudioCacheDir(): Long {
+        val cacheDir = File(appContext.noBackupFilesDir, AUDIO_CACHE_DIR_NAME)
+        val beforeBytes = computeDirectorySizeBytes(cacheDir)
+        releaseAudioCache()
+        try {
+            if (cacheDir.exists()) {
+                cacheDir.deleteRecursively()
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed clearing audio cache directory", t)
+        }
+        warmUpAudioCacheAsync()
+        return beforeBytes
+    }
+
+    private fun computeDirectorySizeBytes(dir: File): Long {
+        if (!dir.exists()) return 0L
+        var total = 0L
+        dir.walkTopDown().forEach { file ->
+            if (file.isFile) {
+                total += file.length()
+            }
+        }
+        return total
+    }
+
+    @OptIn(UnstableApi::class)
     private fun ensurePlayer(): ExoPlayer {
         exoPlayer?.let { return it }
-
-        val factory = DefaultHttpDataSource.Factory()
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(CONNECT_TIMEOUT_MS)
-            .setReadTimeoutMs(READ_TIMEOUT_MS)
-        httpDataSourceFactory = factory
 
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -237,11 +391,12 @@ class FlumusicAudioBridge(private val appContext: Context) {
             .coerceAtLeast(0L)
         val autoPlay = call.argument<Boolean>("autoPlay") ?: true
         val mimeType = call.argument<String>("mimeType")?.trim()?.takeIf { it.isNotEmpty() }
+        val ipMode = call.argument<String>("ipMode")?.trim()?.lowercase() ?: "auto"
+        val winningClient = call.argument<String>("winningClient")?.trim()?.uppercase()
         val rawHeaders = call.argument<Map<*, *>>("headers")
         val rawMetadata = call.argument<Map<*, *>>("metadata")
 
         val player = ensurePlayer()
-        val factory = requireNotNull(httpDataSourceFactory)
 
         val cleanHeaders = LinkedHashMap<String, String>()
         var userAgent: String? = null
@@ -256,8 +411,6 @@ class FlumusicAudioBridge(private val appContext: Context) {
                 }
             }
         }
-        factory.setUserAgent(userAgent)
-        factory.setDefaultRequestProperties(cleanHeaders)
 
         val metadataBuilder = MediaMetadata.Builder()
         if (rawMetadata != null) {
@@ -278,15 +431,63 @@ class FlumusicAudioBridge(private val appContext: Context) {
             }
         }
 
+        val trackCacheKey = (rawMetadata?.get("trackId") as? String)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+
+        val parsedUri = if (url.startsWith("/")) Uri.fromFile(File(url)) else Uri.parse(url)
         val mediaItemBuilder = MediaItem.Builder()
-            .setUri(Uri.parse(url))
+            .setUri(parsedUri)
             .setMediaMetadata(metadataBuilder.build())
         if (mimeType != null) {
             mediaItemBuilder.setMimeType(mimeType)
         }
+        if (trackCacheKey != null && !url.contains(".m3u8", ignoreCase = true) && !url.contains("/manifest/hls_", ignoreCase = true)) {
+            mediaItemBuilder.setCustomCacheKey("track:$trackCacheKey")
+        }
+        val mediaItem = mediaItemBuilder.build()
 
-        val mediaSource = ProgressiveMediaSource.Factory(factory)
-            .createMediaSource(mediaItemBuilder.build())
+        val isLocalFile = parsedUri.scheme.equals("file", ignoreCase = true) || url.startsWith("/")
+        val isHls = mimeType.equals("application/x-mpegURL", ignoreCase = true) ||
+            url.contains(".m3u8", ignoreCase = true) ||
+            url.contains("/manifest/hls_", ignoreCase = true)
+
+        val mediaSource = if (isLocalFile) {
+            ProgressiveMediaSource.Factory(DefaultDataSource.Factory(appContext))
+                .createMediaSource(mediaItem)
+        } else {
+            val httpClient = if (ipMode == "force_ipv4") ipv4OkHttpClient else autoOkHttpClient
+            val okHttpFactory = OkHttpDataSource.Factory(httpClient)
+                .setUserAgent(userAgent)
+                .setDefaultRequestProperties(cleanHeaders)
+            if (isHls) {
+                HlsMediaSource.Factory(okHttpFactory)
+                    .createMediaSource(mediaItem)
+            } else {
+                val chunkSizeBytes = if (winningClient == "ANDROID_VR" || winningClient == "TVHTML5_SIMPLY") {
+                    CHUNK_SIZE_512_KIB
+                } else {
+                    CHUNK_SIZE_1_MIB
+                }
+                val chunkedFactory = ChunkedDataSource.Factory(okHttpFactory, chunkSizeBytes)
+                // Use SimpleCache immediately if background warm-up already finished;
+                // never block the UI thread if warm-up is still scanning disk.
+                val readyCache = audioCache
+                val dataSourceFactory: DataSource.Factory = readyCache?.let { cache ->
+                    CacheDataSource.Factory()
+                        .setCache(cache)
+                        .setUpstreamDataSourceFactory(chunkedFactory)
+                        .setCacheWriteDataSinkFactory(
+                            CacheDataSink.Factory()
+                                .setCache(cache)
+                                .setFragmentSize(CacheDataSink.DEFAULT_FRAGMENT_SIZE),
+                        )
+                        .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+                } ?: chunkedFactory
+                ProgressiveMediaSource.Factory(dataSourceFactory)
+                    .createMediaSource(mediaItem)
+            }
+        }
 
         suppressStateEmit = true
         try {
@@ -520,7 +721,9 @@ class FlumusicAudioBridge(private val appContext: Context) {
     }
 
     fun release() {
+        isReleased = true
         stopTicker()
+        cacheInitExecutor.shutdownNow()
         eventSink = null
         methodChannel?.setMethodCallHandler(null)
         methodChannel = null
@@ -533,7 +736,8 @@ class FlumusicAudioBridge(private val appContext: Context) {
             player.release()
         }
         exoPlayer = null
-        httpDataSourceFactory = null
+        releaseAudioCache()
+        cacheDbProvider = null
         hasLoadedMedia = false
         hasReachedReadyForCurrentMedia = false
         lastKnownPositionMs = 0L
@@ -541,5 +745,135 @@ class FlumusicAudioBridge(private val appContext: Context) {
         lastHttpStatusCode = null
         lastErrorCode = null
         lastErrorRecoverable = false
+    }
+}
+
+/**
+ * Bounded range-chunking [DataSource] for progressive `googlevideo.com` URLs carrying `clen`.
+ *
+ * Splits open-ended or large progressive reads into 512 KiB–1 MiB HTTP range requests to avoid
+ * YouTube continuous-download throttling while exposing a seamless seekable stream to Media3.
+ */
+@UnstableApi
+private class ChunkedDataSource(
+    private val upstream: DataSource,
+    private val chunkSizeBytes: Long,
+) : BaseDataSource(/* isNetwork = */ true) {
+
+    class Factory(
+        private val upstreamFactory: DataSource.Factory,
+        private val chunkSizeBytes: Long,
+    ) : DataSource.Factory {
+        override fun createDataSource(): DataSource =
+            ChunkedDataSource(upstreamFactory.createDataSource(), chunkSizeBytes)
+    }
+
+    private var baseSpec: DataSpec? = null
+    private var chunkingEnabled = false
+    private var totalEndPosition = 0L
+    private var nextReadPosition = 0L
+    private var chunkBytesRemaining = 0L
+    private var opened = false
+
+    @Throws(IOException::class)
+    override fun open(dataSpec: DataSpec): Long {
+        transferInitializing(dataSpec)
+        baseSpec = dataSpec
+        val clen = parseClen(dataSpec.uri)
+        if (clen == null || clen <= 0L || dataSpec.position >= clen) {
+            chunkingEnabled = false
+            val bytes = upstream.open(dataSpec)
+            opened = true
+            transferStarted(dataSpec)
+            return bytes
+        }
+
+        val requestedEnd = if (dataSpec.length != C.LENGTH_UNSET.toLong()) {
+            min(dataSpec.position + dataSpec.length, clen)
+        } else {
+            clen
+        }
+        val totalToRead = (requestedEnd - dataSpec.position).coerceAtLeast(0L)
+        chunkingEnabled = true
+        totalEndPosition = requestedEnd
+        nextReadPosition = dataSpec.position
+        chunkBytesRemaining = 0L
+
+        if (totalToRead > 0L) {
+            openNextChunk()
+        }
+        opened = true
+        transferStarted(dataSpec)
+        return totalToRead
+    }
+
+    @Throws(IOException::class)
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        if (length == 0) return 0
+        if (!chunkingEnabled) {
+            val bytesRead = upstream.read(buffer, offset, length)
+            if (bytesRead > 0) bytesTransferred(bytesRead)
+            return bytesRead
+        }
+
+        while (true) {
+            if (nextReadPosition >= totalEndPosition) {
+                return C.RESULT_END_OF_INPUT
+            }
+            if (chunkBytesRemaining <= 0L) {
+                upstream.close()
+                openNextChunk()
+            }
+            val toRead = min(length.toLong(), chunkBytesRemaining).toInt()
+            val bytesRead = upstream.read(buffer, offset, toRead)
+            if (bytesRead == C.RESULT_END_OF_INPUT) {
+                if (nextReadPosition >= totalEndPosition) {
+                    return C.RESULT_END_OF_INPUT
+                }
+                chunkBytesRemaining = 0L
+                continue
+            }
+            nextReadPosition += bytesRead
+            chunkBytesRemaining -= bytesRead
+            bytesTransferred(bytesRead)
+            return bytesRead
+        }
+    }
+
+    override fun getUri(): Uri? = upstream.uri ?: baseSpec?.uri
+
+    override fun getResponseHeaders(): Map<String, List<String>> = upstream.responseHeaders
+
+    @Throws(IOException::class)
+    override fun close() {
+        try {
+            upstream.close()
+        } finally {
+            if (opened) {
+                opened = false
+                transferEnded()
+            }
+            baseSpec = null
+            chunkingEnabled = false
+            chunkBytesRemaining = 0L
+        }
+    }
+
+    @Throws(IOException::class)
+    private fun openNextChunk() {
+        val spec = requireNotNull(baseSpec)
+        val remaining = totalEndPosition - nextReadPosition
+        val chunkLen = min(chunkSizeBytes, remaining)
+        val chunkSpec = spec.buildUpon()
+            .setPosition(nextReadPosition)
+            .setLength(chunkLen)
+            .build()
+        upstream.open(chunkSpec)
+        chunkBytesRemaining = chunkLen
+    }
+
+    private fun parseClen(uri: Uri): Long? {
+        val raw = uri.getQueryParameter("clen")?.trim() ?: return null
+        return raw.toLongOrNull()?.takeIf { it > 0L }
     }
 }

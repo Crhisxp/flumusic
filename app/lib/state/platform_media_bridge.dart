@@ -248,6 +248,32 @@ class MethodChannelPlatformMediaBridge implements PlatformMediaBridge {
     }
   }
 
+  /// Queries Android `PowerManager.isIgnoringBatteryOptimizations(packageName)`.
+  /// Returns `null` on non-Android platforms or when unsupported.
+  Future<bool?> isIgnoringBatteryOptimizations() async {
+    try {
+      return await _controlChannel
+          .invokeMethod<bool>('isIgnoringBatteryOptimizations');
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  /// Opens Android's battery optimization settings screen for this app.
+  Future<bool> openBatteryOptimizationSettings() async {
+    try {
+      final bool? result = await _controlChannel
+          .invokeMethod<bool>('openBatteryOptimizationSettings');
+      return result ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
   @override
   Future<void> updatePlaybackProjection(
     PlaybackState state, {

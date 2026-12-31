@@ -164,6 +164,8 @@ abstract class NativeAudioPlayerBridge {
     required int startPositionMs,
     required Track metadata,
     String? mimeType,
+    String ipMode = 'auto',
+    String? winningClient,
     bool autoPlay = true,
   });
 
@@ -234,6 +236,8 @@ class MethodChannelNativeAudioPlayerBridge implements NativeAudioPlayerBridge {
     required int startPositionMs,
     required Track metadata,
     String? mimeType,
+    String ipMode = 'auto',
+    String? winningClient,
     bool autoPlay = true,
   }) async {
     await _methodChannel.invokeMethod<void>(
@@ -243,8 +247,11 @@ class MethodChannelNativeAudioPlayerBridge implements NativeAudioPlayerBridge {
         'headers': headers,
         'startPositionMs': startPositionMs < 0 ? 0 : startPositionMs,
         'mimeType': mimeType,
+        'ipMode': ipMode,
+        'winningClient': winningClient,
         'autoPlay': autoPlay,
         'metadata': <String, Object?>{
+          'trackId': metadata.id.externalId,
           'title': metadata.title,
           'artist': metadata.artist,
           'album': metadata.album,
@@ -253,6 +260,48 @@ class MethodChannelNativeAudioPlayerBridge implements NativeAudioPlayerBridge {
         },
       },
     );
+  }
+
+  Future<(int usedBytes, int limitBytes)?> getAudioCacheStats() async {
+    try {
+      final dynamic raw =
+          await _methodChannel.invokeMethod<dynamic>('getAudioCacheStats');
+      if (raw is Map<Object?, Object?>) {
+        final int used = _parseNonNegativeInt(raw['usedBytes']);
+        final int limit = _parseNonNegativeInt(raw['limitBytes']);
+        return (used, limit);
+      }
+      return null;
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  Future<int> clearAudioCache() async {
+    try {
+      final dynamic raw =
+          await _methodChannel.invokeMethod<dynamic>('clearAudioCache');
+      return _parseNonNegativeInt(raw);
+    } on MissingPluginException {
+      return 0;
+    } on PlatformException {
+      return 0;
+    }
+  }
+
+  Future<void> setAudioCacheLimitMb(int limitMb) async {
+    try {
+      await _methodChannel.invokeMethod<void>(
+        'setAudioCacheLimitMb',
+        <String, Object?>{'limitMb': limitMb},
+      );
+    } on MissingPluginException {
+      return;
+    } on PlatformException {
+      return;
+    }
   }
 
   @override

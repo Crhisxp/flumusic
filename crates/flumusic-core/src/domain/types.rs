@@ -1,4 +1,5 @@
 use super::error::PlaybackError;
+pub use super::error::{PlaybackErrorCode, PlaybackErrorDto};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ProviderId {
@@ -111,6 +112,9 @@ pub struct ResolvedStreamSource {
     pub duration_ms: u64,
     pub expires_at_epoch_ms: Option<u64>,
     pub winning_client: Option<String>,
+    /// Effective IP family mode used to resolve the stream (`"auto"` or `"force_ipv4"`),
+    /// preserved across FFI so native players avoid IPv4/IPv6 `googlevideo.com` 403 mismatches.
+    pub ip_mode: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -356,6 +360,81 @@ pub struct HomeFeed {
     pub user_playlists: Vec<HomePlaylistItem>,
 }
 
+/// Persisted backend audio, lyrics, cache, and offline download preferences.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppPreferences {
+    pub audio_quality_wifi: AudioQuality,
+    pub audio_quality_cellular: AudioQuality,
+    pub autoplay_enabled: bool,
+    pub lyrics_provider_order: Vec<String>,
+    pub audio_cache_limit_mb: u32,
+    pub offline_only_mode: bool,
+    pub smart_download_enabled: bool,
+    pub smart_download_wifi_only: bool,
+    pub smart_download_limit_mb: u32,
+}
+
+/// Persisted playback queue snapshot with separated scalar `position_ms`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueueSnapshot {
+    pub queue: AudioQueue,
+    pub position_ms: u64,
+    pub updated_at_epoch_ms: u64,
+}
+
+/// Cache scope accepted by `clear_cache`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CacheClearScope {
+    All,
+    Lyrics,
+    Artwork,
+    HomeFeed,
+    StreamUrls,
+    Downloads,
+}
+
+/// Real local cache and offline storage telemetry reported to Settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StorageStats {
+    pub lyrics_entries: u64,
+    pub artwork_entries: u64,
+    pub home_feed_entries: u64,
+    pub downloaded_tracks: u64,
+    pub downloads_bytes: u64,
+    pub database_bytes: u64,
+}
+
+/// Lifecycle state of an offline track download.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DownloadStatus {
+    Available,
+    Downloading,
+    Downloaded,
+    Failed,
+}
+
+/// Metadata and local file reference for a downloaded (or downloading) track.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DownloadedTrackInfo {
+    pub track: Track,
+    pub status: DownloadStatus,
+    pub progress_percent: u8,
+    pub file_path: Option<String>,
+    pub size_bytes: u64,
+    pub is_auto_download: bool,
+    pub downloaded_at_epoch_ms: u64,
+    pub last_played_at_epoch_ms: u64,
+}
+
+/// Actionable plan computed for frequency-based smart auto-downloads and LRU eviction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SmartDownloadPlan {
+    pub candidates_to_download: Vec<Track>,
+    pub track_ids_to_evict: Vec<TrackId>,
+    pub auto_download_bytes: u64,
+    pub limit_bytes: u64,
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
@@ -497,11 +576,13 @@ mod tests {
             duration_ms: 180_000,
             expires_at_epoch_ms: stream.expires_at_epoch_ms,
             winning_client: Some("ANDROID_VR".to_string()),
+            ip_mode: "auto".to_string(),
         };
         assert_eq!(resolved.track_id, track_id);
         assert_eq!(resolved.mime_type, "audio/webm");
         assert_eq!(resolved.duration_ms, 180_000);
         assert_eq!(resolved.winning_client.as_deref(), Some("ANDROID_VR"));
+        assert_eq!(resolved.ip_mode, "auto");
 
         let word = LyricsWord {
             start_ms: 1000,
