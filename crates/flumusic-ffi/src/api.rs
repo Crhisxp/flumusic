@@ -70,7 +70,10 @@ pub fn last_playback_error_info() -> Option<PlaybackErrorDto> {
 }
 
 /// Updates the active `(hl, gl)` content locale propagated to InnerTube `/player` and `/search`.
-pub fn set_content_locale(language_code: String, country_code: String) -> Result<(), PlaybackError> {
+pub fn set_content_locale(
+    language_code: String,
+    country_code: String,
+) -> Result<(), PlaybackError> {
     observe_api(
         "set_content_locale",
         with_runtime_result(|rt| {
@@ -707,7 +710,13 @@ pub fn download_track_offline(
         .id
         .external_id
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .take(64)
         .collect();
     let ext = match source.codec {

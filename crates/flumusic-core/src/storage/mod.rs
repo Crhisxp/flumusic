@@ -166,7 +166,10 @@ pub trait MetadataSyncProvider: Send + Sync {
     fn load_app_preferences(&self) -> Result<AppPreferences, PlaybackError> {
         Ok(AppPreferences::default())
     }
-    fn save_app_preferences(&self, prefs: &AppPreferences) -> Result<AppPreferences, PlaybackError> {
+    fn save_app_preferences(
+        &self,
+        prefs: &AppPreferences,
+    ) -> Result<AppPreferences, PlaybackError> {
         Ok(prefs.sanitized())
     }
 

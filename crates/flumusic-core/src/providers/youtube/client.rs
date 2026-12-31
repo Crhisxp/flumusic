@@ -139,11 +139,12 @@ impl Drop for InFlightCleanupGuard<'_> {
                     guard.remove(&self.key);
                 }
             }
-            self.slot.complete(Err(PlaybackError::SourceResolutionFailed {
-                provider: ProviderId::YouTube,
-                detail: "in-flight stream resolution aborted".to_string(),
-                recoverable: true,
-            }));
+            self.slot
+                .complete(Err(PlaybackError::SourceResolutionFailed {
+                    provider: ProviderId::YouTube,
+                    detail: "in-flight stream resolution aborted".to_string(),
+                    recoverable: true,
+                }));
         }
     }
 }
@@ -1463,13 +1464,8 @@ impl AudioSourceProvider for YouTubeAudioSourceProvider {
 
             let gen = self.advance_resolution_generation();
             let _permit = self.limiter.acquire();
-            let result = self.resolve_stream_with_blacklist(
-                track_id,
-                &blacklisted,
-                true,
-                true,
-                Some(gen),
-            );
+            let result =
+                self.resolve_stream_with_blacklist(track_id, &blacklisted, true, true, Some(gen));
             if let Ok(ref resolved) = result {
                 self.store_cached_stream(resolved, true);
             }
@@ -1478,9 +1474,10 @@ impl AudioSourceProvider for YouTubeAudioSourceProvider {
         }
 
         self.invalidate_track_stream_cache(&track_id.external_id);
-        let excludes_visionos = excluded_clients
-            .iter()
-            .any(|raw| raw.trim().eq_ignore_ascii_case(InnerTubeClient::VisionOs.client_name()));
+        let excludes_visionos = excluded_clients.iter().any(|raw| {
+            raw.trim()
+                .eq_ignore_ascii_case(InnerTubeClient::VisionOs.client_name())
+        });
         let excludes_visionos_hls = excluded_clients
             .iter()
             .any(|raw| raw.trim().eq_ignore_ascii_case(VISIONOS_HLS_CLIENT_NAME));
@@ -1549,13 +1546,8 @@ impl AudioSourceProvider for YouTubeAudioSourceProvider {
         // yet yields immediately if the user skips to another track.
         let gen = self.current_resolution_generation();
         let _permit = self.limiter.acquire();
-        let result = self.resolve_stream_with_blacklist(
-            track_id,
-            &blacklisted,
-            true,
-            true,
-            Some(gen),
-        );
+        let result =
+            self.resolve_stream_with_blacklist(track_id, &blacklisted, true, true, Some(gen));
         let succeeded = if let Ok(ref resolved) = result {
             self.store_cached_stream(resolved, true);
             true
@@ -1598,7 +1590,11 @@ impl AudioSourceProvider for YouTubeAudioSourceProvider {
             visitor_data.as_deref(),
             self.normalized_cookie(),
         );
-        self.apply_auth_if_applicable(&mut request, Some(YOUTUBE_MUSIC_ORIGIN), auth_session.as_ref());
+        self.apply_auth_if_applicable(
+            &mut request,
+            Some(YOUTUBE_MUSIC_ORIGIN),
+            auth_session.as_ref(),
+        );
         let (response, effective_ip_mode) = self.execute_with_ip_fallback(&request)?;
 
         logging::info(&format!(
@@ -3221,7 +3217,8 @@ mod tests {
             hls_source.uri,
             "https://manifest.googlevideo.com/api/manifest/hls_playlist/expire/1800000900/itag/234/index.m3u8"
         );
-        let resolved_dto = crate::domain::ResolvedStreamSource::from_stream_source(hls_source, 180_000);
+        let resolved_dto =
+            crate::domain::ResolvedStreamSource::from_stream_source(hls_source, 180_000);
         assert_eq!(resolved_dto.mime_type, "application/x-mpegURL");
 
         let producer_source = provider

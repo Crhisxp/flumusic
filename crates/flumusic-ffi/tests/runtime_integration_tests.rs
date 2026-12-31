@@ -1741,14 +1741,16 @@ fn ffi_api_resolve_stream_source_hits_cache_and_accepts_visionos_opus_fast_path(
     };
 
     // Call 1: hits VISIONOS once, accepts Opus immediately
-    let first = resolve_stream_source(track_id.clone(), PlaybackMediaMode::Song, Vec::new()).unwrap();
+    let first =
+        resolve_stream_source(track_id.clone(), PlaybackMediaMode::Song, Vec::new()).unwrap();
     assert_eq!(first.codec, AudioCodec::Opus);
     assert_eq!(first.mime_type, "audio/webm");
     assert_eq!(first.url, opus_url);
     assert_eq!(first.winning_client.as_deref(), Some("VISIONOS"));
 
     // Call 2: hits in-memory StreamSource cache (0 extra network calls; ScriptedHttpClient has only HLS responses left)
-    let second = resolve_stream_source(track_id.clone(), PlaybackMediaMode::Song, Vec::new()).unwrap();
+    let second =
+        resolve_stream_source(track_id.clone(), PlaybackMediaMode::Song, Vec::new()).unwrap();
     assert_eq!(second, first);
 
     // Call 3: excluding VISIONOS invalidates cache and switches to VISIONOS_HLS group "234"
@@ -1851,7 +1853,10 @@ fn patch5_queue_snapshot_storage_stats_diagnostics_and_offline_smart_downloads_w
     .unwrap();
 
     let downloaded = flumusic_ffi::api::download_track_offline(t1.clone(), false).unwrap();
-    assert_eq!(downloaded.status, flumusic_core::domain::DownloadStatus::Downloaded);
+    assert_eq!(
+        downloaded.status,
+        flumusic_core::domain::DownloadStatus::Downloaded
+    );
     assert_eq!(downloaded.progress_percent, 100);
     assert_eq!(downloaded.size_bytes, audio_bytes.len() as u64);
     let local_path = downloaded.file_path.as_deref().unwrap();

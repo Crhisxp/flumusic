@@ -160,11 +160,9 @@ impl InnerTubeClient {
             | Self::Web => Some(INNERTUBE_BASE_URL),
             Self::Mweb => Some("https://m.youtube.com"),
             Self::WebRemix => Some("https://music.youtube.com"),
-            Self::AndroidVr
-            | Self::Ios
-            | Self::IosProducer
-            | Self::Android
-            | Self::VisionOs => None,
+            Self::AndroidVr | Self::Ios | Self::IosProducer | Self::Android | Self::VisionOs => {
+                None
+            }
         }
     }
 
@@ -1031,7 +1029,11 @@ fn select_best_audio_format(
         let replace = match &best {
             None => true,
             Some(current) => {
-                candidate_rank > (codec_priority(current.codec, prefer_opus), current.bitrate_bps)
+                candidate_rank
+                    > (
+                        codec_priority(current.codec, prefer_opus),
+                        current.bitrate_bps,
+                    )
             }
         };
 
@@ -2094,9 +2096,8 @@ mod tests {
         ];
 
         for (body, expected_tag) in cases {
-            let err =
-                parse_player_response(body, &sample_track_id(), InnerTubeClient::VisionOs)
-                    .unwrap_err();
+            let err = parse_player_response(body, &sample_track_id(), InnerTubeClient::VisionOs)
+                .unwrap_err();
             let err_str = err.to_string().to_ascii_lowercase();
             assert!(
                 err_str.contains(&format!("[code:{expected_tag}]")),

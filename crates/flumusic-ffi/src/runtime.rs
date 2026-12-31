@@ -971,13 +971,20 @@ impl FfiRuntime {
     /// LRU eviction candidates under `smart_download_limit_mb`.
     pub fn plan_smart_downloads(&mut self) -> Result<SmartDownloadPlan, PlaybackError> {
         let store = self.ensure_store()?;
-        let prefs = store.load_app_preferences().unwrap_or_else(|_| self.preferences.clone());
+        let prefs = store
+            .load_app_preferences()
+            .unwrap_or_else(|_| self.preferences.clone());
         let limit_bytes = u64::from(prefs.smart_download_limit_mb).saturating_mul(1024 * 1024);
         let auto_lru = store.list_auto_downloads_lru()?;
         let all_downloads = store.list_downloads()?;
         let existing_ids: HashSet<TrackId> = all_downloads
             .iter()
-            .filter(|d| matches!(d.status, DownloadStatus::Downloaded | DownloadStatus::Downloading))
+            .filter(|d| {
+                matches!(
+                    d.status,
+                    DownloadStatus::Downloaded | DownloadStatus::Downloading
+                )
+            })
             .map(|d| d.track.id.clone())
             .collect();
 

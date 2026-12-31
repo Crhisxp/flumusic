@@ -7,9 +7,9 @@ use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::{
-    AppPreferences, AudioQuality, AudioQueue, CacheClearScope, DownloadStatus,
-    DownloadedTrackInfo, LyricsKind, LyricsLine, LyricsPayload, LyricsSource, LyricsWord,
-    PlaybackError, Playlist, ProviderId, QueueSnapshot, RepeatMode, StorageStats, Track, TrackId,
+    AppPreferences, AudioQuality, AudioQueue, CacheClearScope, DownloadStatus, DownloadedTrackInfo,
+    LyricsKind, LyricsLine, LyricsPayload, LyricsSource, LyricsWord, PlaybackError, Playlist,
+    ProviderId, QueueSnapshot, RepeatMode, StorageStats, Track, TrackId,
 };
 use crate::providers::lyrics::lyrics_kind_rank;
 use crate::storage::{
@@ -1149,7 +1149,10 @@ impl MetadataSyncProvider for SqliteMetadataStore {
         .sanitized())
     }
 
-    fn save_app_preferences(&self, prefs: &AppPreferences) -> Result<AppPreferences, PlaybackError> {
+    fn save_app_preferences(
+        &self,
+        prefs: &AppPreferences,
+    ) -> Result<AppPreferences, PlaybackError> {
         let op = "save_app_preferences";
         let clean = prefs.sanitized();
         let dto = AppPreferencesDto {
@@ -1540,8 +1543,7 @@ impl MetadataSyncProvider for SqliteMetadataStore {
             .map_err(|err| storage_error(op, err.to_string()))?;
         let mut out = Vec::new();
         for item in rows {
-            let (track_res, count_i64) =
-                item.map_err(|err| storage_error(op, err.to_string()))?;
+            let (track_res, count_i64) = item.map_err(|err| storage_error(op, err.to_string()))?;
             out.push((track_res?, i64_to_u64(count_i64, op)?));
         }
         Ok(out)
@@ -1574,7 +1576,9 @@ impl MetadataSyncProvider for SqliteMetadataStore {
     }
 }
 
-fn read_download_row(row: &Row<'_>) -> rusqlite::Result<Result<DownloadedTrackInfo, PlaybackError>> {
+fn read_download_row(
+    row: &Row<'_>,
+) -> rusqlite::Result<Result<DownloadedTrackInfo, PlaybackError>> {
     let op = "read_download_row";
     let track_res = row_to_track(row, op);
     let status_str: String = row.get(8)?;

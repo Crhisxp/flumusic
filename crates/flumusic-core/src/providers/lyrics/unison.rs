@@ -162,7 +162,12 @@ fn parse_unison_body(body: &str, track_duration_ms: u64) -> LyricsPayload {
     let Some(data) = envelope.data else {
         return empty_lyrics_payload();
     };
-    let Some(raw_lyrics) = data.lyrics.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+    let Some(raw_lyrics) = data
+        .lyrics
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
         return empty_lyrics_payload();
     };
 
