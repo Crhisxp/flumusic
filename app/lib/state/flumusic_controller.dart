@@ -235,6 +235,110 @@ class FlumusicController extends ChangeNotifier {
   ValueListenable<int> get playbackListenable => _playbackStateRevision;
   ValueListenable<int> get lyricsListenable => _lyricsRevision;
 
+  static const int kSleepTimerFadeOutSeconds = 12;
+  Timer? _sleepTimer;
+  int _sleepTimerRemainingSeconds = 0;
+  bool _sleepTimerEndOfTrack = false;
+  bool _sleepTimerFadeStarted = false;
+  final ValueNotifier<String?> _sleepTimerLabelNotifier =
+      ValueNotifier<String?>(null);
+
+  ValueListenable<String?> get sleepTimerLabelListenable =>
+      _sleepTimerLabelNotifier;
+  String? get sleepTimerLabel => _sleepTimerLabelNotifier.value;
+  bool get isSleepTimerActive =>
+      _sleepTimerEndOfTrack || _sleepTimerRemainingSeconds > 0;
+  bool get isSleepTimerEndOfTrack => _sleepTimerEndOfTrack;
+  int get sleepTimerRemainingSeconds => _sleepTimerRemainingSeconds;
+
+  String _formatSleepTimerDuration(int totalSeconds) {
+    final int clamped = totalSeconds < 0 ? 0 : totalSeconds;
+    final int mins = clamped ~/ 60;
+    final int secs = clamped % 60;
+    final String mm = mins.toString().padLeft(2, '0');
+    final String ss = secs.toString().padLeft(2, '0');
+    return '$mm:$ss';
+  }
+
+  void setSleepTimerMinutes(int minutes) {
+    if (_disposed || minutes <= 0) {
+      cancelSleepTimer();
+      return;
+    }
+    _clearSleepTimerState(cancelNativeFade: true);
+    _sleepTimerRemainingSeconds = minutes * 60;
+    _sleepTimerLabelNotifier.value =
+        _formatSleepTimerDuration(_sleepTimerRemainingSeconds);
+    _sleepTimer = Timer.periodic(
+      const Duration(seconds: 1),
+      (_) => _handleSleepTimerTick(),
+    );
+    _safeNotify();
+  }
+
+  void setSleepTimerEndOfTrack() {
+    if (_disposed) return;
+    _clearSleepTimerState(cancelNativeFade: true);
+    _sleepTimerEndOfTrack = true;
+    _sleepTimerLabelNotifier.value = 'Fin de pista';
+    _safeNotify();
+  }
+
+  void cancelSleepTimer() {
+    if (!isSleepTimerActive && !_sleepTimerFadeStarted) return;
+    _clearSleepTimerState(cancelNativeFade: true);
+    _safeNotify();
+  }
+
+  void _clearSleepTimerState({required bool cancelNativeFade}) {
+    _sleepTimer?.cancel();
+    _sleepTimer = null;
+    _sleepTimerRemainingSeconds = 0;
+    _sleepTimerEndOfTrack = false;
+    final bool hadFade = _sleepTimerFadeStarted;
+    _sleepTimerFadeStarted = false;
+    _sleepTimerLabelNotifier.value = null;
+    if (cancelNativeFade &&
+        hadFade &&
+        _audioPlayer is MethodChannelNativeAudioPlayerBridge) {
+      unawaited(_audioPlayer.cancelFadeOut());
+    }
+  }
+
+  void _handleSleepTimerTick() {
+    if (_disposed) return;
+    if (_sleepTimerRemainingSeconds <= 0) {
+      _clearSleepTimerState(cancelNativeFade: false);
+      unawaited(pause());
+      _safeNotify();
+      return;
+    }
+    _sleepTimerRemainingSeconds -= 1;
+    _sleepTimerLabelNotifier.value =
+        _formatSleepTimerDuration(_sleepTimerRemainingSeconds);
+
+    if (_sleepTimerRemainingSeconds == kSleepTimerFadeOutSeconds &&
+        !_sleepTimerFadeStarted &&
+        _playbackState.status == PlaybackStatus.playing &&
+        _audioPlayer is MethodChannelNativeAudioPlayerBridge) {
+      _sleepTimerFadeStarted = true;
+      unawaited(
+        _audioPlayer.fadeOutAndPause(
+          durationMs: kSleepTimerFadeOutSeconds * 1000,
+        ),
+      );
+    }
+
+    if (_sleepTimerRemainingSeconds <= 0) {
+      final bool nativeFading = _sleepTimerFadeStarted;
+      _clearSleepTimerState(cancelNativeFade: false);
+      if (!nativeFading) {
+        unawaited(pause());
+      }
+      _safeNotify();
+    }
+  }
+
   PlaybackState get playbackState => _playbackState;
 
   Track? get currentTrackWithArtwork {
@@ -1384,7 +1488,11 @@ class FlumusicController extends ChangeNotifier {
     if (event.status == PlaybackStatus.ended &&
         prevStatus != PlaybackStatus.ended &&
         currentTrack != null) {
-      if (_playbackState.repeatMode == RepeatMode.one) {
+      if (_sleepTimerEndOfTrack) {
+        _clearSleepTimerState(cancelNativeFade: true);
+        _safeNotify();
+        unawaited(pause());
+      } else if (_playbackState.repeatMode == RepeatMode.one) {
         unawaited(_restartCurrentTrackNative());
       } else {
         unawaited(_autoAdvanceAfterEnded());
@@ -2178,6 +2286,12 @@ class FlumusicController extends ChangeNotifier {
   }
 
   Future<void> play() async {
+    if (_sleepTimerFadeStarted) {
+      _sleepTimerFadeStarted = false;
+      if (_audioPlayer is MethodChannelNativeAudioPlayerBridge) {
+        unawaited(_audioPlayer.cancelFadeOut());
+      }
+    }
     if (_useNativeAudioPlayer) {
       final PlaybackStatus status = _playbackState.status;
       final Track? current = _playbackState.currentTrack;
@@ -3776,9 +3890,11 @@ class FlumusicController extends ChangeNotifier {
     _searchDebounceTimer?.cancel();
     _deferredMetadataTimer?.cancel();
     _nextTrackPrefetchTimer?.cancel();
+    _sleepTimer?.cancel();
     _positionMsNotifier.dispose();
     _playbackStateRevision.dispose();
     _lyricsRevision.dispose();
+    _sleepTimerLabelNotifier.dispose();
     unawaited(_playbackSub?.cancel());
     unawaited(_nativeAudioSub?.cancel());
     unawaited(_bridgeEventsSub?.cancel());

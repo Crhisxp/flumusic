@@ -4,6 +4,7 @@ import 'package:flutter/cupertino.dart' show CupertinoIcons;
 import 'package:flutter/foundation.dart' show ValueListenable;
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show HapticFeedback;
 
 import '../src/rust/third_party/flumusic_core/domain/types.dart';
 import '../state/album_palette_service.dart';
@@ -15,7 +16,7 @@ import 'glass_surface.dart';
 import 'marquee_text.dart';
 import 'player_controls.dart';
 
-class MiniPlayer extends StatelessWidget {
+class MiniPlayer extends StatefulWidget {
   const MiniPlayer({
     super.key,
     required this.playbackState,
@@ -23,6 +24,8 @@ class MiniPlayer extends StatelessWidget {
     this.positionMsListenable,
     this.ambientPalette,
     this.onTap,
+    this.onNextTrack,
+    this.onPreviousTrack,
     this.isPowerSaveMode = false,
   });
 
@@ -31,38 +34,75 @@ class MiniPlayer extends StatelessWidget {
   final ValueListenable<int>? positionMsListenable;
   final AlbumPalette? ambientPalette;
   final VoidCallback? onTap;
+  final VoidCallback? onNextTrack;
+  final VoidCallback? onPreviousTrack;
   final bool isPowerSaveMode;
 
+  @override
+  State<MiniPlayer> createState() => _MiniPlayerState();
+}
+
+class _MiniPlayerState extends State<MiniPlayer> {
+  static const double _kHorizontalSkipThreshold = 72.0;
+  static const double _kVerticalOpenThreshold = 48.0;
+  static const double _kVerticalOpenVelocity = 300.0;
+
+  double _dragDx = 0.0;
+  double _dragDy = 0.0;
+
   bool get _isBuffering =>
-      playbackState.status == PlaybackStatus.buffering ||
-      playbackState.status == PlaybackStatus.loading;
+      widget.playbackState.status == PlaybackStatus.buffering ||
+      widget.playbackState.status == PlaybackStatus.loading;
 
   double? _progressValueFor(int positionMs) {
     if (_isBuffering) {
       return null;
     }
-    if (playbackState.durationMs <= BigInt.zero) {
+    if (widget.playbackState.durationMs <= BigInt.zero) {
       return 0.0;
     }
     final double ratio =
-        positionMs.toDouble() / playbackState.durationMs.toDouble();
+        positionMs.toDouble() / widget.playbackState.durationMs.toDouble();
     return ratio.clamp(0.0, 1.0);
+  }
+
+  void _handleHorizontalDragEnd(DragEndDetails details) {
+    final double dx = _dragDx;
+    _dragDx = 0.0;
+    if (dx <= -_kHorizontalSkipThreshold && widget.onNextTrack != null) {
+      HapticFeedback.lightImpact();
+      widget.onNextTrack!.call();
+    } else if (dx >= _kHorizontalSkipThreshold &&
+        widget.onPreviousTrack != null) {
+      HapticFeedback.lightImpact();
+      widget.onPreviousTrack!.call();
+    }
+  }
+
+  void _handleVerticalDragEnd(DragEndDetails details) {
+    final double dy = _dragDy;
+    final double velocity = details.primaryVelocity ?? 0.0;
+    _dragDy = 0.0;
+    if ((dy <= -_kVerticalOpenThreshold || velocity <= -_kVerticalOpenVelocity) &&
+        widget.onTap != null) {
+      widget.onTap!.call();
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final track = playbackState.currentTrack;
+    final track = widget.playbackState.currentTrack;
     if (track == null) {
       return const SizedBox.shrink();
     }
 
     const double capsuleRadius = 26.0;
-    final isPlaying = playbackState.status == PlaybackStatus.playing;
-    final AlbumPalette? palette = ambientPalette;
+    final isPlaying = widget.playbackState.status == PlaybackStatus.playing;
+    final AlbumPalette? palette = widget.ambientPalette;
     final FlumusicVisualStyle visualStyle = FlumusicVisualStyleScope.of(context);
     final bool scrollLongText =
         FlumusicVisualStyleScope.scrollLongTextOf(context);
-    final bool isGlass = visualStyle.usesGlass && !isPowerSaveMode;
+    final bool isGlass = visualStyle.usesGlass && !widget.isPowerSaveMode;
     final Color progressColor = palette != null
         ? Color.lerp(palette.primary, Colors.white, 0.35)!
         : FlumusicColors.accent;
@@ -77,170 +117,200 @@ class MiniPlayer extends StatelessWidget {
     return Semantics(
       container: true,
       label: '${track.title} by ${track.artist}',
-      button: onTap != null,
-      child: GlassSurface(
-        borderRadius: capsuleRadius,
-        useBlur: false,
-        variant: GlassSurfaceVariant.regular,
-        showOuterShadow: true,
-        isPowerSaveMode: isPowerSaveMode,
-        backgroundColor: surfaceBase,
-        tintColor: palette?.primary,
-        borderColor: FlumusicColors.glassBorder,
-        padding: EdgeInsets.zero,
-        child: SizedBox(
-          height: FlumusicLayout.miniPlayerHeight,
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(capsuleRadius),
-            child: Material(
-              type: MaterialType.transparency,
-              child: InkWell(
-                onTap: onTap,
-                borderRadius: BorderRadius.circular(capsuleRadius),
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    if (palette != null)
-                      IgnorePointer(
-                        child: CustomPaint(
-                          painter: _MiniPlayerAmbientPainter(
-                            primary: palette.primary
-                                .withValues(alpha: isGlass ? 0.16 : 0.14),
-                            accentMuted: palette.accentMuted
-                                .withValues(alpha: isGlass ? 0.07 : 0.06),
-                          ),
-                        ),
-                      ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(12.0, 0.0, 10.0, 2.0),
-                      child: Row(
-                        children: [
-                          _ArtworkThumbnail(artworkUrl: track.artworkUrl),
-                          const SizedBox(width: 12.0),
-                          Expanded(
-                            child: Column(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                MarqueeText(
-                                  track.title,
-                                  enabled: scrollLongText,
-                                  isPowerSaveMode: isPowerSaveMode,
-                                  style: FlumusicTypography.titleMd.copyWith(
-                                    fontSize: 14.5,
-                                    height: 1.24,
-                                    fontWeight: FontWeight.w600,
-                                    letterSpacing: -0.15,
-                                    color: FlumusicColors.onSurface,
-                                  ),
-                                ),
-                                const SizedBox(height: 1.5),
-                                Text(
-                                  track.artist,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: FlumusicTypography.bodySm.copyWith(
-                                    fontSize: 12.5,
-                                    color: FlumusicColors.onSurface
-                                        .withValues(alpha: 0.74),
-                                  ),
-                                ),
-                              ],
+      button: widget.onTap != null,
+      child: GestureDetector(
+        key: const ValueKey<String>('mini_player_gesture_surface'),
+        behavior: HitTestBehavior.translucent,
+        onHorizontalDragStart: (widget.onNextTrack != null ||
+                widget.onPreviousTrack != null)
+            ? (_) => _dragDx = 0.0
+            : null,
+        onHorizontalDragUpdate: (widget.onNextTrack != null ||
+                widget.onPreviousTrack != null)
+            ? (DragUpdateDetails details) => _dragDx += details.delta.dx
+            : null,
+        onHorizontalDragEnd: (widget.onNextTrack != null ||
+                widget.onPreviousTrack != null)
+            ? _handleHorizontalDragEnd
+            : null,
+        onHorizontalDragCancel: () => _dragDx = 0.0,
+        onVerticalDragStart:
+            widget.onTap != null ? (_) => _dragDy = 0.0 : null,
+        onVerticalDragUpdate: widget.onTap != null
+            ? (DragUpdateDetails details) => _dragDy += details.delta.dy
+            : null,
+        onVerticalDragEnd:
+            widget.onTap != null ? _handleVerticalDragEnd : null,
+        onVerticalDragCancel: () => _dragDy = 0.0,
+        child: GlassSurface(
+          borderRadius: capsuleRadius,
+          useBlur: false,
+          variant: GlassSurfaceVariant.regular,
+          showOuterShadow: true,
+          isPowerSaveMode: widget.isPowerSaveMode,
+          backgroundColor: surfaceBase,
+          tintColor: palette?.primary,
+          borderColor: FlumusicColors.glassBorder,
+          padding: EdgeInsets.zero,
+          child: SizedBox(
+            height: FlumusicLayout.miniPlayerHeight,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(capsuleRadius),
+              child: Material(
+                type: MaterialType.transparency,
+                child: InkWell(
+                  onTap: widget.onTap,
+                  borderRadius: BorderRadius.circular(capsuleRadius),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      if (palette != null)
+                        IgnorePointer(
+                          child: CustomPaint(
+                            painter: _MiniPlayerAmbientPainter(
+                              primary: palette.primary
+                                  .withValues(alpha: isGlass ? 0.16 : 0.14),
+                              accentMuted: palette.accentMuted
+                                  .withValues(alpha: isGlass ? 0.07 : 0.06),
                             ),
                           ),
-                          const SizedBox(width: FlumusicSpacing.xs),
-                          if (_isBuffering)
-                            SizedBox(
-                              width: 44,
-                              height: 44,
-                              child: Center(
-                                child: Semantics(
-                                  label: 'Buffering',
-                                  child: SizedBox(
-                                    width: 18,
-                                    height: 18,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2.0,
-                                      valueColor: AlwaysStoppedAnimation<Color>(
-                                        progressColor,
+                        ),
+                      Padding(
+                        padding:
+                            const EdgeInsets.fromLTRB(12.0, 0.0, 10.0, 2.0),
+                        child: Row(
+                          children: [
+                            _ArtworkThumbnail(artworkUrl: track.artworkUrl),
+                            const SizedBox(width: 12.0),
+                            Expanded(
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  MarqueeText(
+                                    track.title,
+                                    enabled: scrollLongText,
+                                    isPowerSaveMode: widget.isPowerSaveMode,
+                                    style: FlumusicTypography.titleMd.copyWith(
+                                      fontSize: 14.5,
+                                      height: 1.24,
+                                      fontWeight: FontWeight.w600,
+                                      letterSpacing: -0.15,
+                                      color: FlumusicColors.onSurface,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 1.5),
+                                  Text(
+                                    track.artist,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: FlumusicTypography.bodySm.copyWith(
+                                      fontSize: 12.5,
+                                      color: FlumusicColors.onSurface
+                                          .withValues(alpha: 0.74),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: FlumusicSpacing.xs),
+                            if (_isBuffering)
+                              SizedBox(
+                                width: 44,
+                                height: 44,
+                                child: Center(
+                                  child: Semantics(
+                                    label: 'Buffering',
+                                    child: SizedBox(
+                                      width: 18,
+                                      height: 18,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2.0,
+                                        valueColor:
+                                            AlwaysStoppedAnimation<Color>(
+                                          progressColor,
+                                        ),
                                       ),
                                     ),
                                   ),
                                 ),
-                              ),
-                            )
-                          else
-                            LivelyPressButton(
-                              heavyHaptic: true,
-                              pressedScale: 0.92,
-                              isPowerSaveMode: isPowerSaveMode,
-                              child: SizedBox(
-                                key: const ValueKey<String>(
-                                  'mini_player_play_pause_button',
-                                ),
-                                width: 44.0,
-                                height: 44.0,
-                                child: IconButton(
-                                  onPressed: onPlayPause,
-                                  tooltip: isPlaying ? 'Pause' : 'Play',
-                                  padding: EdgeInsets.zero,
-                                  icon: LivelyPlayPauseIcon(
-                                    isPlaying: isPlaying,
-                                    color: FlumusicColors.onSurface,
-                                    size: 25.0,
-                                    isPowerSaveMode: isPowerSaveMode,
+                              )
+                            else
+                              LivelyPressButton(
+                                heavyHaptic: true,
+                                pressedScale: 0.92,
+                                isPowerSaveMode: widget.isPowerSaveMode,
+                                child: SizedBox(
+                                  key: const ValueKey<String>(
+                                    'mini_player_play_pause_button',
+                                  ),
+                                  width: 44.0,
+                                  height: 44.0,
+                                  child: IconButton(
+                                    onPressed: widget.onPlayPause,
+                                    tooltip: isPlaying ? 'Pause' : 'Play',
+                                    padding: EdgeInsets.zero,
+                                    icon: LivelyPlayPauseIcon(
+                                      isPlaying: isPlaying,
+                                      color: FlumusicColors.onSurface,
+                                      size: 25.0,
+                                      isPowerSaveMode: widget.isPowerSaveMode,
+                                    ),
                                   ),
                                 ),
                               ),
-                            ),
-                        ],
-                      ),
-                    ),
-                    Positioned(
-                      left: 20,
-                      right: 20,
-                      bottom: 2,
-                      child: RepaintBoundary(
-                        child: ClipRRect(
-                          borderRadius: FlumusicRadius.fullRadius,
-                          child: positionMsListenable != null
-                              ? ValueListenableBuilder<int>(
-                                  valueListenable: positionMsListenable!,
-                                  builder: (
-                                    BuildContext context,
-                                    int positionMs,
-                                    _,
-                                  ) {
-                                    return LinearProgressIndicator(
-                                      value: _progressValueFor(positionMs),
-                                      minHeight: 2.0,
-                                      valueColor: AlwaysStoppedAnimation<Color>(
-                                        progressColor,
-                                      ),
-                                      backgroundColor:
-                                          FlumusicColors.onSurface.withValues(
-                                        alpha: 0.12,
-                                      ),
-                                    );
-                                  },
-                                )
-                              : LinearProgressIndicator(
-                                  value: _progressValueFor(
-                                    playbackState.positionMs.toInt(),
-                                  ),
-                                  minHeight: 2.0,
-                                  valueColor: AlwaysStoppedAnimation<Color>(
-                                    progressColor,
-                                  ),
-                                  backgroundColor:
-                                      FlumusicColors.onSurface.withValues(
-                                    alpha: 0.12,
-                                  ),
-                                ),
+                          ],
                         ),
                       ),
-                    ),
-                  ],
+                      Positioned(
+                        left: 20,
+                        right: 20,
+                        bottom: 2,
+                        child: RepaintBoundary(
+                          child: ClipRRect(
+                            borderRadius: FlumusicRadius.fullRadius,
+                            child: widget.positionMsListenable != null
+                                ? ValueListenableBuilder<int>(
+                                    valueListenable:
+                                        widget.positionMsListenable!,
+                                    builder: (
+                                      BuildContext context,
+                                      int positionMs,
+                                      _,
+                                    ) {
+                                      return LinearProgressIndicator(
+                                        value: _progressValueFor(positionMs),
+                                        minHeight: 2.0,
+                                        valueColor:
+                                            AlwaysStoppedAnimation<Color>(
+                                          progressColor,
+                                        ),
+                                        backgroundColor: FlumusicColors
+                                            .onSurface
+                                            .withValues(
+                                          alpha: 0.12,
+                                        ),
+                                      );
+                                    },
+                                  )
+                                : LinearProgressIndicator(
+                                    value: _progressValueFor(
+                                      widget.playbackState.positionMs.toInt(),
+                                    ),
+                                    minHeight: 2.0,
+                                    valueColor: AlwaysStoppedAnimation<Color>(
+                                      progressColor,
+                                    ),
+                                    backgroundColor:
+                                        FlumusicColors.onSurface.withValues(
+                                      alpha: 0.12,
+                                    ),
+                                  ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),

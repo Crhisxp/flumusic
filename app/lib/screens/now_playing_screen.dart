@@ -3,6 +3,7 @@ import 'package:flutter/cupertino.dart' show CupertinoIcons;
 import 'package:flutter/foundation.dart' show ValueListenable;
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart' hide RepeatMode;
+import 'package:flutter/services.dart' show HapticFeedback;
 
 import '../src/rust/third_party/flumusic_core/domain/types.dart';
 import '../state/album_palette_service.dart';
@@ -81,6 +82,11 @@ class NowPlayingScreen extends StatefulWidget {
     this.onGoToArtist,
     this.onGoToAlbum,
     this.onShare,
+    this.sleepTimerLabel,
+    this.sleepTimerLabelListenable,
+    this.onSetSleepTimerMinutes,
+    this.onSetSleepTimerEndOfTrack,
+    this.onCancelSleepTimer,
   });
 
   final FlumusicViewState state;
@@ -137,13 +143,50 @@ class NowPlayingScreen extends StatefulWidget {
   final VoidCallback? onGoToArtist;
   final VoidCallback? onGoToAlbum;
   final VoidCallback? onShare;
+  final String? sleepTimerLabel;
+  final ValueListenable<String?>? sleepTimerLabelListenable;
+  final ValueChanged<int>? onSetSleepTimerMinutes;
+  final VoidCallback? onSetSleepTimerEndOfTrack;
+  final VoidCallback? onCancelSleepTimer;
 
   @override
   State<NowPlayingScreen> createState() => _NowPlayingScreenState();
 }
 
 class _NowPlayingScreenState extends State<NowPlayingScreen> {
+  static const double _kVerticalCloseThreshold = 96.0;
+  static const double _kVerticalCloseVelocity = 600.0;
+  static const double _kArtworkSkipThreshold = 72.0;
+
   double? _dragPositionMs;
+  double _dismissDragDy = 0.0;
+  double _artworkDragDx = 0.0;
+
+  String? get _effectiveSleepTimerLabel =>
+      widget.sleepTimerLabelListenable?.value ?? widget.sleepTimerLabel;
+
+  void _handleDismissDragEnd(DragEndDetails details, BuildContext context) {
+    final double dy = _dismissDragDy;
+    final double velocity = details.primaryVelocity ?? 0.0;
+    _dismissDragDy = 0.0;
+    if (dy >= _kVerticalCloseThreshold ||
+        velocity >= _kVerticalCloseVelocity) {
+      _handleClose(context);
+    }
+  }
+
+  void _handleArtworkDragEnd(DragEndDetails details) {
+    final double dx = _artworkDragDx;
+    _artworkDragDx = 0.0;
+    if (dx <= -_kArtworkSkipThreshold && widget.onNextTrack != null) {
+      HapticFeedback.lightImpact();
+      widget.onNextTrack!.call();
+    } else if (dx >= _kArtworkSkipThreshold &&
+        widget.onPreviousTrack != null) {
+      HapticFeedback.lightImpact();
+      widget.onPreviousTrack!.call();
+    }
+  }
 
   @override
   void didUpdateWidget(covariant NowPlayingScreen oldWidget) {
@@ -340,22 +383,37 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
         isActive: isRouteCurrent,
         isPowerSaveMode: widget.isPowerSaveMode,
         child: SafeArea(
-          child: Column(
-            children: <Widget>[
-              _TopBar(
-                onClose: () => _handleClose(context),
-                isPowerSaveMode: widget.isPowerSaveMode,
-                mediaModeToggle: showTopMediaToggle
-                    ? _MediaModeToggle(
-                        mediaMode: widget.mediaMode,
-                        isSwitching: widget.isSwitchingMediaMode,
-                        isPowerSaveMode: widget.isPowerSaveMode,
-                        onSwitch: widget.onSwitchMediaMode!,
-                      )
-                    : null,
-              ),
-              Expanded(child: _buildBody(context)),
-            ],
+          child: GestureDetector(
+            key: const ValueKey<String>('now_playing_dismiss_gesture_surface'),
+            behavior: HitTestBehavior.translucent,
+            onVerticalDragStart: (_) => _dismissDragDy = 0.0,
+            onVerticalDragUpdate: (DragUpdateDetails details) {
+              if (details.delta.dy > 0 || _dismissDragDy > 0) {
+                _dismissDragDy += details.delta.dy;
+              }
+            },
+            onVerticalDragEnd: (DragEndDetails details) =>
+                _handleDismissDragEnd(details, context),
+            onVerticalDragCancel: () => _dismissDragDy = 0.0,
+            child: Column(
+              children: <Widget>[
+                _TopBar(
+                  onClose: () => _handleClose(context),
+                  isPowerSaveMode: widget.isPowerSaveMode,
+                  sleepTimerLabel: widget.sleepTimerLabel,
+                  sleepTimerLabelListenable: widget.sleepTimerLabelListenable,
+                  mediaModeToggle: showTopMediaToggle
+                      ? _MediaModeToggle(
+                          mediaMode: widget.mediaMode,
+                          isSwitching: widget.isSwitchingMediaMode,
+                          isPowerSaveMode: widget.isPowerSaveMode,
+                          onSwitch: widget.onSwitchMediaMode!,
+                        )
+                      : null,
+                ),
+                Expanded(child: _buildBody(context)),
+              ],
+            ),
           ),
         ),
       ),
@@ -496,13 +554,35 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                   ],
                   Center(
                     child: RepaintBoundary(
-                      child: _ArtworkFrame(
-                        artworkUrl: widget.mediaMode == PlaybackMediaMode.video
-                            ? (widget.videoThumbnailUrl ?? track.artworkUrl)
-                            : track.artworkUrl,
-                        size: artworkSize,
-                        isVideoMode:
-                            widget.mediaMode == PlaybackMediaMode.video,
+                      child: GestureDetector(
+                        key: const ValueKey<String>(
+                          'now_playing_artwork_swipe_surface',
+                        ),
+                        behavior: HitTestBehavior.opaque,
+                        onHorizontalDragStart: (widget.onNextTrack != null ||
+                                widget.onPreviousTrack != null)
+                            ? (_) => _artworkDragDx = 0.0
+                            : null,
+                        onHorizontalDragUpdate: (widget.onNextTrack != null ||
+                                widget.onPreviousTrack != null)
+                            ? (DragUpdateDetails details) =>
+                                _artworkDragDx += details.delta.dx
+                            : null,
+                        onHorizontalDragEnd: (widget.onNextTrack != null ||
+                                widget.onPreviousTrack != null)
+                            ? _handleArtworkDragEnd
+                            : null,
+                        onHorizontalDragCancel: () => _artworkDragDx = 0.0,
+                        child: _ArtworkFrame(
+                          artworkUrl:
+                              widget.mediaMode == PlaybackMediaMode.video
+                                  ? (widget.videoThumbnailUrl ??
+                                      track.artworkUrl)
+                                  : track.artworkUrl,
+                          size: artworkSize,
+                          isVideoMode:
+                              widget.mediaMode == PlaybackMediaMode.video,
+                        ),
                       ),
                     ),
                   ),
@@ -520,6 +600,11 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                         isPowerSaveMode: widget.isPowerSaveMode,
                         downloadStatus: widget.downloadStatus,
                         albumId: widget.albumId,
+                        sleepTimerLabel: _effectiveSleepTimerLabel,
+                        onSetSleepTimerMinutes: widget.onSetSleepTimerMinutes,
+                        onSetSleepTimerEndOfTrack:
+                            widget.onSetSleepTimerEndOfTrack,
+                        onCancelSleepTimer: widget.onCancelSleepTimer,
                         onToggleDownload: widget.onToggleDownload,
                         onPlayNext: widget.onPlayNext,
                         onAddToQueue: widget.onAddToQueue,
@@ -596,12 +681,54 @@ class _TopBar extends StatelessWidget {
   const _TopBar({
     required this.onClose,
     required this.isPowerSaveMode,
+    this.sleepTimerLabel,
+    this.sleepTimerLabelListenable,
     this.mediaModeToggle,
   });
 
   final VoidCallback onClose;
   final bool isPowerSaveMode;
+  final String? sleepTimerLabel;
+  final ValueListenable<String?>? sleepTimerLabelListenable;
   final Widget? mediaModeToggle;
+
+  Widget _buildSleepTimerPill(String? label) {
+    if (label == null || label.trim().isEmpty) {
+      return const SizedBox.shrink();
+    }
+    return Container(
+      key: const ValueKey<String>('now_playing_sleep_timer_pill'),
+      padding: const EdgeInsets.symmetric(
+        horizontal: 10.0,
+        vertical: 5.0,
+      ),
+      decoration: BoxDecoration(
+        color: FlumusicColors.surfaceContainer.withValues(alpha: 0.72),
+        borderRadius: BorderRadius.circular(FlumusicRadius.full),
+        border: Border.all(color: FlumusicColors.glassBorder),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          const Icon(
+            CupertinoIcons.moon_zzz_fill,
+            size: 13.0,
+            color: FlumusicColors.accent,
+          ),
+          const SizedBox(width: 4.0),
+          Text(
+            label,
+            style: FlumusicTypography.labelSm.copyWith(
+              color: FlumusicColors.onSurface,
+              fontFeatures: const <FontFeature>[
+                FontFeature.tabularFigures(),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -646,6 +773,16 @@ class _TopBar extends StatelessWidget {
                   ),
                 ),
               ),
+            ),
+            Align(
+              alignment: Alignment.centerRight,
+              child: sleepTimerLabelListenable != null
+                  ? ValueListenableBuilder<String?>(
+                      valueListenable: sleepTimerLabelListenable!,
+                      builder: (BuildContext context, String? liveLabel, _) =>
+                          _buildSleepTimerPill(liveLabel),
+                    )
+                  : _buildSleepTimerPill(sleepTimerLabel),
             ),
           ],
         ),

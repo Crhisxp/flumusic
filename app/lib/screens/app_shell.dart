@@ -298,6 +298,11 @@ class _AppShellState extends State<AppShell> {
                       : () => unawaited(
                             _shareTrack(sheetContext, currentTrack),
                           ),
+                  sleepTimerLabelListenable:
+                      controller.sleepTimerLabelListenable,
+                  onSetSleepTimerMinutes: controller.setSleepTimerMinutes,
+                  onSetSleepTimerEndOfTrack: controller.setSleepTimerEndOfTrack,
+                  onCancelSleepTimer: controller.cancelSleepTimer,
                 ),
               );
             },
@@ -830,6 +835,10 @@ class _AppShellState extends State<AppShell> {
                 albumId: albumId,
               )
           : null,
+      sleepTimerLabel: controller.sleepTimerLabel,
+      onSetSleepTimerMinutes: controller.setSleepTimerMinutes,
+      onSetSleepTimerEndOfTrack: controller.setSleepTimerEndOfTrack,
+      onCancelSleepTimer: controller.cancelSleepTimer,
       onShare: () => unawaited(_shareTrack(context, track)),
     );
   }
@@ -1366,6 +1375,10 @@ class _AppShellState extends State<AppShell> {
                                 ambientPalette: controller.currentPalette,
                                 onPlayPause: () =>
                                     unawaited(controller.togglePlayPause()),
+                                onNextTrack: () =>
+                                    unawaited(controller.nextTrack()),
+                                onPreviousTrack: () =>
+                                    unawaited(controller.previousTrack()),
                                 onTap: () => _handleOpenNowPlaying(
                                   context,
                                   liveState,
