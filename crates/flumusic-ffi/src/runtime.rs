@@ -1494,41 +1494,72 @@ fn build_default_lyrics_provider(
     build_lyrics_provider_with_order(http, store, &default_order)
 }
 
+fn build_lyrics_provider_by_key(
+    http: &Arc<dyn HttpClient>,
+    key: &str,
+) -> Option<Arc<dyn LyricsProvider>> {
+    match key {
+        "unison" => Some(Arc::new(UnisonLyricsProvider::new(Arc::clone(http)))),
+        "better_lyrics" => Some(Arc::new(BetterLyricsProvider::new(Arc::clone(http)))),
+        "lrc_red" => Some(Arc::new(LrcRedProvider::new(Arc::clone(http)))),
+        "lyrics_plus" => Some(Arc::new(LyricsPlusProvider::new(Arc::clone(http)))),
+        "netease" => Some(Arc::new(NetEaseLyricsProvider::new(Arc::clone(http)))),
+        "kugou" => Some(Arc::new(KuGouLyricsProvider::new(Arc::clone(http)))),
+        "lrclib" => Some(Arc::new(LrclibProvider::new(Arc::clone(http)))),
+        _ => None,
+    }
+}
+
 fn build_lyrics_provider_with_order(
     http: &Arc<dyn HttpClient>,
     store: Arc<dyn MetadataSyncProvider>,
     order: &[String],
 ) -> Arc<dyn LyricsProvider> {
-    let mut wave1: Vec<Arc<dyn LyricsProvider>> = Vec::new();
-    let mut wave2: Vec<Arc<dyn LyricsProvider>> = Vec::new();
-    let mut wave3: Vec<Arc<dyn LyricsProvider>> = Vec::new();
-
-    for key in order {
-        match key.trim().to_ascii_lowercase().as_str() {
-            "unison" => wave1.push(Arc::new(UnisonLyricsProvider::new(Arc::clone(http)))),
-            "better_lyrics" => wave1.push(Arc::new(BetterLyricsProvider::new(Arc::clone(http)))),
-            "lrc_red" => wave1.push(Arc::new(LrcRedProvider::new(Arc::clone(http)))),
-            "lyrics_plus" => wave1.push(Arc::new(LyricsPlusProvider::new(Arc::clone(http)))),
-            "netease" => wave2.push(Arc::new(NetEaseLyricsProvider::new(Arc::clone(http)))),
-            "kugou" => wave2.push(Arc::new(KuGouLyricsProvider::new(Arc::clone(http)))),
-            "lrclib" => wave3.push(Arc::new(LrclibProvider::new(Arc::clone(http)))),
-            _ => {}
+    let mut normalized: Vec<String> = Vec::new();
+    for raw in order {
+        let key = raw.trim().to_ascii_lowercase();
+        if !normalized.contains(&key) && build_lyrics_provider_by_key(http, &key).is_some() {
+            normalized.push(key);
         }
     }
 
-    let mut waves = Vec::new();
-    if !wave1.is_empty() {
-        waves.push(wave1);
+    if normalized.is_empty() {
+        return Arc::new(CompositeLyricsProvider::new_parallel_waves(
+            vec![vec![Arc::new(LrclibProvider::new(Arc::clone(http)))]],
+            store,
+        ));
     }
-    if !wave2.is_empty() {
-        waves.push(wave2);
+
+    let is_default_order = normalized.len()
+        == flumusic_core::domain::DEFAULT_LYRICS_PROVIDER_ORDER.len()
+        && normalized
+            .iter()
+            .zip(flumusic_core::domain::DEFAULT_LYRICS_PROVIDER_ORDER.iter())
+            .all(|(a, b)| a == b);
+
+    if is_default_order {
+        let wave1 = vec![
+            Arc::new(UnisonLyricsProvider::new(Arc::clone(http))) as Arc<dyn LyricsProvider>,
+            Arc::new(BetterLyricsProvider::new(Arc::clone(http))) as Arc<dyn LyricsProvider>,
+            Arc::new(LrcRedProvider::new(Arc::clone(http))) as Arc<dyn LyricsProvider>,
+            Arc::new(LyricsPlusProvider::new(Arc::clone(http))) as Arc<dyn LyricsProvider>,
+        ];
+        let wave2 = vec![
+            Arc::new(NetEaseLyricsProvider::new(Arc::clone(http))) as Arc<dyn LyricsProvider>,
+            Arc::new(KuGouLyricsProvider::new(Arc::clone(http))) as Arc<dyn LyricsProvider>,
+        ];
+        let wave3 =
+            vec![Arc::new(LrclibProvider::new(Arc::clone(http))) as Arc<dyn LyricsProvider>];
+        return Arc::new(CompositeLyricsProvider::new_parallel_waves(
+            vec![wave1, wave2, wave3],
+            store,
+        ));
     }
-    if !wave3.is_empty() {
-        waves.push(wave3);
-    }
-    if waves.is_empty() {
-        waves.push(vec![Arc::new(LrclibProvider::new(Arc::clone(http)))]);
-    }
+
+    let waves: Vec<Vec<Arc<dyn LyricsProvider>>> = normalized
+        .iter()
+        .filter_map(|key| build_lyrics_provider_by_key(http, key).map(|p| vec![p]))
+        .collect();
 
     Arc::new(CompositeLyricsProvider::new_parallel_waves(waves, store))
 }

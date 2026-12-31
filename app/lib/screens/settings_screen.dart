@@ -50,17 +50,41 @@ const List<({String id, String label, List<String> order})>
   (
     id: 'karaoke_first',
     label: 'Karaoke primero',
-    order: <String>['unison', 'better_lyrics', 'lrclib', 'musixmatch', 'kugou'],
+    order: <String>[
+      'unison',
+      'better_lyrics',
+      'lrc_red',
+      'lyrics_plus',
+      'netease',
+      'kugou',
+      'lrclib',
+    ],
   ),
   (
     id: 'lrclib_first',
     label: 'LRCLIB primero',
-    order: <String>['lrclib', 'unison', 'better_lyrics', 'musixmatch', 'kugou'],
+    order: <String>[
+      'lrclib',
+      'unison',
+      'better_lyrics',
+      'lrc_red',
+      'lyrics_plus',
+      'netease',
+      'kugou',
+    ],
   ),
   (
     id: 'better_first',
     label: 'BetterLyrics primero',
-    order: <String>['better_lyrics', 'unison', 'lrclib', 'musixmatch', 'kugou'],
+    order: <String>[
+      'better_lyrics',
+      'unison',
+      'lrc_red',
+      'lyrics_plus',
+      'netease',
+      'kugou',
+      'lrclib',
+    ],
   ),
 ];
 
@@ -92,7 +116,7 @@ class SettingsScreen extends StatefulWidget {
     this.cacheSizeMb = 0,
     this.allowClearWhenZero = false,
     this.isBatteryOptimizationExempt = true,
-    this.appVersion = 'v0.2.0',
+    this.appVersion = 'v0.3.1',
     this.lyricsAppearanceSubtitle,
     this.errorTitle = 'Ajustes no disponibles',
     this.errorMessage =

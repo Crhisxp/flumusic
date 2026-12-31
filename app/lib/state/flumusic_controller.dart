@@ -178,9 +178,11 @@ class FlumusicController extends ChangeNotifier {
   static const List<String> kDefaultLyricsProviderOrder = <String>[
     'unison',
     'better_lyrics',
-    'lrclib',
-    'musixmatch',
+    'lrc_red',
+    'lyrics_plus',
+    'netease',
     'kugou',
+    'lrclib',
   ];
 
   StreamingQualityOption _selectedQuality = StreamingQualityOption.high;

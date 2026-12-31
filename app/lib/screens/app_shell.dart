@@ -5,6 +5,7 @@ import 'package:flutter/cupertino.dart' show CupertinoIcons;
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
+import 'package:flutter/services.dart';
 
 import '../src/rust/third_party/flumusic_core/domain/types.dart';
 import '../state/album_palette_service.dart';
@@ -112,10 +113,40 @@ class _AppShellState extends State<AppShell> {
     }
   }
 
-  void _showComingSoon(BuildContext context) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Coming soon')),
-    );
+  static const MethodChannel _mediaControlChannel =
+      MethodChannel('com.flumusic.app/media_control');
+
+  Future<void> _shareTrack(BuildContext context, Track track) async {
+    final String externalId = track.id.externalId.trim();
+    if (externalId.isEmpty) {
+      return;
+    }
+    final String url =
+        'https://music.youtube.com/watch?v=${Uri.encodeQueryComponent(externalId)}';
+    final String subject = '${track.title} — ${track.artist}';
+    bool shared = false;
+    try {
+      shared = await _mediaControlChannel.invokeMethod<bool>(
+            'shareText',
+            <String, String>{
+              'text': url,
+              'subject': subject,
+            },
+          ) ??
+          false;
+    } on MissingPluginException {
+      shared = false;
+    } on PlatformException {
+      shared = false;
+    }
+    if (!shared && context.mounted) {
+      await Clipboard.setData(ClipboardData(text: url));
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Enlace copiado al portapapeles')),
+        );
+      }
+    }
   }
 
   void _handleOpenNowPlaying(
@@ -262,7 +293,11 @@ class _AppShellState extends State<AppShell> {
                             currentTrack,
                           );
                         },
-                  onShare: () => _showComingSoon(sheetContext),
+                  onShare: currentTrack == null
+                      ? null
+                      : () => unawaited(
+                            _shareTrack(sheetContext, currentTrack),
+                          ),
                 ),
               );
             },
@@ -795,7 +830,7 @@ class _AppShellState extends State<AppShell> {
                 albumId: albumId,
               )
           : null,
-      onShare: () => _showComingSoon(context),
+      onShare: () => unawaited(_shareTrack(context, track)),
     );
   }
 

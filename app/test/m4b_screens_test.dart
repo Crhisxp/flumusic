@@ -652,7 +652,7 @@ void main() {
         expect(find.text('Anónimo'), findsOneWidget);
 
         await tester.scrollUntilVisible(find.text('GPL-3.0'), 200);
-        expect(find.text('v0.2.0'), findsOneWidget);
+        expect(find.text('v0.3.1'), findsOneWidget);
         expect(find.text('Licencia y créditos'), findsOneWidget);
       },
     );

@@ -96,6 +96,27 @@ class MainActivity : FlutterActivity() {
                         val opened = openBatteryOptimizationSettings()
                         result.success(opened)
                     }
+                    "shareText" -> {
+                        val text = call.argument<String>("text")?.trim().orEmpty()
+                        val subject = call.argument<String>("subject")?.trim()
+                        if (text.isEmpty()) {
+                            result.success(false)
+                        } else {
+                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, text)
+                                if (!subject.isNullOrEmpty()) {
+                                    putExtra(Intent.EXTRA_SUBJECT, subject)
+                                }
+                            }
+                            try {
+                                startActivity(Intent.createChooser(sendIntent, null))
+                                result.success(true)
+                            } catch (_: ActivityNotFoundException) {
+                                result.success(false)
+                            }
+                        }
+                    }
                     "getAppIcon" -> {
                         result.success(getCurrentAppIcon())
                     }
