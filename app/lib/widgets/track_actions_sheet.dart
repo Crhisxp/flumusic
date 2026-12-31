@@ -15,11 +15,13 @@ Future<void> showTrackActionsSheet(
   required Track track,
   bool isPowerSaveMode = false,
   DownloadStatus downloadStatus = DownloadStatus.available,
+  String? albumId,
   VoidCallback? onToggleDownload,
   VoidCallback? onPlayNext,
   VoidCallback? onAddToQueue,
   VoidCallback? onAddToPlaylist,
   VoidCallback? onGoToArtist,
+  VoidCallback? onGoToAlbum,
   VoidCallback? onShare,
 }) {
   return showModalBottomSheet<void>(
@@ -31,11 +33,13 @@ Future<void> showTrackActionsSheet(
         track: track,
         isPowerSaveMode: isPowerSaveMode,
         downloadStatus: downloadStatus,
+        albumId: albumId,
         onToggleDownload: onToggleDownload,
         onPlayNext: onPlayNext,
         onAddToQueue: onAddToQueue,
         onAddToPlaylist: onAddToPlaylist,
         onGoToArtist: onGoToArtist,
+        onGoToAlbum: onGoToAlbum,
         onShare: onShare,
       );
     },
@@ -49,23 +53,36 @@ class TrackActionsSheet extends StatelessWidget {
     required this.track,
     this.isPowerSaveMode = false,
     this.downloadStatus = DownloadStatus.available,
+    this.albumId,
     this.onToggleDownload,
     this.onPlayNext,
     this.onAddToQueue,
     this.onAddToPlaylist,
     this.onGoToArtist,
+    this.onGoToAlbum,
     this.onShare,
   });
 
   final Track track;
   final bool isPowerSaveMode;
   final DownloadStatus downloadStatus;
+  final String? albumId;
   final VoidCallback? onToggleDownload;
   final VoidCallback? onPlayNext;
   final VoidCallback? onAddToQueue;
   final VoidCallback? onAddToPlaylist;
   final VoidCallback? onGoToArtist;
+  final VoidCallback? onGoToAlbum;
   final VoidCallback? onShare;
+
+  bool get _hasAlbumReference {
+    final String? explicitId = albumId?.trim();
+    if (explicitId != null && explicitId.isNotEmpty) {
+      return true;
+    }
+    final String? albumName = track.album?.trim();
+    return albumName != null && albumName.isNotEmpty;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -185,6 +202,13 @@ class TrackActionsSheet extends StatelessWidget {
                   label: 'Go to Artist',
                   onTap: () => _handleAction(context, onGoToArtist),
                 ),
+                if (_hasAlbumReference && onGoToAlbum != null)
+                  _ActionRow(
+                    key: const ValueKey<String>('track_action_go_to_album'),
+                    icon: CupertinoIcons.music_albums,
+                    label: 'Ir al álbum',
+                    onTap: () => _handleAction(context, onGoToAlbum),
+                  ),
                 _ActionRow(
                   icon: CupertinoIcons.share,
                   label: 'Share',
@@ -206,6 +230,7 @@ class TrackActionsSheet extends StatelessWidget {
 
 class _ActionRow extends StatelessWidget {
   const _ActionRow({
+    super.key,
     required this.icon,
     required this.label,
     required this.onTap,

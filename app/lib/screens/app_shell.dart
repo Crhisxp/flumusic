@@ -146,7 +146,11 @@ class _AppShellState extends State<AppShell> {
             );
           }
           return ListenableBuilder(
-            listenable: controller,
+            listenable: Listenable.merge(<Listenable>[
+              controller,
+              controller.playbackListenable,
+              controller.lyricsListenable,
+            ]),
             builder: (BuildContext sheetContext, _) {
               final PlaybackState liveState =
                   controller.playbackStateWithArtwork;
@@ -214,6 +218,14 @@ class _AppShellState extends State<AppShell> {
                     ),
                   ),
                   onOpenQueue: () => _openWiredQueue(sheetContext, controller),
+                  downloadStatus: currentTrack != null
+                      ? controller.downloadStatusFor(currentTrack.id)
+                      : DownloadStatus.available,
+                  onToggleDownload: currentTrack == null
+                      ? null
+                      : () => unawaited(
+                            controller.toggleDownloadTrack(currentTrack),
+                          ),
                   onPlayNext: currentTrack == null
                       ? null
                       : () => unawaited(controller.insertNext(currentTrack)),
@@ -235,6 +247,18 @@ class _AppShellState extends State<AppShell> {
                             context,
                             controller,
                             currentTrack.artist,
+                          );
+                        },
+                  onGoToAlbum: (currentTrack == null ||
+                          currentTrack.album == null ||
+                          currentTrack.album!.trim().isEmpty)
+                      ? null
+                      : () {
+                          Navigator.of(sheetContext).pop();
+                          _openWiredAlbumForTrack(
+                            context,
+                            controller,
+                            currentTrack,
                           );
                         },
                   onShare: () => _showComingSoon(sheetContext),
@@ -333,6 +357,7 @@ class _AppShellState extends State<AppShell> {
     String? title,
     String? artist,
     String? artworkUrl,
+    AlbumDetailFetcher? customFetcher,
   }) {
     final NavigatorState? navigator = _contentNavigatorKey.currentState;
     if (navigator == null) {
@@ -358,7 +383,7 @@ class _AppShellState extends State<AppShell> {
               initialArtist: artist,
               initialArtworkUrl: artworkUrl,
               bottomPadding: bottomPadding,
-              fetchAlbumDetail: controller.fetchAlbumDetail,
+              fetchAlbumDetail: customFetcher ?? controller.fetchAlbumDetail,
               onPlayAll: (List<Track> tracks) =>
                   unawaited(controller.playTracks(tracks, startIndex: 0)),
               onShufflePlay: (List<Track> tracks) =>
@@ -386,6 +411,103 @@ class _AppShellState extends State<AppShell> {
     );
   }
 
+  void _openWiredAlbumForTrack(
+    BuildContext context,
+    FlumusicController controller,
+    Track track, {
+    String? albumId,
+  }) {
+    final String? explicitId = albumId?.trim();
+    if (explicitId != null && explicitId.isNotEmpty) {
+      _openWiredAlbum(
+        context,
+        controller,
+        browseId: explicitId,
+        title: track.album,
+        artist: track.artist,
+        artworkUrl: controller.resolvedArtworkUrlFor(track),
+      );
+      return;
+    }
+    final String albumTitle = track.album?.trim() ?? '';
+    if (albumTitle.isEmpty) {
+      return;
+    }
+    _openWiredAlbum(
+      context,
+      controller,
+      browseId: 'resolve:${track.id.externalId}:$albumTitle',
+      title: albumTitle,
+      artist: track.artist,
+      artworkUrl: controller.resolvedArtworkUrlFor(track),
+      customFetcher: (String _) async {
+        final AlbumSearchItem? resolved =
+            await controller.resolveAlbumForTrack(track);
+        if (resolved == null || resolved.browseId.trim().isEmpty) {
+          throw StateError('Album not found');
+        }
+        return controller.fetchAlbumDetail(resolved.browseId);
+      },
+    );
+  }
+
+  void _openWiredLocalPlaylist(
+    BuildContext context,
+    FlumusicController controller,
+    Playlist playlist,
+  ) {
+    final NavigatorState? navigator = _contentNavigatorKey.currentState;
+    if (navigator == null) {
+      return;
+    }
+    final bool disableAnimations =
+        MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    navigator.push(
+      PageRouteBuilder<void>(
+        transitionDuration:
+            disableAnimations ? Duration.zero : FlumusicMotion.surfaceEnter,
+        reverseTransitionDuration:
+            disableAnimations ? Duration.zero : FlumusicMotion.surfaceExit,
+        pageBuilder: (routeContext, animation, secondaryAnimation) =>
+            ListenableBuilder(
+          listenable: controller,
+          builder: (BuildContext detailContext, _) {
+            final Playlist livePlaylist = controller.playlists.firstWhere(
+              (Playlist p) => p.id == playlist.id,
+              orElse: () => playlist,
+            );
+            final List<Track> tracks =
+                controller.tracksForPlaylist(livePlaylist);
+            final double bottomPadding =
+                _AppShellContentScope.of(detailContext).reservedBottomPadding;
+            return LocalPlaylistDetailScreen(
+              playlist: livePlaylist,
+              tracks: tracks,
+              artworkUrls: controller.playlistArtworkUrls[livePlaylist.id] ??
+                  const <String>[],
+              bottomPadding: bottomPadding,
+              isPowerSaveMode: controller.isPowerSaveMode,
+              ambientPalette: controller.currentPalette,
+              trackDownloadStatus: controller.downloadStatusFor,
+              onPlayAll: (List<Track> items) =>
+                  unawaited(controller.playTracks(items, startIndex: 0)),
+              onShufflePlay: (List<Track> items) =>
+                  unawaited(controller.playTracksShuffled(items)),
+              onDownloadAll: (List<Track> items) =>
+                  unawaited(controller.downloadTracksBatch(items)),
+              onTrackTap: (List<Track> items, int index) =>
+                  unawaited(controller.playTracks(items, startIndex: index)),
+              onToggleTrackDownload: (Track track) =>
+                  unawaited(controller.toggleDownloadTrack(track)),
+              onTrackMenuTap: (Track track) =>
+                  _showWiredTrackActions(detailContext, controller, track),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
   void _openWiredLyrics(BuildContext context, FlumusicController controller) {
     unawaited(controller.loadLyricsForCurrentTrack());
     final bool disableAnimations =
@@ -398,7 +520,11 @@ class _AppShellState extends State<AppShell> {
             disableAnimations ? Duration.zero : FlumusicMotion.surfaceExit,
         pageBuilder: (context, animation, secondaryAnimation) =>
             ListenableBuilder(
-          listenable: controller,
+          listenable: Listenable.merge(<Listenable>[
+            controller,
+            controller.playbackListenable,
+            controller.lyricsListenable,
+          ]),
           builder: (BuildContext lyricsContext, _) {
             final PlaybackState liveState = controller.playbackStateWithArtwork;
             return FlumusicVisualStyleScope(
@@ -458,7 +584,10 @@ class _AppShellState extends State<AppShell> {
         context,
         fontService: controller.lyricsFontService,
         lyricsOffsetMs: controller.lyricsOffsetMs,
-        externalListenable: controller,
+        externalListenable: Listenable.merge(<Listenable>[
+          controller,
+          controller.lyricsListenable,
+        ]),
         offsetReader: () => controller.lyricsOffsetMs,
         onOffsetChanged: (int offsetMs) =>
             unawaited(controller.setLyricsOffsetMs(offsetMs)),
@@ -478,7 +607,10 @@ class _AppShellState extends State<AppShell> {
       isScrollControlled: true,
       builder: (BuildContext sheetContext) {
         return ListenableBuilder(
-          listenable: controller,
+          listenable: Listenable.merge(<Listenable>[
+            controller,
+            controller.playbackListenable,
+          ]),
           builder: (BuildContext queueContext, _) {
             return FractionallySizedBox(
               heightFactor: 0.85,
@@ -633,19 +765,31 @@ class _AppShellState extends State<AppShell> {
   void _showWiredTrackActions(
     BuildContext context,
     FlumusicController controller,
-    Track track,
-  ) {
+    Track track, {
+    String? albumId,
+  }) {
+    final bool hasAlbum = (albumId != null && albumId.trim().isNotEmpty) ||
+        (track.album != null && track.album!.trim().isNotEmpty);
     showTrackActionsSheet(
       context,
       track: track,
       isPowerSaveMode: controller.isPowerSaveMode,
       downloadStatus: controller.downloadStatusFor(track.id),
+      albumId: albumId,
       onToggleDownload: () => unawaited(controller.toggleDownloadTrack(track)),
       onPlayNext: () => unawaited(controller.insertNext(track)),
       onAddToQueue: () => unawaited(controller.addToQueue(track)),
       onAddToPlaylist: () => _showPlaylistPicker(context, controller, track),
       onGoToArtist: () =>
           _openWiredArtist(context, controller, track.artist),
+      onGoToAlbum: hasAlbum
+          ? () => _openWiredAlbumForTrack(
+                context,
+                controller,
+                track,
+                albumId: albumId,
+              )
+          : null,
       onShare: () => _showComingSoon(context),
     );
   }
@@ -938,10 +1082,11 @@ class _AppShellState extends State<AppShell> {
                   artist: item.subtitle,
                   artworkUrl: item.artworkUrl,
                 ),
-                onPlaylistTap: (_) {
+                onPlaylistTap: (Playlist playlist) {
                   setState(() {
                     _currentTab = AppTab.library;
                   });
+                  _openWiredLocalPlaylist(context, controller, playlist);
                 },
                 onOpenSearch: () {
                   unawaited(controller.loadMusicGenres());
@@ -1049,11 +1194,21 @@ class _AppShellState extends State<AppShell> {
                     history: controller.recentHistory,
                     playlistArtworkUrls: controller.playlistArtworkUrls,
                     playlistDurationsMs: controller.playlistDurationsMs,
+                    playlistTracksById: controller.playlistTracksById,
+                    trackDownloadStatus: controller.downloadStatusFor,
                     errorMessage: controller.libraryErrorMessage ??
                         'Failed to read your local library. Please retry.',
                     onRetry: () => unawaited(controller.refreshLibrary()),
                     onTrackTap: (Track track) =>
                         unawaited(controller.playTrack(track)),
+                    onTrackMenuTap: (Track track) =>
+                        _showWiredTrackActions(context, controller, track),
+                    onToggleTrackDownload: (Track track) =>
+                        unawaited(controller.toggleDownloadTrack(track)),
+                    onDownloadTracks: (List<Track> tracks) =>
+                        unawaited(controller.downloadTracksBatch(tracks)),
+                    onPlaylistTap: (Playlist playlist) =>
+                        _openWiredLocalPlaylist(context, controller, playlist),
                     onCreatePlaylist: () =>
                         unawaited(_showCreatePlaylistDialog(context, controller)),
                     onRenamePlaylist: (Playlist playlist) => unawaited(
@@ -1099,9 +1254,9 @@ class _AppShellState extends State<AppShell> {
         },
         child: Scaffold(
           backgroundColor: FlumusicColors.obsidian,
-          body: AmbientBackground(
-            accentColor: widget.ambientColor,
-            palette: activePalette,
+          body: _buildScopedAmbientBody(
+            controller: controller,
+            activePalette: activePalette,
             isPowerSaveMode: isPowerSaveMode,
             child: Stack(
               fit: StackFit.expand,
@@ -1155,17 +1310,39 @@ class _AppShellState extends State<AppShell> {
                         floatingDockBottomMargin +
                         floatingDockHeight +
                         miniPlayerDockGap,
-                    child: MiniPlayer(
-                      playbackState: playbackState,
-                      positionMsListenable: controller?.positionMsListenable,
-                      ambientPalette: activePalette,
-                      onPlayPause: controller != null
-                          ? () => unawaited(controller.togglePlayPause())
-                          : (widget.onPlayPause ?? () {}),
-                      onTap: () =>
-                          _handleOpenNowPlaying(context, playbackState),
-                      isPowerSaveMode: isPowerSaveMode,
-                    ),
+                    child: controller != null
+                        ? ListenableBuilder(
+                            listenable: controller.playbackListenable,
+                            builder: (BuildContext context, _) {
+                              final PlaybackState liveState =
+                                  controller.playbackStateWithArtwork;
+                              if (liveState.currentTrack == null) {
+                                return const SizedBox.shrink();
+                              }
+                              return MiniPlayer(
+                                playbackState: liveState,
+                                positionMsListenable:
+                                    controller.positionMsListenable,
+                                ambientPalette: controller.currentPalette,
+                                onPlayPause: () =>
+                                    unawaited(controller.togglePlayPause()),
+                                onTap: () => _handleOpenNowPlaying(
+                                  context,
+                                  liveState,
+                                ),
+                                isPowerSaveMode: controller.isPowerSaveMode,
+                              );
+                            },
+                          )
+                        : MiniPlayer(
+                            playbackState: playbackState,
+                            positionMsListenable: null,
+                            ambientPalette: activePalette,
+                            onPlayPause: widget.onPlayPause ?? () {},
+                            onTap: () =>
+                                _handleOpenNowPlaying(context, playbackState),
+                            isPowerSaveMode: isPowerSaveMode,
+                          ),
                   ),
                 Positioned(
                   left: 0,
@@ -1196,6 +1373,34 @@ class _AppShellState extends State<AppShell> {
           ),
         ),
       ),
+    );
+  }
+
+  Widget _buildScopedAmbientBody({
+    required FlumusicController? controller,
+    required AlbumPalette? activePalette,
+    required bool isPowerSaveMode,
+    required Widget child,
+  }) {
+    if (controller == null) {
+      return AmbientBackground(
+        accentColor: widget.ambientColor,
+        palette: activePalette,
+        isPowerSaveMode: isPowerSaveMode,
+        child: child,
+      );
+    }
+    return ListenableBuilder(
+      listenable: controller.playbackListenable,
+      child: child,
+      builder: (BuildContext context, Widget? staticChild) {
+        return AmbientBackground(
+          accentColor: widget.ambientColor,
+          palette: controller.currentPalette,
+          isPowerSaveMode: controller.isPowerSaveMode,
+          child: staticChild!,
+        );
+      },
     );
   }
 

@@ -70,10 +70,14 @@ class NowPlayingScreen extends StatefulWidget {
     this.onOpenQueue,
     this.onExplore,
     this.onClose,
+    this.downloadStatus = DownloadStatus.available,
+    this.albumId,
+    this.onToggleDownload,
     this.onPlayNext,
     this.onAddToQueue,
     this.onAddToPlaylist,
     this.onGoToArtist,
+    this.onGoToAlbum,
     this.onShare,
   });
 
@@ -120,10 +124,14 @@ class NowPlayingScreen extends StatefulWidget {
   final VoidCallback? onOpenQueue;
   final VoidCallback? onExplore;
   final VoidCallback? onClose;
+  final DownloadStatus downloadStatus;
+  final String? albumId;
+  final VoidCallback? onToggleDownload;
   final VoidCallback? onPlayNext;
   final VoidCallback? onAddToQueue;
   final VoidCallback? onAddToPlaylist;
   final VoidCallback? onGoToArtist;
+  final VoidCallback? onGoToAlbum;
   final VoidCallback? onShare;
 
   @override
@@ -488,10 +496,14 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                         context,
                         track: track,
                         isPowerSaveMode: widget.isPowerSaveMode,
+                        downloadStatus: widget.downloadStatus,
+                        albumId: widget.albumId,
+                        onToggleDownload: widget.onToggleDownload,
                         onPlayNext: widget.onPlayNext,
                         onAddToQueue: widget.onAddToQueue,
                         onAddToPlaylist: widget.onAddToPlaylist,
                         onGoToArtist: widget.onGoToArtist,
+                        onGoToAlbum: widget.onGoToAlbum,
                         onShare: widget.onShare,
                       );
                     },
@@ -880,7 +892,7 @@ class _ArtworkFrame extends StatelessWidget {
   }
 }
 
-class _InlineSyncedLyricBar extends StatelessWidget {
+class _InlineSyncedLyricBar extends StatefulWidget {
   const _InlineSyncedLyricBar({
     required this.lines,
     required this.positionMs,
@@ -899,33 +911,93 @@ class _InlineSyncedLyricBar extends StatelessWidget {
   final bool isPowerSaveMode;
   final VoidCallback onTap;
 
-  ({String text, bool isIntro}) _resolveLine(int rawPosMs) {
-    final int effective = rawPosMs - outputLatencyMs + lyricsOffsetMs;
+  @override
+  State<_InlineSyncedLyricBar> createState() => _InlineSyncedLyricBarState();
+}
+
+class _InlineSyncedLyricBarState extends State<_InlineSyncedLyricBar> {
+  int _activeIndex = -2;
+  String _cachedText = '• • •';
+  bool _cachedIsIntro = true;
+
+  int _readRawPosMs() => widget.positionMsListenable?.value ?? widget.positionMs;
+
+  int _computeIndex(int rawPosMs) {
+    final int effective =
+        rawPosMs - widget.outputLatencyMs + widget.lyricsOffsetMs;
     final int clamped = effective > 0 ? effective : 0;
-    final int idx = computeActiveLyricIndex(lines, clamped);
-    if (idx < 0) {
-      final String first = stripEnhancedLrcTags(lines.first.text);
-      return (text: first.isNotEmpty ? first : '• • •', isIntro: true);
-    }
-    final String active = stripEnhancedLrcTags(lines[idx].text);
-    return (text: active.isNotEmpty ? active : '• • •', isIntro: false);
+    return computeActiveLyricIndex(widget.lines, clamped);
   }
 
-  Widget _buildTile(BuildContext context, int rawPosMs) {
-    final ({String text, bool isIntro}) resolved = _resolveLine(rawPosMs);
-    final bool disableAnimations =
-        isPowerSaveMode || (MediaQuery.maybeDisableAnimationsOf(context) ?? false);
+  void _syncActiveLine({required bool forceTextRefresh}) {
+    final int nextIndex = _computeIndex(_readRawPosMs());
+    if (!forceTextRefresh && nextIndex == _activeIndex) {
+      return;
+    }
+    _activeIndex = nextIndex;
+    if (nextIndex < 0) {
+      final String first = widget.lines.isNotEmpty
+          ? stripEnhancedLrcTags(widget.lines.first.text)
+          : '';
+      _cachedText = first.isNotEmpty ? first : '• • •';
+      _cachedIsIntro = true;
+    } else {
+      final String active = stripEnhancedLrcTags(widget.lines[nextIndex].text);
+      _cachedText = active.isNotEmpty ? active : '• • •';
+      _cachedIsIntro = false;
+    }
+  }
+
+  void _onPositionChanged() {
+    final int nextIndex = _computeIndex(_readRawPosMs());
+    if (nextIndex == _activeIndex) {
+      return;
+    }
+    setState(() {
+      _syncActiveLine(forceTextRefresh: true);
+    });
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _syncActiveLine(forceTextRefresh: true);
+    widget.positionMsListenable?.addListener(_onPositionChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant _InlineSyncedLyricBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.positionMsListenable != widget.positionMsListenable) {
+      oldWidget.positionMsListenable?.removeListener(_onPositionChanged);
+      widget.positionMsListenable?.addListener(_onPositionChanged);
+    }
+    final bool linesChanged = !identical(oldWidget.lines, widget.lines) ||
+        oldWidget.lines.length != widget.lines.length;
+    _syncActiveLine(forceTextRefresh: linesChanged);
+  }
+
+  @override
+  void dispose() {
+    widget.positionMsListenable?.removeListener(_onPositionChanged);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bool disableAnimations = widget.isPowerSaveMode ||
+        (MediaQuery.maybeDisableAnimationsOf(context) ?? false);
 
     final Widget lyricText = Text(
-      resolved.text,
-      key: ValueKey<String>('${resolved.isIntro}:${resolved.text}'),
+      _cachedText,
+      key: ValueKey<String>('$_cachedIsIntro:$_cachedText'),
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
       style: FlumusicTypography.bodyMd.copyWith(
         fontSize: 14.0,
         height: 1.35,
-        fontWeight: resolved.isIntro ? FontWeight.w400 : FontWeight.w500,
-        color: resolved.isIntro
+        fontWeight: _cachedIsIntro ? FontWeight.w400 : FontWeight.w500,
+        color: _cachedIsIntro
             ? FlumusicColors.onSurface.withValues(alpha: 0.54)
             : FlumusicColors.onSurface.withValues(alpha: 0.90),
       ),
@@ -933,12 +1005,12 @@ class _InlineSyncedLyricBar extends StatelessWidget {
 
     return Semantics(
       button: true,
-      label: 'Abrir letras sincronizadas: ${resolved.text}',
+      label: 'Abrir letras sincronizadas: $_cachedText',
       child: Material(
         type: MaterialType.transparency,
         child: InkWell(
           key: const ValueKey<String>('now_playing_inline_lyric'),
-          onTap: onTap,
+          onTap: widget.onTap,
           borderRadius: BorderRadius.circular(FlumusicRadius.sm),
           child: Padding(
             padding: const EdgeInsets.symmetric(vertical: 6.0),
@@ -966,18 +1038,6 @@ class _InlineSyncedLyricBar extends StatelessWidget {
         ),
       ),
     );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    if (positionMsListenable != null) {
-      return ValueListenableBuilder<int>(
-        valueListenable: positionMsListenable!,
-        builder: (BuildContext context, int liveMs, _) =>
-            _buildTile(context, liveMs),
-      );
-    }
-    return _buildTile(context, positionMs);
   }
 }
 

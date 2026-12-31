@@ -21,6 +21,10 @@ const double kDynamicArtworkSecondaryPeriodSec = 44.0;
 /// Rotation period (seconds) of the tertiary depth artwork layer.
 const double kDynamicArtworkTertiaryPeriodSec = 62.0;
 
+/// Minimum frame interval (~30 fps) for the ultra-slow (28–62 s) ambient drift
+/// so 60/120 Hz panels do not spend GPU fill-rate on sub-pixel rotations.
+const int _kDynamicArtworkFrameIntervalUs = 33000;
+
 /// Lightweight, PowerVR GE8322-friendly dynamic background for synchronized lyrics.
 ///
 /// Pre-downscales the active album artwork into a tiny cached `48×48 px` texture
@@ -68,6 +72,8 @@ class _DynamicArtworkBackgroundState extends State<DynamicArtworkBackground>
 
   double _accumulatedSeconds = 0.0;
   Duration _lastTickElapsed = Duration.zero;
+  Duration _lastEmittedTickElapsed = Duration.zero;
+  bool _hasEmittedTick = false;
   bool _isAppResumed = true;
   bool _reduceEffects = false;
   bool _tickerModeEnabled = true;
@@ -166,6 +172,8 @@ class _DynamicArtworkBackgroundState extends State<DynamicArtworkBackground>
     if (_shouldAnimate) {
       if (!_ticker.isActive) {
         _lastTickElapsed = Duration.zero;
+        _lastEmittedTickElapsed = Duration.zero;
+        _hasEmittedTick = false;
         _ticker.start();
       }
     } else {
@@ -177,6 +185,8 @@ class _DynamicArtworkBackgroundState extends State<DynamicArtworkBackground>
     if (_ticker.isActive) {
       _accumulatedSeconds += _lastTickElapsed.inMicroseconds / 1000000.0;
       _lastTickElapsed = Duration.zero;
+      _lastEmittedTickElapsed = Duration.zero;
+      _hasEmittedTick = false;
       _ticker.stop();
     }
   }
@@ -187,6 +197,13 @@ class _DynamicArtworkBackgroundState extends State<DynamicArtworkBackground>
       return;
     }
     _lastTickElapsed = elapsed;
+    if (_hasEmittedTick &&
+        (elapsed - _lastEmittedTickElapsed).inMicroseconds <
+            _kDynamicArtworkFrameIntervalUs) {
+      return;
+    }
+    _hasEmittedTick = true;
+    _lastEmittedTickElapsed = elapsed;
     _phaseSeconds.value =
         _accumulatedSeconds + (elapsed.inMicroseconds / 1000000.0);
   }
@@ -227,16 +244,20 @@ class _DynamicArtworkBackgroundState extends State<DynamicArtworkBackground>
     final String layerKey = _cachedArtworkUrl ??
         (widget.imageProvider != null ? 'custom_provider' : 'palette_fallback');
 
-    Widget buildTextureLayer(Color fallbackA, Color fallbackB) {
+    Widget buildTextureLayer(
+      Color fallbackA,
+      Color fallbackB,
+      double layerOpacity,
+    ) {
       final Widget paletteFallback = DecoratedBox(
         decoration: BoxDecoration(
           gradient: RadialGradient(
             center: const Alignment(-0.2, -0.2),
             radius: 0.95,
             colors: <Color>[
-              fallbackA.withValues(alpha: 0.85),
-              fallbackB.withValues(alpha: 0.45),
-              FlumusicColors.obsidian,
+              fallbackA.withValues(alpha: 0.85 * layerOpacity),
+              fallbackB.withValues(alpha: 0.45 * layerOpacity),
+              FlumusicColors.obsidian.withValues(alpha: layerOpacity),
             ],
             stops: const <double>[0.0, 0.55, 1.0],
           ),
@@ -247,9 +268,13 @@ class _DynamicArtworkBackgroundState extends State<DynamicArtworkBackground>
         return paletteFallback;
       }
 
+      // Apply layer alpha directly via Image.opacity instead of wrapping the
+      // transformed layer in an Opacity widget (which triggers a full-screen
+      // offscreen saveLayer allocation every frame).
       return Image(
         image: lowResProvider,
         fit: BoxFit.cover,
+        opacity: AlwaysStoppedAnimation<double>(layerOpacity),
         filterQuality: FilterQuality.medium,
         gaplessPlayback: true,
         errorBuilder:
@@ -258,9 +283,11 @@ class _DynamicArtworkBackgroundState extends State<DynamicArtworkBackground>
       );
     }
 
-    final Widget layer1Child = buildTextureLayer(primaryColor, accentMuted);
-    final Widget layer2Child = buildTextureLayer(secondaryColor, primaryColor);
-    final Widget layer3Child = buildTextureLayer(accentMuted, secondaryColor);
+    final Widget layer1Child = buildTextureLayer(primaryColor, accentMuted, 0.78);
+    final Widget layer2Child =
+        buildTextureLayer(secondaryColor, primaryColor, 0.56);
+    final Widget layer3Child =
+        buildTextureLayer(accentMuted, secondaryColor, 0.36);
 
     final Widget animatedLayers = ClipRect(
       child: AnimatedSwitcher(
@@ -300,45 +327,36 @@ class _DynamicArtworkBackgroundState extends State<DynamicArtworkBackground>
                   )!,
                 ),
                 // Layer 1: clockwise slow drift (28 s)
-                Opacity(
-                  opacity: 0.78,
-                  child: Transform.translate(
-                    offset: const Offset(-46.0, -58.0),
-                    child: Transform(
-                      alignment: Alignment.center,
-                      transform: Matrix4.identity()
-                        ..rotateZ(angle1)
-                        ..multiply(Matrix4.diagonal3Values(scale1, scale1, 1.0)),
-                      child: layer1Child,
-                    ),
+                Transform.translate(
+                  offset: const Offset(-46.0, -58.0),
+                  child: Transform(
+                    alignment: Alignment.center,
+                    transform: Matrix4.identity()
+                      ..rotateZ(angle1)
+                      ..multiply(Matrix4.diagonal3Values(scale1, scale1, 1.0)),
+                    child: layer1Child,
                   ),
                 ),
                 // Layer 2: counter-clockwise slow drift (44 s)
-                Opacity(
-                  opacity: 0.56,
-                  child: Transform.translate(
-                    offset: const Offset(54.0, 62.0),
-                    child: Transform(
-                      alignment: Alignment.center,
-                      transform: Matrix4.identity()
-                        ..rotateZ(angle2)
-                        ..multiply(Matrix4.diagonal3Values(scale2, scale2, 1.0)),
-                      child: layer2Child,
-                    ),
+                Transform.translate(
+                  offset: const Offset(54.0, 62.0),
+                  child: Transform(
+                    alignment: Alignment.center,
+                    transform: Matrix4.identity()
+                      ..rotateZ(angle2)
+                      ..multiply(Matrix4.diagonal3Values(scale2, scale2, 1.0)),
+                    child: layer2Child,
                   ),
                 ),
                 // Layer 3: subtle opposing ambient depth (62 s)
-                Opacity(
-                  opacity: 0.36,
-                  child: Transform.translate(
-                    offset: const Offset(-28.0, 84.0),
-                    child: Transform(
-                      alignment: Alignment.center,
-                      transform: Matrix4.identity()
-                        ..rotateZ(angle3)
-                        ..multiply(Matrix4.diagonal3Values(scale3, scale3, 1.0)),
-                      child: layer3Child,
-                    ),
+                Transform.translate(
+                  offset: const Offset(-28.0, 84.0),
+                  child: Transform(
+                    alignment: Alignment.center,
+                    transform: Matrix4.identity()
+                      ..rotateZ(angle3)
+                      ..multiply(Matrix4.diagonal3Values(scale3, scale3, 1.0)),
+                    child: layer3Child,
                   ),
                 ),
               ],

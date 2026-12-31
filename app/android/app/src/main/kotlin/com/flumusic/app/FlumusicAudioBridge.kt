@@ -36,6 +36,7 @@ import java.io.File
 import java.io.IOException
 import java.net.Inet4Address
 import java.net.InetAddress
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.math.min
 import okhttp3.ConnectionPool
@@ -94,9 +95,14 @@ class FlumusicAudioBridge(private val appContext: Context) {
     private var exoPlayer: ExoPlayer? = null
     private var mediaSession: MediaSession? = null
     @OptIn(UnstableApi::class)
+    @Volatile
     private var audioCache: SimpleCache? = null
     @OptIn(UnstableApi::class)
     private var cacheDbProvider: StandaloneDatabaseProvider? = null
+    private val cacheLock = Any()
+    private val cacheInitExecutor = Executors.newSingleThreadExecutor()
+    @Volatile
+    private var isReleased = false
     private var audioCacheLimitBytes: Long = DEFAULT_AUDIO_CACHE_LIMIT_BYTES
 
     private var hasLoadedMedia = false
@@ -176,6 +182,18 @@ class FlumusicAudioBridge(private val appContext: Context) {
                     eventSink = null
                 }
             })
+        }
+        // Pre-warm SimpleCache off the Android main thread so the first play tap
+        // never blocks on SQLite/filesystem cache indexing.
+        warmUpAudioCacheAsync()
+    }
+
+    private fun warmUpAudioCacheAsync() {
+        if (isReleased || cacheInitExecutor.isShutdown) return
+        try {
+            cacheInitExecutor.execute { ensureAudioCache() }
+        } catch (_: Throwable) {
+            // Ignore rejected task if bridge is shutting down.
         }
     }
 
@@ -266,6 +284,7 @@ class FlumusicAudioBridge(private val appContext: Context) {
                 if (nextBytes != audioCacheLimitBytes) {
                     audioCacheLimitBytes = nextBytes
                     releaseAudioCache()
+                    warmUpAudioCacheAsync()
                 }
                 result.success(audioCacheLimitBytes)
             }
@@ -275,31 +294,38 @@ class FlumusicAudioBridge(private val appContext: Context) {
 
     @OptIn(UnstableApi::class)
     private fun ensureAudioCache(): SimpleCache? {
+        if (isReleased) return null
         audioCache?.let { return it }
-        return try {
-            val cacheDir = File(appContext.noBackupFilesDir, AUDIO_CACHE_DIR_NAME)
-            if (!cacheDir.exists()) {
-                cacheDir.mkdirs()
+        synchronized(cacheLock) {
+            if (isReleased) return null
+            audioCache?.let { return it }
+            return try {
+                val cacheDir = File(appContext.noBackupFilesDir, AUDIO_CACHE_DIR_NAME)
+                if (!cacheDir.exists()) {
+                    cacheDir.mkdirs()
+                }
+                val dbProvider = cacheDbProvider ?: StandaloneDatabaseProvider(appContext).also {
+                    cacheDbProvider = it
+                }
+                val evictor = LeastRecentlyUsedCacheEvictor(audioCacheLimitBytes)
+                SimpleCache(cacheDir, evictor, dbProvider).also { audioCache = it }
+            } catch (t: Throwable) {
+                Log.w(TAG, "SimpleCache initialization failed; continuing without disk cache", t)
+                null
             }
-            val dbProvider = cacheDbProvider ?: StandaloneDatabaseProvider(appContext).also {
-                cacheDbProvider = it
-            }
-            val evictor = LeastRecentlyUsedCacheEvictor(audioCacheLimitBytes)
-            SimpleCache(cacheDir, evictor, dbProvider).also { audioCache = it }
-        } catch (t: Throwable) {
-            Log.w(TAG, "SimpleCache initialization failed; continuing without disk cache", t)
-            null
         }
     }
 
     @OptIn(UnstableApi::class)
     private fun releaseAudioCache() {
-        try {
-            audioCache?.release()
-        } catch (t: Throwable) {
-            Log.w(TAG, "SimpleCache release failed", t)
-        } finally {
-            audioCache = null
+        synchronized(cacheLock) {
+            try {
+                audioCache?.release()
+            } catch (t: Throwable) {
+                Log.w(TAG, "SimpleCache release failed", t)
+            } finally {
+                audioCache = null
+            }
         }
     }
 
@@ -314,6 +340,7 @@ class FlumusicAudioBridge(private val appContext: Context) {
         } catch (t: Throwable) {
             Log.w(TAG, "Failed clearing audio cache directory", t)
         }
+        warmUpAudioCacheAsync()
         return beforeBytes
     }
 
@@ -443,7 +470,10 @@ class FlumusicAudioBridge(private val appContext: Context) {
                     CHUNK_SIZE_1_MIB
                 }
                 val chunkedFactory = ChunkedDataSource.Factory(okHttpFactory, chunkSizeBytes)
-                val dataSourceFactory: DataSource.Factory = ensureAudioCache()?.let { cache ->
+                // Use SimpleCache immediately if background warm-up already finished;
+                // never block the UI thread if warm-up is still scanning disk.
+                val readyCache = audioCache
+                val dataSourceFactory: DataSource.Factory = readyCache?.let { cache ->
                     CacheDataSource.Factory()
                         .setCache(cache)
                         .setUpstreamDataSourceFactory(chunkedFactory)
@@ -691,7 +721,9 @@ class FlumusicAudioBridge(private val appContext: Context) {
     }
 
     fun release() {
+        isReleased = true
         stopTicker()
+        cacheInitExecutor.shutdownNow()
         eventSink = null
         methodChannel?.setMethodCallHandler(null)
         methodChannel = null
