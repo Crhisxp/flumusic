@@ -341,4 +341,209 @@ mod tests {
             })
         ));
     }
+
+    #[test]
+    fn unison_provider_name_fetch_lyrics_and_empty_title_handling() {
+        let ttml = r#"<tt><body><div><p begin="0:01.000" end="0:03.000">Line without spans</p></div></body></tt>"#;
+        let http = Arc::new(MockHttp::new(vec![
+            Ok(HttpResponse {
+                status: 200,
+                headers: Vec::new(),
+                body: serde_json::json!({
+                    "success": true,
+                    "data": { "lyrics": ttml, "format": "ttml" }
+                })
+                .to_string(),
+            }),
+            Ok(HttpResponse {
+                status: 204,
+                headers: Vec::new(),
+                body: String::new(),
+            }),
+        ]));
+        let provider = UnisonLyricsProvider::new(http.clone());
+        assert_eq!(provider.provider_name(), "Unison");
+
+        // Blank title returns empty payload without sending any HTTP request.
+        let blank_track = Track {
+            id: TrackId {
+                provider: ProviderId::YouTube,
+                external_id: "vid-blank".to_string(),
+            },
+            title: "   ".to_string(),
+            artist: "Artist".to_string(),
+            album: Some("   ".to_string()),
+            duration_ms: 180_000,
+            artwork_url: None,
+            explicit: false,
+        };
+        assert_eq!(
+            provider.fetch_lyrics_payload(&blank_track).unwrap().kind,
+            LyricsKind::None
+        );
+        assert!(http.requests.lock().unwrap().is_empty());
+
+        // Non-empty track with whitespace album omits &album= and succeeds in fetch_lyrics.
+        let track = Track {
+            id: TrackId {
+                provider: ProviderId::YouTube,
+                external_id: "vid-sync".to_string(),
+            },
+            title: "Line Synced Song".to_string(),
+            artist: "Artist".to_string(),
+            album: Some("   ".to_string()),
+            duration_ms: 180_000,
+            artwork_url: None,
+            explicit: false,
+        };
+        let (lines, source) = provider.fetch_lyrics(&track).unwrap();
+        assert_eq!(source, LyricsSource::Embedded);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].text, "Line without spans");
+        assert!(!http.requests.lock().unwrap()[0].url.contains("&album="));
+
+        // 204 causes fetch_lyrics to return LyricsUnavailable.
+        assert!(matches!(
+            provider.fetch_lyrics(&track),
+            Err(PlaybackError::LyricsUnavailable { .. })
+        ));
+    }
+
+    #[test]
+    fn unison_handles_http_status_codes_and_body_edge_cases() {
+        let http = Arc::new(MockHttp::new(vec![
+            Ok(HttpResponse {
+                status: 503,
+                headers: Vec::new(),
+                body: String::new(),
+            }),
+            Ok(HttpResponse {
+                status: 400,
+                headers: Vec::new(),
+                body: String::new(),
+            }),
+            Ok(HttpResponse {
+                status: 200,
+                headers: Vec::new(),
+                body: "   ".to_string(),
+            }),
+            Ok(HttpResponse {
+                status: 200,
+                headers: Vec::new(),
+                body: "{not json".to_string(),
+            }),
+            Ok(HttpResponse {
+                status: 200,
+                headers: Vec::new(),
+                body: serde_json::json!({
+                    "success": false,
+                    "data": { "lyrics": "[00:01.00]Ignored" }
+                })
+                .to_string(),
+            }),
+            Ok(HttpResponse {
+                status: 200,
+                headers: Vec::new(),
+                body: serde_json::json!({ "success": true }).to_string(),
+            }),
+            Ok(HttpResponse {
+                status: 200,
+                headers: Vec::new(),
+                body: serde_json::json!({
+                    "success": true,
+                    "data": { "lyrics": "   ", "format": "lrc" }
+                })
+                .to_string(),
+            }),
+            Ok(HttpResponse {
+                status: 200,
+                headers: Vec::new(),
+                body: serde_json::json!({
+                    "success": true,
+                    "data": { "lyrics": "[00:01.00]First line\n[00:05.00]Second line", "format": "lrc" }
+                })
+                .to_string(),
+            }),
+            Ok(HttpResponse {
+                status: 200,
+                headers: Vec::new(),
+                body: serde_json::json!({
+                    "success": true,
+                    "data": { "lyrics": "[09:00.00]Too late", "format": "lrc" }
+                })
+                .to_string(),
+            }),
+            Ok(HttpResponse {
+                status: 200,
+                headers: Vec::new(),
+                body: serde_json::json!({
+                    "success": true,
+                    "data": { "lyrics": "Plain line one\nPlain line two", "format": "plain" }
+                })
+                .to_string(),
+            }),
+        ]));
+        let provider = UnisonLyricsProvider::new(http);
+        let track = Track {
+            id: TrackId {
+                provider: ProviderId::YouTube,
+                external_id: "vid-edge".to_string(),
+            },
+            title: "Edge Song".to_string(),
+            artist: "Artist".to_string(),
+            album: None,
+            duration_ms: 180_000,
+            artwork_url: None,
+            explicit: false,
+        };
+
+        // 503 -> NetworkUnavailable
+        assert!(matches!(
+            provider.fetch_lyrics_payload(&track),
+            Err(PlaybackError::NetworkUnavailable { .. })
+        ));
+        // 400 -> empty
+        assert_eq!(
+            provider.fetch_lyrics_payload(&track).unwrap().kind,
+            LyricsKind::None
+        );
+        // Empty body -> empty
+        assert_eq!(
+            provider.fetch_lyrics_payload(&track).unwrap().kind,
+            LyricsKind::None
+        );
+        // Malformed JSON -> empty
+        assert_eq!(
+            provider.fetch_lyrics_payload(&track).unwrap().kind,
+            LyricsKind::None
+        );
+        // success=false -> empty
+        assert_eq!(
+            provider.fetch_lyrics_payload(&track).unwrap().kind,
+            LyricsKind::None
+        );
+        // missing data -> empty
+        assert_eq!(
+            provider.fetch_lyrics_payload(&track).unwrap().kind,
+            LyricsKind::None
+        );
+        // blank lyrics -> empty
+        assert_eq!(
+            provider.fetch_lyrics_payload(&track).unwrap().kind,
+            LyricsKind::None
+        );
+        // Valid LRC -> Synced
+        let lrc_ok = provider.fetch_lyrics_payload(&track).unwrap();
+        assert_eq!(lrc_ok.kind, LyricsKind::Synced);
+        assert_eq!(lrc_ok.lines.len(), 2);
+        // Out-of-duration LRC -> empty
+        assert_eq!(
+            provider.fetch_lyrics_payload(&track).unwrap().kind,
+            LyricsKind::None
+        );
+        // Plain lyrics -> Plain
+        let plain = provider.fetch_lyrics_payload(&track).unwrap();
+        assert_eq!(plain.kind, LyricsKind::Plain);
+        assert_eq!(plain.lines.len(), 2);
+    }
 }

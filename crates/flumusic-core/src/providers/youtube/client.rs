@@ -455,9 +455,7 @@ impl YouTubeAudioSourceProvider {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let key = (track_id.external_id.clone(), prefer_opus);
-        let Some(entry) = guard.get(&key) else {
-            return None;
-        };
+        let entry = guard.get(&key)?;
         if entry.track_id != *track_id || !is_stream_usable(entry, now_epoch_ms) {
             guard.remove(&key);
             return None;
@@ -972,6 +970,7 @@ impl YouTubeAudioSourceProvider {
         )))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn resolve_with_cascade(
         &self,
         track_id: &TrackId,

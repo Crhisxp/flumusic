@@ -184,6 +184,9 @@ mod tests {
     #[test]
     fn default_resolve_stream_excluding_delegates_to_resolve_stream() {
         let provider = DefaultExcludingProvider;
+        assert_eq!(provider.provider_id(), ProviderId::YouTube);
+        assert!(provider.search("query").unwrap().tracks.is_empty());
+
         let track_id = TrackId {
             provider: ProviderId::YouTube,
             external_id: "vid-default".to_string(),
@@ -192,6 +195,17 @@ mod tests {
             .resolve_stream_excluding(&track_id, &["ANDROID_VR"])
             .unwrap();
         assert_eq!(src.uri, "https://cdn.test/default");
+        assert_eq!(
+            provider.resolve_stream_native(&track_id, &[]).unwrap().uri,
+            "https://cdn.test/default"
+        );
+        assert_eq!(
+            provider
+                .resolve_stream_native(&track_id, &["ANDROID_VR"])
+                .unwrap()
+                .uri,
+            "https://cdn.test/default"
+        );
         assert!(provider
             .fetch_radio_tracks("vid-default")
             .unwrap()
@@ -200,6 +214,12 @@ mod tests {
             .fetch_radio_candidates("vid-default")
             .unwrap()
             .is_empty());
+        provider.set_auth_session(None);
+        provider.set_content_locale("es", "PE");
+        assert_eq!(provider.bump_resolution_generation(), 0);
+        assert!(!provider.prefetch_stream_native(&track_id).unwrap());
+        provider.clear_stream_cache();
+
         let dummy_track = Track {
             id: track_id,
             title: "Song".to_string(),

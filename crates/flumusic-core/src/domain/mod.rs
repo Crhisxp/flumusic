@@ -339,3 +339,290 @@ impl PlaybackError {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn app_preferences_default_and_sanitized_normalize_order_and_clamp_limits() {
+        let defaults = AppPreferences::default();
+        assert_eq!(defaults.audio_quality_wifi, AudioQuality::High);
+        assert_eq!(defaults.audio_quality_cellular, AudioQuality::Standard);
+        assert!(!defaults.autoplay_enabled);
+        assert_eq!(
+            defaults.lyrics_provider_order,
+            DEFAULT_LYRICS_PROVIDER_ORDER
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(defaults.audio_cache_limit_mb, 512);
+        assert!(!defaults.offline_only_mode);
+        assert!(!defaults.smart_download_enabled);
+        assert!(defaults.smart_download_wifi_only);
+        assert_eq!(defaults.smart_download_limit_mb, 512);
+
+        let messy = AppPreferences {
+            audio_quality_wifi: AudioQuality::Lossless,
+            audio_quality_cellular: AudioQuality::High,
+            autoplay_enabled: true,
+            lyrics_provider_order: vec![
+                "  UNISON ".to_string(),
+                "unison".to_string(),
+                "invalid".to_string(),
+                "Better_Lyrics".to_string(),
+                "lrc_red".to_string(),
+                "lyrics_plus".to_string(),
+                "NETEASE".to_string(),
+                "kugou".to_string(),
+                "lrclib".to_string(),
+            ],
+            audio_cache_limit_mb: 16,
+            offline_only_mode: true,
+            smart_download_enabled: true,
+            smart_download_wifi_only: false,
+            smart_download_limit_mb: 32,
+        };
+        let sanitized = messy.sanitized();
+        assert_eq!(
+            sanitized.lyrics_provider_order,
+            vec![
+                "unison",
+                "better_lyrics",
+                "lrc_red",
+                "lyrics_plus",
+                "netease",
+                "kugou",
+                "lrclib",
+            ]
+        );
+        assert_eq!(sanitized.audio_cache_limit_mb, 64);
+        assert_eq!(sanitized.smart_download_limit_mb, 128);
+
+        let empty_and_high = AppPreferences {
+            lyrics_provider_order: vec!["bogus".to_string(), "  ".to_string()],
+            audio_cache_limit_mb: 9_999,
+            smart_download_limit_mb: 99_999,
+            ..defaults.clone()
+        };
+        let sanitized_fallback = empty_and_high.sanitized();
+        assert_eq!(
+            sanitized_fallback.lyrics_provider_order,
+            defaults.lyrics_provider_order
+        );
+        assert_eq!(sanitized_fallback.audio_cache_limit_mb, 4_096);
+        assert_eq!(sanitized_fallback.smart_download_limit_mb, 8_192);
+    }
+
+    #[test]
+    fn playback_error_code_tags_and_cascade_specificity() {
+        let cases = [
+            (PlaybackErrorCode::LoginRequired, "login", 3),
+            (PlaybackErrorCode::PremiumRequired, "premium", 6),
+            (PlaybackErrorCode::AgeRestricted, "age", 5),
+            (PlaybackErrorCode::GeoBlocked, "geo", 5),
+            (PlaybackErrorCode::BotCheck, "bot", 4),
+            (PlaybackErrorCode::RateLimited, "rate_limited", 3),
+            (PlaybackErrorCode::StreamExpired, "stream_expired", 2),
+            (PlaybackErrorCode::NetworkUnavailable, "network", 1),
+            (PlaybackErrorCode::SourceResolutionFailed, "source", 0),
+            (PlaybackErrorCode::DecodeFailed, "decode", 0),
+            (PlaybackErrorCode::AudioOutputUnavailable, "audio_output", 0),
+            (PlaybackErrorCode::AudioFocusDenied, "audio_focus", 0),
+            (PlaybackErrorCode::InvalidQueueIndex, "queue_index", 0),
+            (PlaybackErrorCode::StorageFailure, "storage", 0),
+            (PlaybackErrorCode::LyricsUnavailable, "lyrics", 0),
+            (PlaybackErrorCode::InternalInvariantViolation, "internal", 0),
+        ];
+
+        for (code, expected_tag, expected_specificity) in cases {
+            assert_eq!(code.tag(), expected_tag);
+            assert_eq!(code.cascade_specificity(), expected_specificity);
+        }
+    }
+
+    #[test]
+    fn classify_playability_error_covers_all_gates_and_fallbacks() {
+        assert_eq!(
+            classify_playability_error(
+                Some("LOGIN_REQUIRED"),
+                Some("Sign in to confirm you\u{2019}re not a bot"),
+            ),
+            Some(PlaybackErrorCode::BotCheck)
+        );
+        assert_eq!(
+            classify_playability_error(None, Some("Verify you are human via captcha")),
+            Some(PlaybackErrorCode::BotCheck)
+        );
+        assert_eq!(
+            classify_playability_error(Some("AGE_CHECK_REQUIRED"), None),
+            Some(PlaybackErrorCode::AgeRestricted)
+        );
+        assert_eq!(
+            classify_playability_error(None, Some("This video is age-restricted")),
+            Some(PlaybackErrorCode::AgeRestricted)
+        );
+        assert_eq!(
+            classify_playability_error(None, Some("Available to Music Premium members")),
+            Some(PlaybackErrorCode::PremiumRequired)
+        );
+        assert_eq!(
+            classify_playability_error(None, Some("Join this channel for members-only content")),
+            Some(PlaybackErrorCode::PremiumRequired)
+        );
+        assert_eq!(
+            classify_playability_error(
+                None,
+                Some("The uploader has not made this video available in your country"),
+            ),
+            Some(PlaybackErrorCode::GeoBlocked)
+        );
+        assert_eq!(
+            classify_playability_error(None, Some("Track is geo-blocked")),
+            Some(PlaybackErrorCode::GeoBlocked)
+        );
+        assert_eq!(
+            classify_playability_error(Some("LOGIN_REQUIRED"), None),
+            Some(PlaybackErrorCode::LoginRequired)
+        );
+        assert_eq!(
+            classify_playability_error(None, Some("This is a private video")),
+            Some(PlaybackErrorCode::LoginRequired)
+        );
+        assert_eq!(classify_playability_error(Some("OK"), None), None);
+        assert_eq!(
+            classify_playability_error(None, Some("unknown error")),
+            None
+        );
+    }
+
+    #[test]
+    fn playback_error_code_and_to_dto_cover_all_variants_and_detail_tags() {
+        let track_id = TrackId {
+            provider: ProviderId::YouTube,
+            external_id: "vid-domain".to_string(),
+        };
+
+        let tagged_cases = [
+            ("[code:bot] challenge", PlaybackErrorCode::BotCheck),
+            ("[code:age] gate", PlaybackErrorCode::AgeRestricted),
+            ("[code:premium] tier", PlaybackErrorCode::PremiumRequired),
+            ("[code:geo] region", PlaybackErrorCode::GeoBlocked),
+            ("[code:login] auth", PlaybackErrorCode::LoginRequired),
+            ("blocked it in your country", PlaybackErrorCode::GeoBlocked),
+            (
+                "innertube exhausted",
+                PlaybackErrorCode::SourceResolutionFailed,
+            ),
+        ];
+        for (detail, expected_code) in tagged_cases {
+            let err = PlaybackError::SourceResolutionFailed {
+                provider: ProviderId::YouTube,
+                detail: detail.to_string(),
+                recoverable: true,
+            };
+            assert_eq!(err.error_code(), expected_code);
+            let dto = err.to_dto();
+            assert_eq!(dto.code, expected_code);
+            assert_eq!(dto.message, detail);
+            assert!(dto.recoverable);
+            assert_eq!(dto.retry_after_ms, None);
+            assert_eq!(dto.codec, None);
+        }
+
+        let net_dto = PlaybackError::NetworkUnavailable {
+            detail: "offline".to_string(),
+            recoverable: true,
+        }
+        .to_dto();
+        assert_eq!(net_dto.code, PlaybackErrorCode::NetworkUnavailable);
+        assert_eq!(net_dto.message, "offline");
+
+        let expired_dto = PlaybackError::StreamExpired {
+            track_id: track_id.clone(),
+            recoverable: true,
+        }
+        .to_dto();
+        assert_eq!(expired_dto.code, PlaybackErrorCode::StreamExpired);
+        assert_eq!(expired_dto.message, "Audio stream expired");
+
+        let rate_dto = PlaybackError::RateLimited {
+            provider: ProviderId::YouTube,
+            retry_after_ms: Some(15_000),
+            recoverable: true,
+        }
+        .to_dto();
+        assert_eq!(rate_dto.code, PlaybackErrorCode::RateLimited);
+        assert_eq!(rate_dto.retry_after_ms, Some(15_000));
+        assert!(rate_dto.message.contains("15000 ms"));
+
+        let decode_with_codec = PlaybackError::DecodeFailed {
+            codec: Some(AudioCodec::Opus),
+            detail: "bad packet".to_string(),
+            recoverable: false,
+        }
+        .to_dto();
+        assert_eq!(decode_with_codec.code, PlaybackErrorCode::DecodeFailed);
+        assert_eq!(decode_with_codec.codec.as_deref(), Some("OPUS"));
+        assert!(!decode_with_codec.recoverable);
+
+        let decode_no_codec = PlaybackError::DecodeFailed {
+            codec: None,
+            detail: "probe failed".to_string(),
+            recoverable: false,
+        }
+        .to_dto();
+        assert_eq!(decode_no_codec.codec, None);
+
+        let output_dto = PlaybackError::AudioOutputUnavailable {
+            detail: "no device".to_string(),
+            recoverable: true,
+        }
+        .to_dto();
+        assert_eq!(output_dto.code, PlaybackErrorCode::AudioOutputUnavailable);
+        assert_eq!(output_dto.message, "no device");
+
+        let focus_dto = PlaybackError::AudioFocusDenied { recoverable: true }.to_dto();
+        assert_eq!(focus_dto.code, PlaybackErrorCode::AudioFocusDenied);
+        assert_eq!(focus_dto.message, "Audio focus denied");
+
+        let queue_dto = PlaybackError::InvalidQueueIndex {
+            requested: 4,
+            queue_len: 2,
+            recoverable: true,
+        }
+        .to_dto();
+        assert_eq!(queue_dto.code, PlaybackErrorCode::InvalidQueueIndex);
+        assert!(queue_dto.message.contains("4"));
+
+        let storage_dto = PlaybackError::StorageFailure {
+            operation: "save".to_string(),
+            detail: "io error".to_string(),
+            recoverable: false,
+        }
+        .to_dto();
+        assert_eq!(storage_dto.code, PlaybackErrorCode::StorageFailure);
+        assert_eq!(storage_dto.message, "io error");
+
+        let lyrics_dto = PlaybackError::LyricsUnavailable {
+            track_id,
+            reason: "none found".to_string(),
+            recoverable: true,
+        }
+        .to_dto();
+        assert_eq!(lyrics_dto.code, PlaybackErrorCode::LyricsUnavailable);
+        assert_eq!(lyrics_dto.message, "none found");
+
+        let invariant_dto = PlaybackError::InternalInvariantViolation {
+            detail: "broken".to_string(),
+            recoverable: false,
+        }
+        .to_dto();
+        assert_eq!(
+            invariant_dto.code,
+            PlaybackErrorCode::InternalInvariantViolation
+        );
+        assert_eq!(invariant_dto.message, "broken");
+    }
+}

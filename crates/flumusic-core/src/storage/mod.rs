@@ -420,5 +420,67 @@ mod tests {
             .save_artwork_cache("k", Some("https://example.com/art.jpg"), 1_000)
             .unwrap();
         assert!(store.load_artwork_cache("k", 2_000).unwrap().is_none());
+
+        store
+            .save_youtube_auth_cookies("SAPISID=abc; SID=def")
+            .unwrap();
+        assert!(store.load_youtube_auth_cookies().unwrap().is_none());
+        store.clear_youtube_auth_cookies().unwrap();
+
+        store
+            .save_home_feed_cache("home:v1", "{}", 1_000, 60_000)
+            .unwrap();
+        assert!(store
+            .load_home_feed_cache("home:v1", 2_000)
+            .unwrap()
+            .is_none());
+
+        assert_eq!(
+            store.load_app_preferences().unwrap(),
+            AppPreferences::default()
+        );
+        let raw_prefs = AppPreferences {
+            audio_cache_limit_mb: 1,
+            smart_download_limit_mb: 99_999,
+            lyrics_provider_order: Vec::new(),
+            ..AppPreferences::default()
+        };
+        let saved_prefs = store.save_app_preferences(&raw_prefs).unwrap();
+        assert_eq!(saved_prefs.audio_cache_limit_mb, 64);
+        assert_eq!(saved_prefs.smart_download_limit_mb, 8_192);
+        assert!(!saved_prefs.lyrics_provider_order.is_empty());
+
+        store
+            .save_queue_snapshot(&AudioQueue::new(), 1_234, 5_000)
+            .unwrap();
+        store.update_queue_position_ms(2_345, 6_000).unwrap();
+        assert!(store.load_queue_snapshot().unwrap().is_none());
+
+        let stats = store.get_storage_stats().unwrap();
+        assert_eq!(stats.lyrics_entries, 0);
+        assert_eq!(stats.artwork_entries, 0);
+        assert_eq!(stats.home_feed_entries, 0);
+        assert_eq!(stats.downloaded_tracks, 0);
+        assert_eq!(stats.downloads_bytes, 0);
+        assert_eq!(stats.database_bytes, 0);
+        assert_eq!(store.clear_cache(CacheClearScope::All).unwrap(), 0);
+
+        let dl_info = DownloadedTrackInfo {
+            track: track.clone(),
+            status: crate::domain::DownloadStatus::Downloaded,
+            progress_percent: 100,
+            file_path: Some("/tmp/x.m4a".to_string()),
+            size_bytes: 1_024,
+            is_auto_download: true,
+            downloaded_at_epoch_ms: 1_000,
+            last_played_at_epoch_ms: 2_000,
+        };
+        store.upsert_download(&dl_info).unwrap();
+        assert!(store.get_download(&track_id).unwrap().is_none());
+        assert!(store.list_downloads().unwrap().is_empty());
+        assert!(store.delete_download(&track_id).unwrap().is_none());
+        store.touch_download_last_played(&track_id, 9_000).unwrap();
+        assert!(store.list_most_played_tracks(5).unwrap().is_empty());
+        assert!(store.list_auto_downloads_lru().unwrap().is_empty());
     }
 }

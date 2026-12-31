@@ -286,6 +286,8 @@ fn merge_all_and_songs_results(
     finalize_parsed_music_search(merged, MusicSearchFilter::All, Some(query))
 }
 
+type MusicSearchCacheKey = (String, u8, String, String, bool);
+
 struct CachedMusicSearchEntry {
     result: MusicSearchResult,
     expires_at_epoch_ms: u64,
@@ -301,7 +303,7 @@ pub struct MusicSearchResolver {
     audio_source: Arc<dyn AudioSourceProvider>,
     music_base_url: String,
     locale_override: RwLock<Option<(String, String)>>,
-    cache: Mutex<HashMap<(String, u8, String, String, bool), CachedMusicSearchEntry>>,
+    cache: Mutex<HashMap<MusicSearchCacheKey, CachedMusicSearchEntry>>,
     cache_ttl_ms: u64,
     cache_seq: AtomicU64,
     search_generation: AtomicU64,

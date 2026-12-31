@@ -1436,7 +1436,7 @@ impl MetadataSyncProvider for SqliteMetadataStore {
             .map_err(|err| storage_error(op, err.to_string()))?;
         stmt.query_row(
             params![provider_to_str(&track_id.provider), track_id.external_id],
-            |row| read_download_row(row),
+            read_download_row,
         )
         .optional()
         .map_err(|err| storage_error(op, err.to_string()))?
@@ -3027,5 +3027,518 @@ mod tests {
             .load_artwork_cache(neg_key, 1_000 + ARTWORK_NEGATIVE_CACHE_TTL_MS)
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn app_preferences_default_round_trip_sanitization_and_corrupt_fallback() {
+        let store = SqliteMetadataStore::open_in_memory().expect("in-memory store");
+
+        // Missing row returns defaults.
+        assert_eq!(
+            store.load_app_preferences().unwrap(),
+            AppPreferences::default()
+        );
+
+        // Save with Standard/Lossless, duplicates, unknown providers, and out-of-range limits.
+        let custom = AppPreferences {
+            audio_quality_wifi: AudioQuality::Lossless,
+            audio_quality_cellular: AudioQuality::Standard,
+            autoplay_enabled: true,
+            lyrics_provider_order: vec![
+                "  LRCLIB ".to_string(),
+                "unknown_provider".to_string(),
+                "lrclib".to_string(),
+                "Unison".to_string(),
+            ],
+            audio_cache_limit_mb: 10,
+            offline_only_mode: true,
+            smart_download_enabled: true,
+            smart_download_wifi_only: false,
+            smart_download_limit_mb: 20_000,
+        };
+        let saved = store.save_app_preferences(&custom).unwrap();
+        assert_eq!(saved.audio_quality_wifi, AudioQuality::Lossless);
+        assert_eq!(saved.audio_quality_cellular, AudioQuality::Standard);
+        assert!(saved.autoplay_enabled);
+        assert_eq!(saved.lyrics_provider_order, vec!["lrclib", "unison"]);
+        assert_eq!(saved.audio_cache_limit_mb, 64);
+        assert!(saved.offline_only_mode);
+        assert!(saved.smart_download_enabled);
+        assert!(!saved.smart_download_wifi_only);
+        assert_eq!(saved.smart_download_limit_mb, 8_192);
+        assert_eq!(store.load_app_preferences().unwrap(), saved);
+
+        // Overwrite with High quality and upper/lower clamped limits.
+        let high_prefs = AppPreferences {
+            audio_quality_wifi: AudioQuality::High,
+            audio_quality_cellular: AudioQuality::High,
+            audio_cache_limit_mb: 9_999,
+            smart_download_limit_mb: 1,
+            ..AppPreferences::default()
+        };
+        let saved_high = store.save_app_preferences(&high_prefs).unwrap();
+        assert_eq!(saved_high.audio_cache_limit_mb, 4_096);
+        assert_eq!(saved_high.smart_download_limit_mb, 128);
+        assert_eq!(store.load_app_preferences().unwrap(), saved_high);
+
+        // Unknown audio quality string falls back to AudioQuality::High.
+        {
+            let conn = store.lock_conn("seed_unknown_quality").unwrap();
+            conn.execute(
+                "INSERT OR REPLACE INTO app_settings (key, value) VALUES (?1, ?2)",
+                params![
+                    SETTING_APP_PREFERENCES_JSON,
+                    r#"{"audio_quality_wifi":"ultra","audio_quality_cellular":"standard","autoplay_enabled":false,"lyrics_provider_order":[],"audio_cache_limit_mb":512,"offline_only_mode":false,"smart_download_enabled":false,"smart_download_wifi_only":true,"smart_download_limit_mb":512}"#
+                ],
+            )
+            .unwrap();
+        }
+        let fallback_quality = store.load_app_preferences().unwrap();
+        assert_eq!(fallback_quality.audio_quality_wifi, AudioQuality::High);
+        assert_eq!(
+            fallback_quality.audio_quality_cellular,
+            AudioQuality::Standard
+        );
+
+        // Corrupt JSON falls back cleanly to AppPreferences::default().
+        {
+            let conn = store.lock_conn("seed_corrupt_prefs").unwrap();
+            conn.execute(
+                "INSERT OR REPLACE INTO app_settings (key, value) VALUES (?1, '{not json')",
+                params![SETTING_APP_PREFERENCES_JSON],
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            store.load_app_preferences().unwrap(),
+            AppPreferences::default()
+        );
+    }
+
+    #[test]
+    fn queue_snapshot_round_trip_position_update_and_defensive_loading() {
+        let store = SqliteMetadataStore::open_in_memory().expect("in-memory store");
+        assert!(store.load_queue_snapshot().unwrap().is_none());
+
+        let t1 = make_track(ProviderId::YouTube, "q1", "First");
+        let t2 = make_track(ProviderId::Qobuz, "q2", "Second");
+        let t3 = make_track(ProviderId::Tidal, "q3", "Third");
+        let queue = AudioQueue {
+            items: vec![t1.clone(), t2.clone(), t3.clone()],
+            current_index: Some(1),
+            repeat_mode: RepeatMode::All,
+            shuffle_enabled: true,
+            shuffle_order: vec![2, 0, 1],
+        };
+
+        store.save_queue_snapshot(&queue, 42_000, 1_000).unwrap();
+        let loaded = store
+            .load_queue_snapshot()
+            .unwrap()
+            .expect("snapshot should exist");
+        assert_eq!(loaded.queue, queue);
+        assert_eq!(loaded.position_ms, 42_000);
+        assert_eq!(loaded.updated_at_epoch_ms, 1_000);
+
+        // Scalar position update preserves queue payload.
+        store.update_queue_position_ms(55_500, 2_000).unwrap();
+        let updated = store
+            .load_queue_snapshot()
+            .unwrap()
+            .expect("updated snapshot");
+        assert_eq!(updated.queue, queue);
+        assert_eq!(updated.position_ms, 55_500);
+        assert_eq!(updated.updated_at_epoch_ms, 2_000);
+
+        // Cover RepeatMode::One and RepeatMode::Off plus None current_index.
+        let one_queue = AudioQueue {
+            items: vec![t1.clone()],
+            current_index: Some(0),
+            repeat_mode: RepeatMode::One,
+            shuffle_enabled: false,
+            shuffle_order: Vec::new(),
+        };
+        store
+            .save_queue_snapshot(&one_queue, 10_000, 3_000)
+            .unwrap();
+        assert_eq!(
+            store.load_queue_snapshot().unwrap().unwrap().queue,
+            one_queue
+        );
+
+        let off_queue = AudioQueue {
+            items: Vec::new(),
+            current_index: None,
+            repeat_mode: RepeatMode::Off,
+            shuffle_enabled: false,
+            shuffle_order: Vec::new(),
+        };
+        store.save_queue_snapshot(&off_queue, 0, 4_000).unwrap();
+        assert_eq!(
+            store.load_queue_snapshot().unwrap().unwrap().queue,
+            off_queue
+        );
+
+        // Out-of-bounds current_index, mismatched shuffle_order, and unknown repeat_mode normalize safely.
+        {
+            let conn = store.lock_conn("seed_defensive_queue").unwrap();
+            conn.execute(
+                "UPDATE queue_state
+                 SET queue_json = ?1, current_index = 99, position_ms = 500, updated_at_epoch_ms = 5000
+                 WHERE singleton_id = 1",
+                params![
+                    r#"{"items":[{"provider":"youtube","external_id":"a","title":"A","artist":"Art","album":null,"duration_ms":1000,"artwork_url":null,"explicit":false},{"provider":"local_file","external_id":"b","title":"B","artist":"Art","album":null,"duration_ms":1000,"artwork_url":null,"explicit":true}],"repeat_mode":"weird","shuffle_enabled":true,"shuffle_order":[0]}"#
+                ],
+            )
+            .unwrap();
+        }
+        let sanitized = store.load_queue_snapshot().unwrap().unwrap();
+        assert_eq!(sanitized.queue.items.len(), 2);
+        assert_eq!(sanitized.queue.current_index, None);
+        assert_eq!(sanitized.queue.repeat_mode, RepeatMode::Off);
+        assert!(!sanitized.queue.shuffle_enabled);
+        assert!(sanitized.queue.shuffle_order.is_empty());
+
+        // Unknown provider inside TrackDto fails with StorageFailure.
+        {
+            let conn = store.lock_conn("seed_bad_queue_provider").unwrap();
+            conn.execute(
+                "UPDATE queue_state SET queue_json = ?1 WHERE singleton_id = 1",
+                params![
+                    r#"{"items":[{"provider":"unknown","external_id":"a","title":"A","artist":"Art","album":null,"duration_ms":1000,"artwork_url":null,"explicit":false}],"repeat_mode":"off","shuffle_enabled":false,"shuffle_order":[]}"#
+                ],
+            )
+            .unwrap();
+        }
+        assert!(matches!(
+            store.load_queue_snapshot(),
+            Err(PlaybackError::StorageFailure { .. })
+        ));
+
+        // Corrupt JSON fails with StorageFailure.
+        {
+            let conn = store.lock_conn("seed_corrupt_queue_json").unwrap();
+            conn.execute(
+                "UPDATE queue_state SET queue_json = '{bad' WHERE singleton_id = 1",
+                [],
+            )
+            .unwrap();
+        }
+        assert!(matches!(
+            store.load_queue_snapshot(),
+            Err(PlaybackError::StorageFailure { .. })
+        ));
+    }
+
+    #[test]
+    fn downloads_crud_lru_ordering_most_played_and_invalid_rows() {
+        let store = SqliteMetadataStore::open_in_memory().expect("in-memory store");
+        let t_manual = make_track(ProviderId::YouTube, "dl-manual", "Manual Song");
+        let t_auto_old = make_track(ProviderId::Qobuz, "dl-auto-old", "Auto Old");
+        let t_auto_tie = make_track(ProviderId::Tidal, "dl-auto-tie", "Auto Tie");
+        let t_downloading = make_track(ProviderId::YouTube, "dl-progress", "In Progress");
+        let t_failed = make_track(ProviderId::LocalFile, "dl-failed", "Failed");
+        let t_available = make_track(ProviderId::YouTube, "dl-avail", "Available");
+
+        assert!(store.get_download(&t_manual.id).unwrap().is_none());
+        assert!(store.list_downloads().unwrap().is_empty());
+        assert!(store.list_auto_downloads_lru().unwrap().is_empty());
+        assert!(store.delete_download(&t_manual.id).unwrap().is_none());
+
+        let manual_info = DownloadedTrackInfo {
+            track: t_manual.clone(),
+            status: DownloadStatus::Downloaded,
+            progress_percent: 150, // clamped to 100
+            file_path: Some("/tmp/manual.m4a".to_string()),
+            size_bytes: 4_000,
+            is_auto_download: false,
+            downloaded_at_epoch_ms: 5_000,
+            last_played_at_epoch_ms: 100,
+        };
+        let auto_old_info = DownloadedTrackInfo {
+            track: t_auto_old.clone(),
+            status: DownloadStatus::Downloaded,
+            progress_percent: 100,
+            file_path: Some("/tmp/auto_old.m4a".to_string()),
+            size_bytes: 2_000,
+            is_auto_download: true,
+            downloaded_at_epoch_ms: 1_000,
+            last_played_at_epoch_ms: 500,
+        };
+        let auto_tie_info = DownloadedTrackInfo {
+            track: t_auto_tie.clone(),
+            status: DownloadStatus::Downloaded,
+            progress_percent: 100,
+            file_path: None,
+            size_bytes: 3_000,
+            is_auto_download: true,
+            downloaded_at_epoch_ms: 2_000,
+            last_played_at_epoch_ms: 500,
+        };
+        let downloading_info = DownloadedTrackInfo {
+            track: t_downloading.clone(),
+            status: DownloadStatus::Downloading,
+            progress_percent: 45,
+            file_path: None,
+            size_bytes: 500,
+            is_auto_download: true,
+            downloaded_at_epoch_ms: 3_000,
+            last_played_at_epoch_ms: 0,
+        };
+        let failed_info = DownloadedTrackInfo {
+            track: t_failed.clone(),
+            status: DownloadStatus::Failed,
+            progress_percent: 0,
+            file_path: None,
+            size_bytes: 0,
+            is_auto_download: false,
+            downloaded_at_epoch_ms: 4_000,
+            last_played_at_epoch_ms: 0,
+        };
+        let available_info = DownloadedTrackInfo {
+            track: t_available.clone(),
+            status: DownloadStatus::Available,
+            progress_percent: 0,
+            file_path: None,
+            size_bytes: 0,
+            is_auto_download: false,
+            downloaded_at_epoch_ms: 500,
+            last_played_at_epoch_ms: 0,
+        };
+
+        for info in [
+            &manual_info,
+            &auto_old_info,
+            &auto_tie_info,
+            &downloading_info,
+            &failed_info,
+            &available_info,
+        ] {
+            store.upsert_download(info).unwrap();
+        }
+
+        // get_download verifies progress clamping to 100.
+        let fetched = store
+            .get_download(&t_manual.id)
+            .unwrap()
+            .expect("manual download");
+        assert_eq!(fetched.progress_percent, 100);
+        assert_eq!(fetched.status, DownloadStatus::Downloaded);
+        assert_eq!(fetched.file_path.as_deref(), Some("/tmp/manual.m4a"));
+
+        // Upsert updates existing row on conflict.
+        let mut updated_downloading = downloading_info.clone();
+        updated_downloading.progress_percent = 80;
+        store.upsert_download(&updated_downloading).unwrap();
+        assert_eq!(
+            store
+                .get_download(&t_downloading.id)
+                .unwrap()
+                .unwrap()
+                .progress_percent,
+            80
+        );
+
+        // list_downloads orders by downloaded_at_epoch_ms DESC.
+        let all_downloads = store.list_downloads().unwrap();
+        assert_eq!(all_downloads.len(), 6);
+        assert_eq!(all_downloads[0].track.id, t_manual.id);
+        assert_eq!(all_downloads[5].track.id, t_available.id);
+        assert_eq!(all_downloads[1].status, DownloadStatus::Failed);
+        assert_eq!(all_downloads[2].status, DownloadStatus::Downloading);
+        assert_eq!(all_downloads[5].status, DownloadStatus::Available);
+
+        // list_auto_downloads_lru includes only is_auto_download=1 AND status='downloaded',
+        // ordered by last_played_at_epoch_ms ASC, downloaded_at_epoch_ms ASC.
+        let lru_before = store.list_auto_downloads_lru().unwrap();
+        assert_eq!(lru_before.len(), 2);
+        assert_eq!(lru_before[0].track.id, t_auto_old.id);
+        assert_eq!(lru_before[1].track.id, t_auto_tie.id);
+
+        // Touching t_auto_old flips the LRU order.
+        store
+            .touch_download_last_played(&t_auto_old.id, 9_000)
+            .unwrap();
+        let lru_after = store.list_auto_downloads_lru().unwrap();
+        assert_eq!(lru_after[0].track.id, t_auto_tie.id);
+        assert_eq!(lru_after[1].track.id, t_auto_old.id);
+        assert_eq!(lru_after[1].last_played_at_epoch_ms, 9_000);
+
+        // delete_download returns file_path when present and None when absent.
+        assert_eq!(
+            store.delete_download(&t_manual.id).unwrap().as_deref(),
+            Some("/tmp/manual.m4a")
+        );
+        assert!(store.get_download(&t_manual.id).unwrap().is_none());
+        assert_eq!(store.delete_download(&t_auto_tie.id).unwrap(), None);
+        assert!(store.get_download(&t_auto_tie.id).unwrap().is_none());
+
+        // list_most_played_tracks: limit=0 returns empty; otherwise play_count DESC, latest DESC.
+        assert!(store.list_most_played_tracks(0).unwrap().is_empty());
+        store.record_playback(&t_manual, 100).unwrap();
+        store.record_playback(&t_manual, 200).unwrap();
+        store.record_playback(&t_auto_old, 150).unwrap();
+        store.record_playback(&t_auto_old, 350).unwrap();
+        store.record_playback(&t_auto_tie, 500).unwrap();
+        let top_two = store.list_most_played_tracks(2).unwrap();
+        assert_eq!(
+            top_two,
+            vec![(t_auto_old.clone(), 2), (t_manual.clone(), 2)]
+        );
+        let top_all = store.list_most_played_tracks(10).unwrap();
+        assert_eq!(top_all.len(), 3);
+        assert_eq!(top_all[2], (t_auto_tie.clone(), 1));
+
+        // Unknown status falls back to Available; negative numeric columns fail with StorageFailure.
+        {
+            let conn = store.lock_conn("seed_weird_download").unwrap();
+            conn.execute(
+                "UPDATE downloads SET status = 'mystery' WHERE provider = 'youtube' AND external_id = 'dl-avail'",
+                [],
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            store.get_download(&t_available.id).unwrap().unwrap().status,
+            DownloadStatus::Available
+        );
+        {
+            let conn = store.lock_conn("seed_negative_size").unwrap();
+            conn.execute(
+                "UPDATE downloads SET size_bytes = -1 WHERE provider = 'youtube' AND external_id = 'dl-avail'",
+                [],
+            )
+            .unwrap();
+        }
+        assert!(matches!(
+            store.get_download(&t_available.id),
+            Err(PlaybackError::StorageFailure { .. })
+        ));
+    }
+
+    #[test]
+    fn storage_stats_and_scoped_clear_cache_cover_all_scopes() {
+        let temp = TempDbFile::new("stats_and_clear_cache");
+        let file_store = SqliteMetadataStore::open_file(&temp.path).expect("file store");
+        let mem_store = SqliteMetadataStore::open_in_memory().expect("in-memory store");
+
+        // Miss on home_feed_cache returns Ok(None).
+        assert!(mem_store
+            .load_home_feed_cache("missing-key", 1_000)
+            .unwrap()
+            .is_none());
+
+        // Overflow on u64 -> i64 maps cleanly to StorageFailure.
+        let t1 = make_track(ProviderId::YouTube, "st-1", "One");
+        let t2 = make_track(ProviderId::Qobuz, "st-2", "Two");
+        let t3 = make_track(ProviderId::Tidal, "st-3", "Three");
+        assert!(matches!(
+            mem_store.add_favorite(&t1, u64::MAX),
+            Err(PlaybackError::StorageFailure { .. })
+        ));
+
+        let populate = |store: &SqliteMetadataStore| {
+            store
+                .save_lyrics_cache(&t1.id, LyricsSource::Lrclib, &[], 1_000)
+                .unwrap();
+            store
+                .save_canonical_lyrics_cache(
+                    "artist::one::35",
+                    &LyricsPayload {
+                        kind: LyricsKind::Plain,
+                        source: LyricsSource::Lrclib,
+                        lines: Vec::new(),
+                    },
+                    1_000,
+                )
+                .unwrap();
+            store
+                .save_artwork_cache("artist::one::35", Some("https://cdn.test/a.jpg"), 1_000)
+                .unwrap();
+            store
+                .save_home_feed_cache("home:v1:PE", "{}", 1_000, 60_000)
+                .unwrap();
+            store
+                .upsert_download(&DownloadedTrackInfo {
+                    track: t1.clone(),
+                    status: DownloadStatus::Downloaded,
+                    progress_percent: 100,
+                    file_path: Some("/tmp/1.m4a".to_string()),
+                    size_bytes: 1_000,
+                    is_auto_download: false,
+                    downloaded_at_epoch_ms: 1_000,
+                    last_played_at_epoch_ms: 1_000,
+                })
+                .unwrap();
+            store
+                .upsert_download(&DownloadedTrackInfo {
+                    track: t2.clone(),
+                    status: DownloadStatus::Downloaded,
+                    progress_percent: 100,
+                    file_path: Some("/tmp/2.m4a".to_string()),
+                    size_bytes: 2_500,
+                    is_auto_download: true,
+                    downloaded_at_epoch_ms: 2_000,
+                    last_played_at_epoch_ms: 2_000,
+                })
+                .unwrap();
+            store
+                .upsert_download(&DownloadedTrackInfo {
+                    track: t3.clone(),
+                    status: DownloadStatus::Downloading,
+                    progress_percent: 50,
+                    file_path: None,
+                    size_bytes: 999,
+                    is_auto_download: true,
+                    downloaded_at_epoch_ms: 3_000,
+                    last_played_at_epoch_ms: 0,
+                })
+                .unwrap();
+        };
+
+        populate(&file_store);
+        populate(&mem_store);
+
+        let file_stats = file_store.get_storage_stats().unwrap();
+        assert_eq!(file_stats.lyrics_entries, 2);
+        assert_eq!(file_stats.artwork_entries, 1);
+        assert_eq!(file_stats.home_feed_entries, 1);
+        assert_eq!(file_stats.downloaded_tracks, 2);
+        assert_eq!(file_stats.downloads_bytes, 3_500);
+        assert!(file_stats.database_bytes > 0);
+
+        let mem_stats = mem_store.get_storage_stats().unwrap();
+        assert_eq!(mem_stats.database_bytes, 0);
+        assert_eq!(mem_stats.downloaded_tracks, 2);
+        assert_eq!(mem_stats.downloads_bytes, 3_500);
+
+        // StreamUrls is in-memory only -> 0 rows deleted in SQLite.
+        assert_eq!(
+            mem_store.clear_cache(CacheClearScope::StreamUrls).unwrap(),
+            0
+        );
+        assert_eq!(mem_store.clear_cache(CacheClearScope::Lyrics).unwrap(), 2);
+        assert_eq!(mem_store.clear_cache(CacheClearScope::Artwork).unwrap(), 1);
+        assert_eq!(mem_store.clear_cache(CacheClearScope::HomeFeed).unwrap(), 1);
+        assert_eq!(
+            mem_store.clear_cache(CacheClearScope::Downloads).unwrap(),
+            3
+        );
+
+        let empty_stats = mem_store.get_storage_stats().unwrap();
+        assert_eq!(empty_stats.lyrics_entries, 0);
+        assert_eq!(empty_stats.artwork_entries, 0);
+        assert_eq!(empty_stats.home_feed_entries, 0);
+        assert_eq!(empty_stats.downloaded_tracks, 0);
+        assert_eq!(empty_stats.downloads_bytes, 0);
+
+        // CacheClearScope::All clears lyrics (v1+v2), artwork, and home_feed while keeping downloads.
+        populate(&mem_store);
+        assert_eq!(mem_store.clear_cache(CacheClearScope::All).unwrap(), 4);
+        let after_all = mem_store.get_storage_stats().unwrap();
+        assert_eq!(after_all.lyrics_entries, 0);
+        assert_eq!(after_all.artwork_entries, 0);
+        assert_eq!(after_all.home_feed_entries, 0);
+        assert_eq!(after_all.downloaded_tracks, 2);
     }
 }
