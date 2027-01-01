@@ -7,8 +7,10 @@ pub mod lrclib;
 pub mod lyrics_plus;
 pub mod netease;
 pub mod normalize;
+pub mod romanizer_local;
 pub mod translate;
 pub mod unison;
+pub mod youtube_transcript;
 
 use crate::domain::{LyricsKind, LyricsLine, LyricsPayload, LyricsSource, PlaybackError, Track};
 
@@ -34,12 +36,17 @@ pub use normalize::{
     normalize_title, normalize_title_for_enhanced_search, normalize_title_for_lyrics,
     normalize_title_for_lyrics_with_artist, DURATION_TOLERANCE_MS,
 };
+pub use romanizer_local::{
+    contains_kanji_or_hanzi, romanize_line_local, romanize_lines_local, LocalRomanizationOutcome,
+};
 pub use translate::{
-    has_non_latin_letters, hash_lyrics_lines, LyricsTranslator, DEFAULT_TRANSLATE_TIMEOUT_MS,
-    GOOGLE_TRANSLATE_CLIENTS5_URL, GOOGLE_TRANSLATE_GTX_URL, PUA_LINE_DELIMITER,
-    UNISON_TRANSLATE_URL,
+    detect_script_source_lang, has_non_latin_letters, hash_lyrics_lines, is_skippable_lyric_line,
+    LyricsTranslator, DEFAULT_CHUNK_MAX_ENCODED_BYTES, DEFAULT_CHUNK_MAX_LINES,
+    DEFAULT_TRANSLATE_TIMEOUT_MS, GOOGLE_TRANSLATE_CLIENTS5_URL, GOOGLE_TRANSLATE_GTX_URL,
+    PUA_LINE_DELIMITER, UNISON_TRANSLATE_URL,
 };
 pub use unison::{UnisonLyricsProvider, UNISON_BASE_URL};
+pub use youtube_transcript::{parse_json3_transcript, YouTubeTranscriptProvider};
 
 /// Contract for fetching synchronized or plain lyrics for a canonical `Track`.
 pub trait LyricsProvider: Send + Sync {

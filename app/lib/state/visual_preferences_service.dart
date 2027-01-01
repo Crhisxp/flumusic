@@ -55,6 +55,33 @@ enum AppThemeMode {
 /// Empty string means follow the device system language for lyrics translation.
 const String kSystemLyricsTranslationLang = '';
 
+/// Display mode for romanized lyrics inside `SyncedLyricsScreen`:
+/// - [stacked]: Shows original lyric line with romanization underneath.
+/// - [romanizedOnly]: Replaces the main synchronized line with the romanized
+///   text for direct singing while preserving active-line synchronization.
+enum LyricsRomanizationDisplayMode {
+  stacked('stacked', 'Original + Romanizado'),
+  romanizedOnly('romanized_only', 'Solo Romanizado');
+
+  const LyricsRomanizationDisplayMode(this.storageKey, this.label);
+
+  final String storageKey;
+  final String label;
+
+  static LyricsRomanizationDisplayMode fromStorageKey(Object? raw) {
+    if (raw is String) {
+      switch (raw) {
+        case 'romanized_only':
+        case 'romanizedOnly':
+          return LyricsRomanizationDisplayMode.romanizedOnly;
+        case 'stacked':
+          return LyricsRomanizationDisplayMode.stacked;
+      }
+    }
+    return LyricsRomanizationDisplayMode.stacked;
+  }
+}
+
 /// Curated target languages for lyrics translation.
 const List<({String code, String label})> kFlumusicLyricsTranslationLanguages =
     <({String code, String label})>[
@@ -81,8 +108,8 @@ String lyricsTranslationLangLabel(String code) {
   return code.isEmpty ? 'Seguir idioma del sistema' : code.toUpperCase();
 }
 
-/// Default ISO-3166-1 alpha-2 country code for Home recommendations.
-const String kDefaultRecommendationCountryCode = 'PE';
+/// Default content region code (`'ZZ'` = Global discovery & charts).
+const String kDefaultRecommendationCountryCode = 'ZZ';
 
 /// Two-mode visual surface style selectable in Settings:
 /// - [liquidGlass]: Apple Music / iOS 26-inspired Liquid Glass applied strictly
@@ -153,23 +180,33 @@ enum PlayerBackgroundStyle {
   }
 }
 
-/// Supported recommendation regions displayed in Settings → Cuenta y Región.
+/// Supported content regions displayed in Settings → Fuentes y Cuenta.
 const List<({String code, String label})> kFlumusicRecommendationRegions =
     <({String code, String label})>[
+  (code: 'ZZ', label: 'Global'),
   (code: 'PE', label: 'Perú'),
+  (code: 'JP', label: 'Japón'),
+  (code: 'KR', label: 'Corea del Sur'),
+  (code: 'US', label: 'Estados Unidos'),
   (code: 'MX', label: 'México'),
-  (code: 'CO', label: 'Colombia'),
-  (code: 'AR', label: 'Argentina'),
-  (code: 'CL', label: 'Chile'),
   (code: 'ES', label: 'España'),
-  (code: 'US', label: 'EE. UU.'),
+  (code: 'AR', label: 'Argentina'),
+  (code: 'CO', label: 'Colombia'),
+  (code: 'CL', label: 'Chile'),
+  (code: 'GB', label: 'Reino Unido'),
+  (code: 'BR', label: 'Brasil'),
+  (code: 'FR', label: 'Francia'),
+  (code: 'DE', label: 'Alemania'),
 ];
 
-/// Normalizes an arbitrary region code to a 2-letter uppercase ISO country code,
-/// defaulting to [kDefaultRecommendationCountryCode] (`'PE'`).
+/// Normalizes an arbitrary region code to `'ZZ'` (Global) or a 2-letter
+/// uppercase ISO country code, defaulting to [kDefaultRecommendationCountryCode] (`'ZZ'`).
 String normalizeRecommendationCountryCode(Object? raw) {
   if (raw is String) {
     final String upper = raw.trim().toUpperCase();
+    if (upper == 'GLOBAL' || upper == 'ZZ') {
+      return kDefaultRecommendationCountryCode;
+    }
     if (upper.length == 2 && RegExp(r'^[A-Z]{2}$').hasMatch(upper)) {
       return upper;
     }
@@ -195,6 +232,8 @@ class VisualPreferencesService extends ChangeNotifier {
     bool initialAutoRomanizeLyrics = false,
     bool initialAutoTranslateLyrics = false,
     String initialLyricsTranslationLang = kSystemLyricsTranslationLang,
+    LyricsRomanizationDisplayMode initialLyricsRomanizationDisplayMode =
+        LyricsRomanizationDisplayMode.stacked,
   })  : _baseDirectory = storageDirectory,
         _visualStyle = initialVisualStyle,
         _playerBackgroundStyle = initialPlayerBackgroundStyle ??
@@ -209,7 +248,8 @@ class VisualPreferencesService extends ChangeNotifier {
         _accentColorArgb = initialAccentColorArgb,
         _autoRomanizeLyrics = initialAutoRomanizeLyrics,
         _autoTranslateLyrics = initialAutoTranslateLyrics,
-        _lyricsTranslationLang = initialLyricsTranslationLang.trim();
+        _lyricsTranslationLang = initialLyricsTranslationLang.trim(),
+        _lyricsRomanizationDisplayMode = initialLyricsRomanizationDisplayMode;
 
   Directory? _baseDirectory;
   FlumusicVisualStyle _visualStyle;
@@ -223,6 +263,7 @@ class VisualPreferencesService extends ChangeNotifier {
   bool _autoRomanizeLyrics;
   bool _autoTranslateLyrics;
   String _lyricsTranslationLang;
+  LyricsRomanizationDisplayMode _lyricsRomanizationDisplayMode;
   bool _disposed = false;
 
   FlumusicVisualStyle get visualStyle => _visualStyle;
@@ -238,6 +279,8 @@ class VisualPreferencesService extends ChangeNotifier {
   bool get autoRomanizeLyrics => _autoRomanizeLyrics;
   bool get autoTranslateLyrics => _autoTranslateLyrics;
   String get lyricsTranslationLang => _lyricsTranslationLang;
+  LyricsRomanizationDisplayMode get lyricsRomanizationDisplayMode =>
+      _lyricsRomanizationDisplayMode;
 
   File? get _prefsFile {
     final Directory? base = _baseDirectory;
@@ -308,6 +351,11 @@ class VisualPreferencesService extends ChangeNotifier {
         final Object? rawTrLang = decoded['lyricsTranslationLang'];
         if (rawTrLang is String) {
           _lyricsTranslationLang = rawTrLang.trim();
+        }
+        final Object? rawRomMode = decoded['lyricsRomanizationDisplayMode'];
+        if (rawRomMode is String) {
+          _lyricsRomanizationDisplayMode =
+              LyricsRomanizationDisplayMode.fromStorageKey(rawRomMode);
         }
       }
     } catch (error) {
@@ -425,6 +473,17 @@ class VisualPreferencesService extends ChangeNotifier {
     _safeNotify();
   }
 
+  Future<void> setLyricsRomanizationDisplayMode(
+    LyricsRomanizationDisplayMode mode,
+  ) async {
+    if (_lyricsRomanizationDisplayMode == mode) {
+      return;
+    }
+    _lyricsRomanizationDisplayMode = mode;
+    _persistBestEffort();
+    _safeNotify();
+  }
+
   void _persistBestEffort() {
     final File? file = _prefsFile;
     if (file == null) {
@@ -445,6 +504,8 @@ class VisualPreferencesService extends ChangeNotifier {
         'autoRomanizeLyrics': _autoRomanizeLyrics,
         'autoTranslateLyrics': _autoTranslateLyrics,
         'lyricsTranslationLang': _lyricsTranslationLang,
+        'lyricsRomanizationDisplayMode':
+            _lyricsRomanizationDisplayMode.storageKey,
       };
       file.writeAsStringSync(jsonEncode(payload), flush: true);
     } catch (error) {

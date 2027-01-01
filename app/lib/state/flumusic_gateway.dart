@@ -17,6 +17,7 @@ abstract class FlumusicGateway {
     required String title,
     required String artist,
     required BigInt durationSecs,
+    String? album,
   });
 
   Future<int> getLyricsOffsetMs();
@@ -263,12 +264,14 @@ class RustFlumusicGateway implements FlumusicGateway {
     required String title,
     required String artist,
     required BigInt durationSecs,
+    String? album,
   }) =>
       rust_api.fetchLyrics(
         trackId: trackId,
         title: title,
         artist: artist,
         durationSecs: durationSecs,
+        album: album,
       );
 
   @override

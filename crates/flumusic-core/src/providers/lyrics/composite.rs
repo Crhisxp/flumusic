@@ -14,6 +14,7 @@ pub struct CompositeLyricsProvider {
     waves: Vec<Vec<Arc<dyn LyricsProvider>>>,
     cache: Arc<dyn MetadataSyncProvider>,
     clock: Arc<dyn Fn() -> u64 + Send + Sync>,
+    prefer_word_by_word: bool,
 }
 
 impl CompositeLyricsProvider {
@@ -53,7 +54,15 @@ impl CompositeLyricsProvider {
             waves,
             cache,
             clock,
+            prefer_word_by_word: true,
         }
+    }
+
+    /// Configures whether the cascade continues probing subsequent waves for `Enhanced`
+    /// (word-by-word) lyrics even after an earlier wave returns `Synced` (line-by-line).
+    pub fn with_prefer_word_by_word(mut self, prefer: bool) -> Self {
+        self.prefer_word_by_word = prefer;
+        self
     }
 }
 
@@ -267,10 +276,14 @@ impl LyricsProvider for CompositeLyricsProvider {
                 }
             }
 
-            if best_payload
-                .as_ref()
-                .is_some_and(|payload| payload.kind == LyricsKind::Enhanced)
-            {
+            let satisfied = best_payload.as_ref().is_some_and(|payload| {
+                if self.prefer_word_by_word {
+                    payload.kind == LyricsKind::Enhanced
+                } else {
+                    matches!(payload.kind, LyricsKind::Enhanced | LyricsKind::Synced)
+                }
+            });
+            if satisfied {
                 break;
             }
             if best_payload.is_none() {
@@ -1369,5 +1382,71 @@ mod tests {
         assert_eq!(res_w3.source, LyricsSource::Lrclib);
         assert_eq!(res_w3.lines[0].text, "LRCLIB last resort");
         assert_eq!(lrclib_fallback.call_count(), 1);
+    }
+
+    #[test]
+    fn prefer_word_by_word_controls_whether_synced_short_circuits_or_upgrades_to_enhanced() {
+        use crate::domain::LyricsWord;
+
+        let track = sample_track();
+        let synced_payload = LyricsPayload {
+            kind: LyricsKind::Synced,
+            source: LyricsSource::Lrclib,
+            lines: sample_lines("Line synced first"),
+        };
+        let enhanced_payload = LyricsPayload {
+            kind: LyricsKind::Enhanced,
+            source: LyricsSource::Embedded,
+            lines: vec![LyricsLine {
+                start_ms: 1_000,
+                end_ms: Some(2_000),
+                text: "Karaoke upgrade".to_string(),
+                words: Some(vec![LyricsWord {
+                    start_ms: 1_000,
+                    end_ms: 2_000,
+                    text: "Karaoke upgrade".to_string(),
+                }]),
+            }],
+        };
+
+        // 1. prefer_word_by_word = true: does NOT stop on Wave 1 Synced, upgrades to Wave 2 Enhanced
+        let w1_true = Arc::new(StubLyricsProvider::named_payload(
+            "LRCLIB",
+            Ok(synced_payload.clone()),
+        ));
+        let w2_true = Arc::new(StubLyricsProvider::named_payload(
+            "BetterLyrics",
+            Ok(enhanced_payload.clone()),
+        ));
+        let comp_true = CompositeLyricsProvider::new_parallel_waves(
+            vec![vec![w1_true.clone()], vec![w2_true.clone()]],
+            Arc::new(SqliteMetadataStore::open_in_memory().unwrap()),
+        )
+        .with_prefer_word_by_word(true);
+        let res_true = comp_true.fetch_lyrics_payload(&track).unwrap();
+        assert_eq!(res_true.kind, LyricsKind::Enhanced);
+        assert_eq!(res_true.lines[0].text, "Karaoke upgrade");
+        assert_eq!(w1_true.call_count(), 1);
+        assert_eq!(w2_true.call_count(), 1);
+
+        // 2. prefer_word_by_word = false: respects strict order and short-circuits on Wave 1 Synced
+        let w1_false = Arc::new(StubLyricsProvider::named_payload(
+            "LRCLIB",
+            Ok(synced_payload),
+        ));
+        let w2_false = Arc::new(StubLyricsProvider::named_payload(
+            "BetterLyrics",
+            Ok(enhanced_payload),
+        ));
+        let comp_false = CompositeLyricsProvider::new_parallel_waves(
+            vec![vec![w1_false.clone()], vec![w2_false.clone()]],
+            Arc::new(SqliteMetadataStore::open_in_memory().unwrap()),
+        )
+        .with_prefer_word_by_word(false);
+        let res_false = comp_false.fetch_lyrics_payload(&track).unwrap();
+        assert_eq!(res_false.kind, LyricsKind::Synced);
+        assert_eq!(res_false.lines[0].text, "Line synced first");
+        assert_eq!(w1_false.call_count(), 1);
+        assert_eq!(w2_false.call_count(), 0);
     }
 }

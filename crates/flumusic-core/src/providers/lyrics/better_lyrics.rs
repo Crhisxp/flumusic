@@ -9,7 +9,8 @@ use crate::providers::youtube::resilience::parse_retry_after_ms;
 use super::lrc::{parse_ttml_lyrics, timestamps_fit_duration};
 use super::lrclib::{percent_encode, LRCLIB_USER_AGENT};
 use super::normalize::{
-    fallback_non_empty, normalize_artist_for_lyrics, normalize_title_for_lyrics_with_artist,
+    fallback_non_empty, normalize_artist_for_enhanced_search, normalize_artist_for_lyrics,
+    normalize_title_for_enhanced_search, normalize_title_for_lyrics_with_artist,
 };
 use super::{LyricsProvider, DEFAULT_LYRICS_PROVIDER_TIMEOUT_MS};
 
@@ -51,7 +52,13 @@ impl BetterLyricsProvider {
             )
     }
 
-    fn build_get_lyrics_url(&self, track: &Track, title: &str, artist: &str) -> String {
+    fn build_get_lyrics_url(
+        &self,
+        track: &Track,
+        title: &str,
+        artist: &str,
+        include_album: bool,
+    ) -> String {
         let duration_secs = (track.duration_ms as f64 / 1000.0).round() as u64;
         let mut url = format!(
             "{}/getLyrics?s={}&a={}&d={duration_secs}",
@@ -60,15 +67,36 @@ impl BetterLyricsProvider {
             percent_encode(artist),
         );
 
-        if let Some(album) = track.album.as_deref() {
-            let trimmed = album.trim();
-            if !trimmed.is_empty() {
-                url.push_str("&al=");
-                url.push_str(&percent_encode(trimmed));
+        if include_album {
+            if let Some(album) = track.album.as_deref() {
+                let trimmed = album.trim();
+                if !trimmed.is_empty() {
+                    url.push_str("&al=");
+                    url.push_str(&percent_encode(trimmed));
+                }
             }
         }
 
         url
+    }
+
+    fn query_once(
+        &self,
+        track: &Track,
+        title: &str,
+        artist: &str,
+        include_album: bool,
+    ) -> Result<LyricsPayload, PlaybackError> {
+        let url = self.build_get_lyrics_url(track, title, artist, include_album);
+        let response = self.http.get(&self.build_request(url))?;
+
+        match response.status {
+            429 => Err(Self::rate_limited_error(track, &response)),
+            204 | 404 => Ok(empty_lyrics_payload()),
+            200 => Ok(parse_better_lyrics_body(&response.body, track.duration_ms)),
+            status if status >= 500 => Err(Self::network_error(format!("returned HTTP {status}"))),
+            _ => Ok(empty_lyrics_payload()),
+        }
     }
 
     fn rate_limited_error(track: &Track, response: &HttpResponse) -> PlaybackError {
@@ -117,16 +145,22 @@ impl LyricsProvider for BetterLyricsProvider {
             return Ok(empty_lyrics_payload());
         }
 
-        let url = self.build_get_lyrics_url(track, &title, &artist);
-        let response = self.http.get(&self.build_request(url))?;
-
-        match response.status {
-            429 => Err(Self::rate_limited_error(track, &response)),
-            204 | 404 => Ok(empty_lyrics_payload()),
-            200 => Ok(parse_better_lyrics_body(&response.body, track.duration_ms)),
-            status if status >= 500 => Err(Self::network_error(format!("returned HTTP {status}"))),
-            _ => Ok(empty_lyrics_payload()),
+        let first = self.query_once(track, &title, &artist, true)?;
+        if first.kind != LyricsKind::None {
+            return Ok(first);
         }
+
+        let primary_artist = fallback_non_empty(
+            &normalize_artist_for_enhanced_search(&track.artist),
+            &artist,
+        );
+        let enhanced_title =
+            fallback_non_empty(&normalize_title_for_enhanced_search(&title), &title);
+        if primary_artist != artist || enhanced_title != title {
+            return self.query_once(track, &enhanced_title, &primary_artist, false);
+        }
+
+        Ok(first)
     }
 }
 
@@ -427,5 +461,35 @@ mod tests {
             LyricsKind::None
         );
         assert!(http_unused.recorded_requests().is_empty());
+    }
+
+    #[test]
+    fn retries_with_primary_artist_on_collab_track_when_full_artist_returns_404() {
+        let ttml = r#"<tt><body><p begin="4s" end="7s"><span begin="4s" end="5s">Smile</span> <span begin="5s" end="7s">again</span></p></body></tt>"#;
+        let http = Arc::new(MockHttpClient::with_responses(vec![
+            status_response(404, vec![]),
+            ok_response(&serde_json::json!({ "ttml": ttml }).to_string()),
+        ]));
+        let provider = BetterLyricsProvider::new(http.clone());
+        let collab = Track {
+            title: "Smile (con Carolina Liar)".to_string(),
+            artist: "Martin Garrix & Carolina Liar".to_string(),
+            album: Some("Smile".to_string()),
+            duration_ms: 196_000,
+            ..sample_track()
+        };
+
+        let payload = provider.fetch_lyrics_payload(&collab).unwrap();
+        assert_eq!(payload.kind, LyricsKind::Enhanced);
+        assert_eq!(payload.lines[0].text, "Smile again");
+
+        let reqs = http.recorded_requests();
+        assert_eq!(reqs.len(), 2);
+        assert!(reqs[0]
+            .url
+            .contains("a=Martin%20Garrix%20%26%20Carolina%20Liar"));
+        assert!(reqs[0].url.contains("&al=Smile"));
+        assert!(reqs[1].url.contains("s=Smile&a=Martin%20Garrix&d=196"));
+        assert!(!reqs[1].url.contains("&al="));
     }
 }

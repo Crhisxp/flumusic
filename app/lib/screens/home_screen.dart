@@ -65,6 +65,7 @@ class HomeScreen extends StatelessWidget {
     this.playlists = const <Playlist>[],
     this.playlistArtworkUrls = const <String, List<String>>{},
     this.homeFeed,
+    this.musicGenres = const <MusicGenreCategory>[],
     this.errorTitle = 'Unable to load Home',
     this.errorMessage = 'Check your connection or local storage and try again.',
     this.errorCode,
@@ -72,6 +73,7 @@ class HomeScreen extends StatelessWidget {
     this.onOpenSettings,
     this.onOpenSearch,
     this.onMoodTap,
+    this.onGenreTap,
     this.onTrackTap,
     this.onTrackMenuTap,
     this.onPlayTracks,
@@ -90,6 +92,7 @@ class HomeScreen extends StatelessWidget {
   final List<Playlist> playlists;
   final Map<String, List<String>> playlistArtworkUrls;
   final HomeFeed? homeFeed;
+  final List<MusicGenreCategory> musicGenres;
   final String errorTitle;
   final String errorMessage;
   final String? errorCode;
@@ -97,6 +100,7 @@ class HomeScreen extends StatelessWidget {
   final VoidCallback? onOpenSettings;
   final VoidCallback? onOpenSearch;
   final ValueChanged<String>? onMoodTap;
+  final void Function(String label, {String? params})? onGenreTap;
   final ValueChanged<Track>? onTrackTap;
   final ValueChanged<Track>? onTrackMenuTap;
   final void Function(List<Track> tracks, int startIndex)? onPlayTracks;
@@ -173,9 +177,12 @@ class HomeScreen extends StatelessWidget {
           children: <Widget>[
             _HomeMoodsRow(
               isPowerSaveMode: isPowerSaveMode,
-              onMoodTap: (String mood) {
-                if (onMoodTap != null) {
-                  onMoodTap!(mood);
+              musicGenres: musicGenres,
+              onGenreTap: (String label, {String? params}) {
+                if (onGenreTap != null) {
+                  onGenreTap!(label, params: params);
+                } else if (onMoodTap != null) {
+                  onMoodTap!(label);
                 } else {
                   onOpenSearch?.call();
                 }
@@ -361,6 +368,7 @@ class _HomeHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final ColorScheme scheme = Theme.of(context).colorScheme;
     return Row(
       children: <Widget>[
         Expanded(
@@ -369,6 +377,7 @@ class _HomeHeader extends StatelessWidget {
             style: FlumusicTypography.headlineLg.copyWith(
               fontSize: 26.0,
               letterSpacing: -0.45,
+              color: scheme.onSurface,
             ),
           ),
         ),
@@ -381,7 +390,7 @@ class _HomeHeader extends StatelessWidget {
               icon: Icon(
                 CupertinoIcons.settings,
                 size: 22.0,
-                color: FlumusicColors.onSurface.withValues(alpha: 0.86),
+                color: scheme.onSurface.withValues(alpha: 0.86),
               ),
               tooltip: 'Settings',
               padding: EdgeInsets.zero,
@@ -414,10 +423,12 @@ class _QuickResumeCard extends StatelessWidget {
     final bool isNormal =
         FlumusicVisualStyleScope.of(context) == FlumusicVisualStyle.normal ||
             isPowerSaveMode;
+    final ColorScheme scheme = Theme.of(context).colorScheme;
+    final bool isLight = Theme.of(context).brightness == Brightness.light;
     final BorderRadius radius = FlumusicRadius.lgRadius;
     return Material(
-      color: FlumusicColors.surfaceContainerLow.withValues(
-        alpha: isNormal ? 0.94 : 0.68,
+      color: scheme.surfaceContainerLow.withValues(
+        alpha: isLight ? 0.96 : (isNormal ? 0.94 : 0.68),
       ),
       borderRadius: radius,
       clipBehavior: Clip.antiAlias,
@@ -442,13 +453,15 @@ class _QuickResumeCard extends StatelessWidget {
                     Text(
                       'Quick Resume',
                       style: FlumusicTypography.labelSm.copyWith(
-                        color: FlumusicColors.onSurfaceVariant,
+                        color: scheme.onSurfaceVariant,
                       ),
                     ),
                     const SizedBox(height: FlumusicSpacing.xs),
                     Text(
                       track.title,
-                      style: FlumusicTypography.titleMd,
+                      style: FlumusicTypography.titleMd.copyWith(
+                        color: scheme.onSurface,
+                      ),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
@@ -465,7 +478,9 @@ class _QuickResumeCard extends StatelessWidget {
                         Expanded(
                           child: Text(
                             track.artist,
-                            style: FlumusicTypography.bodySm,
+                            style: FlumusicTypography.bodySm.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                           ),
@@ -479,14 +494,14 @@ class _QuickResumeCard extends StatelessWidget {
               DecoratedBox(
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  color: FlumusicColors.onSurface.withValues(alpha: 0.12),
+                  color: scheme.onSurface.withValues(alpha: 0.12),
                 ),
-                child: const SizedBox(
+                child: SizedBox(
                   width: 36.0,
                   height: 36.0,
                   child: Icon(
                     CupertinoIcons.play_fill,
-                    color: FlumusicColors.onSurface,
+                    color: scheme.onSurface,
                     size: 16.0,
                   ),
                 ),
@@ -583,7 +598,9 @@ class _OfflineDownloadsShelf extends StatelessWidget {
                                 track.artist,
                                 style: FlumusicTypography.bodySm.copyWith(
                                   fontSize: 11.5,
-                                  color: FlumusicColors.onSurfaceVariant,
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onSurfaceVariant,
                                 ),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
@@ -819,7 +836,9 @@ class _RecentlyPlayedCompactRow extends StatelessWidget {
                               _subtitleForTrack(),
                               style: FlumusicTypography.bodySm.copyWith(
                                 fontSize: 12.0,
-                                color: FlumusicColors.onSurfaceVariant,
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .onSurfaceVariant,
                               ),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
@@ -1031,12 +1050,13 @@ class _ArtworkPlaceholder extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final ColorScheme scheme = Theme.of(context).colorScheme;
     return Container(
-      color: FlumusicColors.surfaceContainer,
+      color: scheme.surfaceContainer,
       alignment: Alignment.center,
       child: Icon(
         CupertinoIcons.music_note,
-        color: FlumusicColors.onSurfaceVariant,
+        color: scheme.onSurfaceVariant,
         size: iconSize,
       ),
     );
@@ -1046,17 +1066,60 @@ class _ArtworkPlaceholder extends StatelessWidget {
 class _HomeMoodsRow extends StatelessWidget {
   const _HomeMoodsRow({
     required this.isPowerSaveMode,
-    required this.onMoodTap,
+    required this.musicGenres,
+    required this.onGenreTap,
   });
 
   final bool isPowerSaveMode;
-  final ValueChanged<String> onMoodTap;
+  final List<MusicGenreCategory> musicGenres;
+  final void Function(String label, {String? params}) onGenreTap;
+
+  List<({String label, String? params})> _resolveChips() {
+    final List<({String label, String? params})> resolved =
+        <({String label, String? params})>[];
+    final Set<String> seen = <String>{};
+    for (final MusicGenreCategory genre in musicGenres) {
+      final String trimmed = genre.title.trim();
+      if (trimmed.isEmpty) {
+        continue;
+      }
+      final String dedupeKey = trimmed.toLowerCase();
+      if (!seen.add(dedupeKey)) {
+        continue;
+      }
+      final String trimmedParams = genre.params.trim();
+      resolved.add((
+        label: trimmed,
+        params: trimmedParams.isEmpty ? null : trimmedParams,
+      ));
+    }
+    if (resolved.isNotEmpty) {
+      return resolved;
+    }
+    return kHomeMoodChips
+        .map((String label) => (label: label, params: null))
+        .toList(growable: false);
+  }
 
   @override
   Widget build(BuildContext context) {
     final bool isNormal =
         FlumusicVisualStyleScope.of(context) == FlumusicVisualStyle.normal ||
             isPowerSaveMode;
+    final bool isLight = Theme.of(context).brightness == Brightness.light;
+    final Color headingColor = isLight
+        ? FlumusicLightColors.onSurfaceVariant
+        : FlumusicColors.onSurfaceVariant;
+    final Color chipFill = isLight
+        ? FlumusicLightColors.surfaceContainerLow.withValues(
+            alpha: isNormal ? 0.98 : 0.88,
+          )
+        : FlumusicColors.surfaceContainerLow.withValues(
+            alpha: isNormal ? 0.94 : 0.72,
+          );
+    final Color chipTextColor =
+        isLight ? FlumusicLightColors.onSurface : FlumusicColors.onSurface;
+    final List<({String label, String? params})> chips = _resolveChips();
     return Column(
       key: const ValueKey<String>('home_moods_and_genres_section'),
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1065,7 +1128,7 @@ class _HomeMoodsRow extends StatelessWidget {
           'Estados de ánimo y géneros',
           style: FlumusicTypography.titleMd.copyWith(
             fontSize: 14.5,
-            color: FlumusicColors.onSurfaceVariant,
+            color: headingColor,
           ),
         ),
         const SizedBox(height: FlumusicSpacing.sm),
@@ -1073,26 +1136,30 @@ class _HomeMoodsRow extends StatelessWidget {
           height: 36.0,
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
-            itemCount: kHomeMoodChips.length,
+            itemCount: chips.length,
             separatorBuilder: (BuildContext context, int index) =>
                 const SizedBox(width: FlumusicSpacing.sm),
             itemBuilder: (BuildContext context, int index) {
-              final String label = kHomeMoodChips[index];
+              final ({String label, String? params}) chip = chips[index];
               final BorderRadius radius =
                   BorderRadius.circular(FlumusicRadius.full);
               return DecoratedBox(
                 decoration: BoxDecoration(
-                  color: FlumusicColors.surfaceContainerLow.withValues(
-                    alpha: isNormal ? 0.94 : 0.72,
-                  ),
+                  color: chipFill,
                   borderRadius: radius,
+                  border: isLight
+                      ? Border.all(
+                          color: FlumusicLightColors.outline,
+                          width: 0.6,
+                        )
+                      : null,
                 ),
                 child: Material(
                   type: MaterialType.transparency,
                   child: InkWell(
-                    key: ValueKey<String>('home_mood_chip_$label'),
+                    key: ValueKey<String>('home_mood_chip_${chip.label}'),
                     borderRadius: radius,
-                    onTap: () => onMoodTap(label),
+                    onTap: () => onGenreTap(chip.label, params: chip.params),
                     child: Padding(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 14.0,
@@ -1100,9 +1167,9 @@ class _HomeMoodsRow extends StatelessWidget {
                       ),
                       child: Center(
                         child: Text(
-                          label,
+                          chip.label,
                           style: FlumusicTypography.labelMd.copyWith(
-                            color: FlumusicColors.onSurface,
+                            color: chipTextColor,
                             fontWeight: FontWeight.w500,
                           ),
                         ),
@@ -1153,7 +1220,7 @@ class _BasedOnListeningSection extends StatelessWidget {
           Text(
             subtitle,
             style: FlumusicTypography.bodySm.copyWith(
-              color: FlumusicColors.onSurfaceVariant,
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
             ),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
@@ -1215,7 +1282,9 @@ class _BasedOnListeningSection extends StatelessWidget {
                                 track.artist,
                                 style: FlumusicTypography.bodySm.copyWith(
                                   fontSize: 12.0,
-                                  color: FlumusicColors.onSurfaceVariant,
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onSurfaceVariant,
                                 ),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
@@ -1251,8 +1320,15 @@ class _RegionalTrendingSection extends StatelessWidget {
 
   static String _regionHeading(String code) {
     switch (code.toUpperCase()) {
+      case 'ZZ':
+      case 'GLOBAL':
+        return 'Charts Globales';
       case 'PE':
         return 'Top en Perú · Tendencias';
+      case 'JP':
+        return 'Top en Japón · Tendencias';
+      case 'KR':
+        return 'Top en Corea del Sur · Tendencias';
       case 'MX':
         return 'Top en México · Tendencias';
       case 'CO':
@@ -1264,7 +1340,15 @@ class _RegionalTrendingSection extends StatelessWidget {
       case 'ES':
         return 'Top en España · Tendencias';
       case 'US':
-        return 'Top en EE. UU. · Tendencias';
+        return 'Top en Estados Unidos · Tendencias';
+      case 'GB':
+        return 'Top en Reino Unido · Tendencias';
+      case 'BR':
+        return 'Top en Brasil · Tendencias';
+      case 'FR':
+        return 'Top en Francia · Tendencias';
+      case 'DE':
+        return 'Top en Alemania · Tendencias';
       default:
         return 'Top $code · Tendencias';
     }
@@ -1366,7 +1450,8 @@ class _RegionalTrendingSection extends StatelessWidget {
                           track.artist,
                           style: FlumusicTypography.bodySm.copyWith(
                             fontSize: 12.0,
-                            color: FlumusicColors.onSurfaceVariant,
+                            color:
+                                Theme.of(context).colorScheme.onSurfaceVariant,
                           ),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
@@ -1450,7 +1535,8 @@ class _RecommendedCollectionsSection extends StatelessWidget {
                               : (item.isAlbum ? 'Álbum' : 'Playlist'),
                           style: FlumusicTypography.bodySm.copyWith(
                             fontSize: 12.0,
-                            color: FlumusicColors.onSurfaceVariant,
+                            color:
+                                Theme.of(context).colorScheme.onSurfaceVariant,
                           ),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,

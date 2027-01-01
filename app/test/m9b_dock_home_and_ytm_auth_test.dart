@@ -453,7 +453,7 @@ void main() {
         await s1.initialize();
         expect(s1.glassTintLevel, closeTo(0.45, 0.001));
         expect(s1.scrollLongText, isTrue);
-        expect(s1.countryCode, 'PE');
+        expect(s1.countryCode, 'ZZ');
 
         await s1.setGlassTintLevel(0.85);
         await s1.setScrollLongText(false);
@@ -804,11 +804,13 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(
           find.byKey(
-            const ValueKey<String>('settings_lyrics_preset_lrclib_first'),
+            const ValueKey<String>('settings_lyrics_prefer_wbw_switch'),
           ),
         );
         await tester.pumpAndSettle();
-        expect(updatedPrefs?.lyricsProviderOrder.first, 'lrclib');
+        expect(updatedPrefs?.preferWordByWord, isFalse);
+        await tester.tap(find.byTooltip('Cerrar'));
+        await tester.pumpAndSettle();
 
         final Finder exportRow = find.byKey(
           const ValueKey<String>('settings_export_diagnostics_row'),

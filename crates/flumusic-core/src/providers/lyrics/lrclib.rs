@@ -9,7 +9,7 @@ use crate::providers::youtube::resilience::parse_retry_after_ms;
 use super::lrc::{lyrics_kind_rank, parse_lrc, parse_lyrics_payload, timestamps_fit_duration};
 use super::normalize::{
     extract_version_keywords, is_duration_within_tolerance, is_version_compatible,
-    normalize_artist_for_lyrics, normalize_title_for_lyrics,
+    normalize_artist_for_lyrics, normalize_title_for_lyrics_with_artist,
 };
 use super::{LyricsProvider, DEFAULT_LYRICS_PROVIDER_TIMEOUT_MS};
 
@@ -255,8 +255,8 @@ impl LyricsProvider for LrclibProvider {
         &self,
         track: &Track,
     ) -> Result<(Vec<LyricsLine>, LyricsSource), PlaybackError> {
-        let title = normalize_title_for_lyrics(&track.title);
         let artist = normalize_artist_for_lyrics(&track.artist);
+        let title = normalize_title_for_lyrics_with_artist(&track.title, &artist);
 
         let get_url = self.build_get_url(track, &title, &artist);
         let response = self.http.get(&self.build_request(get_url))?;
@@ -286,8 +286,8 @@ impl LyricsProvider for LrclibProvider {
     }
 
     fn fetch_lyrics_payload(&self, track: &Track) -> Result<LyricsPayload, PlaybackError> {
-        let title = normalize_title_for_lyrics(&track.title);
         let artist = normalize_artist_for_lyrics(&track.artist);
+        let title = normalize_title_for_lyrics_with_artist(&track.title, &artist);
 
         let get_url = self.build_get_url(track, &title, &artist);
         let response = self.http.get(&self.build_request(get_url))?;

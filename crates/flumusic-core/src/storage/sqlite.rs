@@ -181,12 +181,20 @@ const SETTING_LYRICS_OFFSET_MS: &str = "lyrics_offset_ms";
 const SETTING_YOUTUBE_AUTH_COOKIES: &str = "ytm_auth_cookies";
 const SETTING_APP_PREFERENCES_JSON: &str = "app_preferences_json";
 
+fn default_prefer_word_by_word() -> bool {
+    true
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct AppPreferencesDto {
     audio_quality_wifi: String,
     audio_quality_cellular: String,
     autoplay_enabled: bool,
     lyrics_provider_order: Vec<String>,
+    #[serde(default)]
+    disabled_lyrics_providers: Vec<String>,
+    #[serde(default = "default_prefer_word_by_word")]
+    prefer_word_by_word: bool,
     audio_cache_limit_mb: u32,
     offline_only_mode: bool,
     smart_download_enabled: bool,
@@ -1159,6 +1167,8 @@ impl MetadataSyncProvider for SqliteMetadataStore {
             audio_quality_cellular: str_to_audio_quality(&dto.audio_quality_cellular),
             autoplay_enabled: dto.autoplay_enabled,
             lyrics_provider_order: dto.lyrics_provider_order,
+            disabled_lyrics_providers: dto.disabled_lyrics_providers,
+            prefer_word_by_word: dto.prefer_word_by_word,
             audio_cache_limit_mb: dto.audio_cache_limit_mb,
             offline_only_mode: dto.offline_only_mode,
             smart_download_enabled: dto.smart_download_enabled,
@@ -1179,6 +1189,8 @@ impl MetadataSyncProvider for SqliteMetadataStore {
             audio_quality_cellular: audio_quality_to_str(clean.audio_quality_cellular).to_string(),
             autoplay_enabled: clean.autoplay_enabled,
             lyrics_provider_order: clean.lyrics_provider_order.clone(),
+            disabled_lyrics_providers: clean.disabled_lyrics_providers.clone(),
+            prefer_word_by_word: clean.prefer_word_by_word,
             audio_cache_limit_mb: clean.audio_cache_limit_mb,
             offline_only_mode: clean.offline_only_mode,
             smart_download_enabled: clean.smart_download_enabled,
@@ -3163,7 +3175,10 @@ mod tests {
                 "unknown_provider".to_string(),
                 "lrclib".to_string(),
                 "Unison".to_string(),
+                "youtube_transcript".to_string(),
             ],
+            disabled_lyrics_providers: vec!["youtube_transcript".to_string()],
+            prefer_word_by_word: false,
             audio_cache_limit_mb: 10,
             offline_only_mode: true,
             smart_download_enabled: true,
@@ -3174,7 +3189,12 @@ mod tests {
         assert_eq!(saved.audio_quality_wifi, AudioQuality::Lossless);
         assert_eq!(saved.audio_quality_cellular, AudioQuality::Standard);
         assert!(saved.autoplay_enabled);
-        assert_eq!(saved.lyrics_provider_order, vec!["lrclib", "unison"]);
+        assert_eq!(
+            saved.lyrics_provider_order,
+            vec!["lrclib", "unison", "youtube_transcript"]
+        );
+        assert_eq!(saved.disabled_lyrics_providers, vec!["youtube_transcript"]);
+        assert!(!saved.prefer_word_by_word);
         assert_eq!(saved.audio_cache_limit_mb, 64);
         assert!(saved.offline_only_mode);
         assert!(saved.smart_download_enabled);
@@ -3213,6 +3233,9 @@ mod tests {
             fallback_quality.audio_quality_cellular,
             AudioQuality::Standard
         );
+        // Backwards-compatible JSON without new fields defaults cleanly.
+        assert!(fallback_quality.disabled_lyrics_providers.is_empty());
+        assert!(fallback_quality.prefer_word_by_word);
 
         // Corrupt JSON falls back cleanly to AppPreferences::default().
         {

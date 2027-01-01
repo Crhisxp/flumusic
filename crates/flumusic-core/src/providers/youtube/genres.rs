@@ -159,7 +159,7 @@ pub fn resolve_genre_params(
     // 2. Spanish/English alias rules in priority order.
     const ALIAS_RULES: &[(&[&str], &[&str])] = &[
         (
-            &["latina", "reggaeton"],
+            &["latina", "latino", "reggaeton", "urbano"],
             &["latin", "reggaeton", "urbano latino", "musica latina"],
         ),
         (
@@ -171,7 +171,7 @@ pub fn resolve_genre_params(
             &["workout", "fitness", "gym"],
         ),
         (
-            &["relax", "lo-fi", "lofi", "chill"],
+            &["relax", "relajacion", "relajar", "lo-fi", "lofi", "chill"],
             &["chill", "feel good", "focus", "lo-fi"],
         ),
         (&["baladas", "romance"], &["romance", "latin"]),
@@ -1293,6 +1293,53 @@ mod tests {
         assert_eq!(
             resolver.browse_cache.lock().unwrap().len(),
             MAX_GENRE_CACHE_ENTRIES
+        );
+    }
+
+    #[test]
+    fn resolve_genre_params_maps_spanish_aliases_and_exact_titles() {
+        let categories = vec![
+            MusicGenreCategory {
+                title: "Pop".to_string(),
+                params: "ggMPOg1uX1pop".to_string(),
+                color_argb: None,
+            },
+            MusicGenreCategory {
+                title: "Latin".to_string(),
+                params: "ggMPOg1uX1latin".to_string(),
+                color_argb: None,
+            },
+            MusicGenreCategory {
+                title: "Dance & Electronic".to_string(),
+                params: "ggMPOg1uX1edm".to_string(),
+                color_argb: None,
+            },
+            MusicGenreCategory {
+                title: "Chill".to_string(),
+                params: "ggMPOg1uX1chill".to_string(),
+                color_argb: None,
+            },
+        ];
+
+        assert_eq!(
+            resolve_genre_params("Pop", &categories).as_deref(),
+            Some("ggMPOg1uX1pop")
+        );
+        assert_eq!(
+            resolve_genre_params("Latino", &categories).as_deref(),
+            Some("ggMPOg1uX1latin")
+        );
+        assert_eq!(
+            resolve_genre_params("Urbano", &categories).as_deref(),
+            Some("ggMPOg1uX1latin")
+        );
+        assert_eq!(
+            resolve_genre_params("Electrónica", &categories).as_deref(),
+            Some("ggMPOg1uX1edm")
+        );
+        assert_eq!(
+            resolve_genre_params("Relajación", &categories).as_deref(),
+            Some("ggMPOg1uX1chill")
         );
     }
 }

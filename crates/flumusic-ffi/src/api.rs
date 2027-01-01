@@ -122,6 +122,7 @@ pub fn fetch_lyrics(
     title: String,
     artist: String,
     duration_secs: u64,
+    album: Option<String>,
 ) -> Result<LyricsPayload, PlaybackError> {
     crate::logger::ensure_initialized();
     let (provider, limiter) = observe_api(
@@ -129,6 +130,9 @@ pub fn fetch_lyrics(
         with_runtime_result(FfiRuntime::lyrics_handle),
     )?;
     let _permit = limiter.acquire();
+    let clean_album = album
+        .map(|a| a.trim().to_string())
+        .filter(|a| !a.is_empty());
     let track = Track {
         id: TrackId {
             provider: ProviderId::YouTube,
@@ -136,7 +140,7 @@ pub fn fetch_lyrics(
         },
         title,
         artist,
-        album: None,
+        album: clean_album,
         duration_ms: duration_secs.saturating_mul(1_000),
         artwork_url: None,
         explicit: false,
@@ -253,6 +257,9 @@ pub fn search_music(
         "search_music",
         with_runtime_result(FfiRuntime::music_search_session_handles),
     )?;
+    if let Some(cached) = resolver.lookup_cached_search(&query, filter, auth.as_ref()) {
+        return Ok(cached);
+    }
     let _permit = limiter.acquire();
     observe_api(
         "search_music",

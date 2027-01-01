@@ -10,15 +10,17 @@ use super::lrc::{parse_ttml_lyrics, timestamps_fit_duration};
 use super::lrclib::{percent_encode, LRCLIB_USER_AGENT};
 use super::normalize::{
     fallback_non_empty, is_version_compatible, normalize_artist_for_enhanced_search,
-    normalize_artist_for_lyrics, normalize_title_for_lyrics, text_similarity_score,
+    normalize_artist_for_lyrics, normalize_title_for_enhanced_search, normalize_title_for_lyrics,
+    normalize_title_for_lyrics_with_artist, text_similarity_score,
 };
 use super::{LyricsProvider, DEFAULT_LYRICS_PROVIDER_TIMEOUT_MS};
 
 /// Default base URL for the lrc.red TTML lyrics catalog.
 pub const LRC_RED_BASE_URL: &str = "https://lrc.red";
 
-/// Maximum allowed duration difference (ms) for lrc.red search candidates.
-pub const LRC_RED_DURATION_TOLERANCE_MS: u64 = 5_000;
+/// Maximum allowed duration difference (ms) for lrc.red search candidates
+/// (accommodates MV vs ATV intro/outro differences while still preferring <= 3s).
+pub const LRC_RED_DURATION_TOLERANCE_MS: u64 = 12_000;
 
 /// Preferred strict duration difference (ms) for lrc.red candidate ranking.
 pub const LRC_RED_STRICT_DURATION_MS: u64 = 3_000;
@@ -218,15 +220,32 @@ impl LyricsProvider for LrcRedProvider {
     }
 
     fn fetch_lyrics_payload(&self, track: &Track) -> Result<LyricsPayload, PlaybackError> {
-        let norm_title =
-            fallback_non_empty(&normalize_title_for_lyrics(&track.title), &track.title);
+        let norm_artist =
+            fallback_non_empty(&normalize_artist_for_lyrics(&track.artist), &track.artist);
+        let norm_title = fallback_non_empty(
+            &normalize_title_for_lyrics_with_artist(&track.title, &norm_artist),
+            &track.title,
+        );
         if norm_title.is_empty() {
             return Ok(empty_lyrics_payload());
         }
-        let norm_artist =
-            fallback_non_empty(&normalize_artist_for_lyrics(&track.artist), &track.artist);
 
-        let Some(isrc) = self.search_best_isrc(track, &norm_title, &norm_artist)? else {
+        let mut best_isrc = self.search_best_isrc(track, &norm_title, &norm_artist)?;
+        if best_isrc.is_none() {
+            let primary_artist = fallback_non_empty(
+                &normalize_artist_for_enhanced_search(&track.artist),
+                &norm_artist,
+            );
+            let enhanced_title = fallback_non_empty(
+                &normalize_title_for_enhanced_search(&norm_title),
+                &norm_title,
+            );
+            if primary_artist != norm_artist || enhanced_title != norm_title {
+                best_isrc = self.search_best_isrc(track, &enhanced_title, &primary_artist)?;
+            }
+        }
+
+        let Some(isrc) = best_isrc else {
             return Ok(empty_lyrics_payload());
         };
 
@@ -549,11 +568,11 @@ mod tests {
     fn rejects_invalid_isrc_duration_bounds_timestamps_fit_and_maps_http_statuses() {
         let track = sample_track();
 
-        // Invalid ISRC and >5s duration delta rejected
+        // Invalid ISRC and >12s duration delta rejected
         let bad_hits = r#"{
             "hits": [
                 {"isrc": "BAD_ISRC", "title": "Instant Crush", "artist": "Daft Punk", "duration": 337},
-                {"isrc": "USRC10000099", "title": "Instant Crush", "artist": "Daft Punk", "duration": 343},
+                {"isrc": "USRC10000099", "title": "Instant Crush", "artist": "Daft Punk", "duration": 355},
                 {"isrc": "USRC10000098", "title": "Instant Crush", "artist": "Other Band", "duration": 337}
             ]
         }"#;
@@ -564,6 +583,29 @@ mod tests {
                 .unwrap()
                 .kind,
             LyricsKind::None
+        );
+
+        // MV vs ATV 9s duration delta (within 12s tolerance) + primary artist collab retry
+        let mv_search = r#"{"hits":[{"isrc":"NLM5S2400123","title":"Smile","artist":"Martin Garrix","duration":196}]}"#;
+        let mv_ttml = r#"<tt><body><p begin="4s" end="6s"><span begin="4s" end="6s">Smile</span></p></body></tt>"#;
+        let http_mv = Arc::new(MockHttpClient::with_responses(vec![
+            ok_response(r#"{"hits":[]}"#),
+            ok_response(mv_search),
+            ok_response(mv_ttml),
+        ]));
+        let mv_track = Track {
+            title: "Smile (con Carolina Liar)".to_string(),
+            artist: "Martin Garrix & Carolina Liar".to_string(),
+            duration_ms: 205_000, // 9s longer MV intro/outro
+            ..track.clone()
+        };
+        let mv_res = LrcRedProvider::new(http_mv.clone())
+            .fetch_lyrics_payload(&mv_track)
+            .unwrap();
+        assert_eq!(mv_res.kind, LyricsKind::Enhanced);
+        assert_eq!(
+            http_mv.recorded_requests()[1].url,
+            "https://lrc.red/search.json?q=Martin%20Garrix%20Smile"
         );
 
         // TTML failing timestamps_fit_duration is rejected cleanly

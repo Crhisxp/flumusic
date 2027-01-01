@@ -202,5 +202,105 @@ void main() {
         reloaded.dispose();
       },
     );
+
+    testWidgets(
+      'supports Original + Romanizado (stacked) and Solo Romanizado (romanizedOnly) with persistence',
+      (WidgetTester tester) async {
+        LyricsRomanizationDisplayMode activeMode =
+            LyricsRomanizationDisplayMode.stacked;
+
+        await tester.pumpWidget(
+          StatefulBuilder(
+            builder: (BuildContext context, StateSetter setState) {
+              return MaterialApp(
+                theme: FlumusicTheme.dark(),
+                home: SyncedLyricsScreen(
+                  track: _sampleTrack(),
+                  lines: _sampleEnhancedLines(),
+                  lyricsKind: LyricsKind.synced,
+                  positionMs: BigInt.from(1500),
+                  playbackStatus: PlaybackStatus.playing,
+                  isPowerSaveMode: true,
+                  romanizedLines: const <String>[
+                    'Konnichiwa Sekai',
+                    'Arigatou',
+                  ],
+                  translatedLines: const <String>['Hola Mundo', 'Gracias'],
+                  romanizationDisplayMode: activeMode,
+                  onToggleRomanize: () {},
+                  onToggleTranslate: () {},
+                  onRomanizationDisplayModeChanged:
+                      (LyricsRomanizationDisplayMode next) {
+                    setState(() {
+                      activeMode = next;
+                    });
+                  },
+                ),
+              );
+            },
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Stacked mode shows both original Japanese and romanized subline.
+        expect(find.text('こんにちは 世界'), findsOneWidget);
+        expect(find.text('Konnichiwa Sekai'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey<String>('lyrics_romanization_mode_button')),
+          findsOneWidget,
+        );
+
+        // Tap mode chip -> switches to Solo Romanizado, replacing main line.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('lyrics_romanization_mode_button')),
+        );
+        await tester.pumpAndSettle();
+        expect(activeMode, LyricsRomanizationDisplayMode.romanizedOnly);
+        expect(find.text('こんにちは 世界'), findsNothing);
+        expect(find.text('Konnichiwa Sekai'), findsOneWidget);
+        expect(find.text('Hola Mundo'), findsOneWidget);
+
+        // Long-press Romanizar opens mode sheet and switches back to stacked.
+        await tester.longPress(
+          find.byKey(const ValueKey<String>('lyrics_toggle_romanize_button')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('lyrics_rom_mode_option_stacked')),
+        );
+        await tester.pumpAndSettle();
+        expect(activeMode, LyricsRomanizationDisplayMode.stacked);
+        expect(find.text('こんにちは 世界'), findsOneWidget);
+
+        // Verify persistence in VisualPreferencesService.
+        final Directory tempDir = Directory.systemTemp.createTempSync(
+          'flumusic_fase08b_rom_mode_',
+        );
+        addTearDown(() {
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        });
+        final VisualPreferencesService prefs =
+            VisualPreferencesService(storageDirectory: tempDir);
+        addTearDown(prefs.dispose);
+        expect(
+          prefs.lyricsRomanizationDisplayMode,
+          LyricsRomanizationDisplayMode.stacked,
+        );
+        await prefs.setLyricsRomanizationDisplayMode(
+          LyricsRomanizationDisplayMode.romanizedOnly,
+        );
+
+        final VisualPreferencesService reloaded =
+            VisualPreferencesService(storageDirectory: tempDir);
+        addTearDown(reloaded.dispose);
+        await reloaded.initialize();
+        expect(
+          reloaded.lyricsRomanizationDisplayMode,
+          LyricsRomanizationDisplayMode.romanizedOnly,
+        );
+      },
+    );
   });
 }

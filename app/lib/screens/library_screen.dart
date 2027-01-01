@@ -198,8 +198,10 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 style: OutlinedButton.styleFrom(
                   foregroundColor: allDownloaded
                       ? FlumusicColors.accent
-                      : FlumusicColors.onSurface,
-                  side: const BorderSide(color: FlumusicColors.glassBorder),
+                      : Theme.of(context).colorScheme.onSurface,
+                  side: BorderSide(
+                    color: Theme.of(context).colorScheme.outline,
+                  ),
                   padding: const EdgeInsets.symmetric(
                     horizontal: FlumusicSpacing.smMd,
                     vertical: FlumusicSpacing.xs + 2.0,
@@ -387,6 +389,7 @@ class _LibrarySegmentedControl extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final ColorScheme scheme = Theme.of(context).colorScheme;
     return GlassSurface(
       borderRadius: FlumusicRadius.base,
       useBlur: false,
@@ -408,9 +411,8 @@ class _LibrarySegmentedControl extends StatelessWidget {
                     vertical: FlumusicSpacing.sm + 2.0,
                   ),
                   decoration: BoxDecoration(
-                    color: isActive
-                        ? FlumusicColors.surfaceContainer
-                        : Colors.transparent,
+                    color:
+                        isActive ? scheme.surfaceContainer : Colors.transparent,
                     borderRadius:
                         BorderRadius.circular(FlumusicRadius.sm + 2.0),
                   ),
@@ -419,8 +421,8 @@ class _LibrarySegmentedControl extends StatelessWidget {
                     _labelFor(tab),
                     style: FlumusicTypography.labelMd.copyWith(
                       color: isActive
-                          ? FlumusicColors.onSurface
-                          : FlumusicColors.onSurfaceVariant,
+                          ? scheme.onSurface
+                          : scheme.onSurfaceVariant,
                     ),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
@@ -526,11 +528,11 @@ class _PlaylistCard extends StatelessWidget {
                 if (onRename != null || onDelete != null)
                   PopupMenuButton<String>(
                     tooltip: 'Playlist actions',
-                    icon: const Icon(
+                    icon: Icon(
                       CupertinoIcons.ellipsis,
-                      color: FlumusicColors.onSurfaceVariant,
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
                     ),
-                    color: FlumusicColors.surfaceContainer,
+                    color: Theme.of(context).colorScheme.surfaceContainerLow,
                     onSelected: (String value) {
                       if (value == 'rename') {
                         onRename?.call();
@@ -824,8 +826,10 @@ class LocalPlaylistDetailScreen extends StatelessWidget {
               trackDownloadStatus!(t.id) == DownloadStatus.downloaded,
         );
 
+    final ThemeData theme = Theme.of(context);
+    final ColorScheme scheme = theme.colorScheme;
     return Scaffold(
-      backgroundColor: FlumusicColors.obsidian,
+      backgroundColor: theme.scaffoldBackgroundColor,
       body: AmbientBackground(
         palette: ambientPalette,
         isPowerSaveMode: isPowerSaveMode,
@@ -850,23 +854,23 @@ class LocalPlaylistDetailScreen extends StatelessWidget {
                           width: 40.0,
                           height: 40.0,
                           decoration: BoxDecoration(
-                            color: FlumusicColors.obsidian.withValues(
-                              alpha: 0.55,
+                            color: scheme.surfaceContainerLow.withValues(
+                              alpha: 0.75,
                             ),
                             borderRadius: BorderRadius.circular(
                               FlumusicRadius.full,
                             ),
                             border: Border.all(
-                              color: FlumusicColors.glassBorder,
+                              color: scheme.outline,
                             ),
                           ),
                           child: IconButton(
                             onPressed: () => Navigator.of(context).maybePop(),
                             tooltip: 'Atrás',
                             padding: EdgeInsets.zero,
-                            icon: const Icon(
+                            icon: Icon(
                               CupertinoIcons.chevron_back,
-                              color: FlumusicColors.onSurface,
+                              color: scheme.onSurface,
                               size: 22.0,
                             ),
                           ),
@@ -1122,12 +1126,13 @@ class _ArtworkPlaceholder extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final ColorScheme scheme = Theme.of(context).colorScheme;
     return Container(
-      color: FlumusicColors.surfaceContainer,
+      color: scheme.surfaceContainer,
       alignment: Alignment.center,
       child: Icon(
         CupertinoIcons.music_note,
-        color: FlumusicColors.onSurfaceVariant,
+        color: scheme.onSurfaceVariant,
         size: iconSize,
       ),
     );

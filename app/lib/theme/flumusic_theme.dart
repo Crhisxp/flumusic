@@ -1,5 +1,6 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show SystemUiOverlayStyle;
 
 import '../state/visual_preferences_service.dart' show AppThemeMode;
 import 'flumusic_tokens.dart';
@@ -26,7 +27,6 @@ abstract final class FlumusicTypography {
     height: 40.0 / 34.0,
     fontWeight: FontWeight.w700,
     letterSpacing: -0.5,
-    color: FlumusicColors.onSurface,
   );
 
   static const TextStyle displayLgMobile = TextStyle(
@@ -35,7 +35,6 @@ abstract final class FlumusicTypography {
     height: 34.0 / 28.0,
     fontWeight: FontWeight.w700,
     letterSpacing: -0.4,
-    color: FlumusicColors.onSurface,
   );
 
   static const TextStyle headlineLg = TextStyle(
@@ -44,7 +43,6 @@ abstract final class FlumusicTypography {
     height: 30.0 / 24.0,
     fontWeight: FontWeight.w700,
     letterSpacing: -0.3,
-    color: FlumusicColors.onSurface,
   );
 
   static const TextStyle headlineMd = TextStyle(
@@ -53,7 +51,6 @@ abstract final class FlumusicTypography {
     height: 26.0 / 20.0,
     fontWeight: FontWeight.w600,
     letterSpacing: -0.2,
-    color: FlumusicColors.onSurface,
   );
 
   static const TextStyle titleMd = TextStyle(
@@ -62,7 +59,6 @@ abstract final class FlumusicTypography {
     height: 22.0 / 16.0,
     fontWeight: FontWeight.w600,
     letterSpacing: -0.1,
-    color: FlumusicColors.onSurface,
   );
 
   static const TextStyle bodyMd = TextStyle(
@@ -71,7 +67,6 @@ abstract final class FlumusicTypography {
     height: 22.0 / 15.0,
     fontWeight: FontWeight.w400,
     letterSpacing: 0.0,
-    color: FlumusicColors.onSurface,
   );
 
   static const TextStyle bodySm = TextStyle(
@@ -89,7 +84,6 @@ abstract final class FlumusicTypography {
     height: 16.0 / 12.0,
     fontWeight: FontWeight.w600,
     letterSpacing: 0.2,
-    color: FlumusicColors.onSurface,
   );
 
   static const TextStyle labelSm = TextStyle(
@@ -104,6 +98,28 @@ abstract final class FlumusicTypography {
 
 /// Material 3 theme configurations for Flumusic (`dark`, `amoled`, `light`).
 abstract final class FlumusicTheme {
+  /// Returns the status/navigation bar [SystemUiOverlayStyle] matching [brightness]:
+  /// - [Brightness.light]: dark icons over transparent light surfaces.
+  /// - [Brightness.dark]: white icons over dark/AMOLED or immersive artwork surfaces.
+  static SystemUiOverlayStyle overlayStyleFor(Brightness brightness) {
+    if (brightness == Brightness.light) {
+      return const SystemUiOverlayStyle(
+        statusBarColor: Colors.transparent,
+        statusBarIconBrightness: Brightness.dark,
+        statusBarBrightness: Brightness.light,
+        systemNavigationBarColor: Colors.transparent,
+        systemNavigationBarIconBrightness: Brightness.dark,
+      );
+    }
+    return const SystemUiOverlayStyle(
+      statusBarColor: Colors.transparent,
+      statusBarIconBrightness: Brightness.light,
+      statusBarBrightness: Brightness.dark,
+      systemNavigationBarColor: Colors.transparent,
+      systemNavigationBarIconBrightness: Brightness.light,
+    );
+  }
+
   static ThemeData dark({Color accent = FlumusicColors.accent}) => _buildDark(
         surface: FlumusicColors.surface,
         surfaceContainerLow: FlumusicColors.surfaceContainerLow,
@@ -263,17 +279,28 @@ abstract final class FlumusicTheme {
     );
 
     final TextTheme textTheme = TextTheme(
-      displayLarge: FlumusicTypography.displayLg,
-      displayMedium: FlumusicTypography.displayLgMobile,
-      headlineLarge: FlumusicTypography.headlineLg,
-      headlineMedium: FlumusicTypography.headlineMd,
-      titleMedium: FlumusicTypography.titleMd,
-      bodyLarge: FlumusicTypography.bodyMd,
-      bodyMedium: FlumusicTypography.bodyMd,
-      bodySmall: FlumusicTypography.bodySm,
-      labelLarge: FlumusicTypography.labelMd,
-      labelMedium: FlumusicTypography.labelMd,
-      labelSmall: FlumusicTypography.labelSm,
+      displayLarge: FlumusicTypography.displayLg
+          .copyWith(color: FlumusicColors.onSurface),
+      displayMedium: FlumusicTypography.displayLgMobile
+          .copyWith(color: FlumusicColors.onSurface),
+      headlineLarge: FlumusicTypography.headlineLg
+          .copyWith(color: FlumusicColors.onSurface),
+      headlineMedium: FlumusicTypography.headlineMd
+          .copyWith(color: FlumusicColors.onSurface),
+      titleMedium: FlumusicTypography.titleMd
+          .copyWith(color: FlumusicColors.onSurface),
+      bodyLarge: FlumusicTypography.bodyMd
+          .copyWith(color: FlumusicColors.onSurface),
+      bodyMedium: FlumusicTypography.bodyMd
+          .copyWith(color: FlumusicColors.onSurface),
+      bodySmall: FlumusicTypography.bodySm
+          .copyWith(color: FlumusicColors.onSurfaceVariant),
+      labelLarge: FlumusicTypography.labelMd
+          .copyWith(color: FlumusicColors.onSurface),
+      labelMedium: FlumusicTypography.labelMd
+          .copyWith(color: FlumusicColors.onSurface),
+      labelSmall: FlumusicTypography.labelSm
+          .copyWith(color: FlumusicColors.onSurfaceVariant),
     );
 
     final OutlinedBorder buttonShape = RoundedRectangleBorder(
@@ -338,8 +365,9 @@ abstract final class FlumusicTheme {
   }
 }
 
-/// Forces dark Material theme on immersive artwork surfaces (`NowPlayingScreen`,
-/// `SyncedLyricsScreen`) even when the global app theme is [AppThemeMode.light].
+/// Forces dark Material theme and light status bar icons on immersive artwork
+/// surfaces (`NowPlayingScreen`, `SyncedLyricsScreen`) even when the global
+/// app theme is [AppThemeMode.light].
 class ForceDarkContent extends StatelessWidget {
   const ForceDarkContent({
     super.key,
@@ -353,9 +381,12 @@ class ForceDarkContent extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final Color resolvedAccent = accent ?? Theme.of(context).colorScheme.tertiary;
-    return Theme(
-      data: FlumusicTheme.dark(accent: resolvedAccent),
-      child: child,
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: FlumusicTheme.overlayStyleFor(Brightness.dark),
+      child: Theme(
+        data: FlumusicTheme.dark(accent: resolvedAccent),
+        child: child,
+      ),
     );
   }
 }

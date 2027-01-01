@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 // ignore: deprecated_member_use
 import 'package:flutter/cupertino.dart' show CupertinoIcons;
 // ignore: deprecated_member_use
@@ -197,20 +199,24 @@ class SearchScreen extends StatefulWidget {
 class _SearchScreenState extends State<SearchScreen> {
   late final TextEditingController _controller;
   late SearchFilter _selectedFilter;
+  bool _hasQueryText = false;
 
   @override
   void initState() {
     super.initState();
     _controller = TextEditingController(text: widget.initialQuery);
     _selectedFilter = widget.initialFilter;
+    _hasQueryText = widget.initialQuery.trim().isNotEmpty;
   }
 
   @override
   void didUpdateWidget(covariant SearchScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.initialQuery != widget.initialQuery &&
+    if ((oldWidget.initialQuery != widget.initialQuery ||
+            (_controller.text.isEmpty && widget.initialQuery.trim().isNotEmpty)) &&
         widget.initialQuery != _controller.text) {
       _controller.text = widget.initialQuery;
+      _hasQueryText = widget.initialQuery.trim().isNotEmpty;
     }
     if (oldWidget.initialFilter != widget.initialFilter) {
       _selectedFilter = widget.initialFilter;
@@ -225,7 +231,11 @@ class _SearchScreenState extends State<SearchScreen> {
 
   void _handleClear() {
     _controller.clear();
-    setState(() {});
+    if (_hasQueryText) {
+      setState(() {
+        _hasQueryText = false;
+      });
+    }
     widget.onQueryChanged?.call('');
     widget.onClearQuery?.call();
   }
@@ -275,32 +285,74 @@ class _SearchScreenState extends State<SearchScreen> {
     final bool hasActiveResults = widget.state == FlumusicViewState.active &&
         (widget.musicSearchResult != null || widget.searchResult != null);
     final bool showFilters = !showGenreBrowse && (hasText || hasActiveResults);
-    return ListView(
-      padding: widget.contentPadding,
+    final EdgeInsets resolvedPadding =
+        widget.contentPadding.resolve(Directionality.of(context));
+    final double keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
+    final double listBottomPadding = math.max(
+      resolvedPadding.bottom,
+      keyboardInset + FlumusicSpacing.md,
+    );
+
+    return Column(
       children: <Widget>[
-        _SearchBar(
-          controller: _controller,
-          isPowerSaveMode: widget.isPowerSaveMode,
-          onChanged: (String value) {
-            setState(() {});
-            widget.onQueryChanged?.call(value);
-          },
-          onClear: _handleClear,
-        ),
-        const SizedBox(height: FlumusicSpacing.md),
-        if (showGenreBrowse)
-          _buildGenreBrowseView()
-        else ...<Widget>[
-          if (showFilters) ...<Widget>[
-            _SearchFilterRow(
-              selectedFilter: _selectedFilter,
-              isPowerSaveMode: widget.isPowerSaveMode,
-              onFilterSelected: _handleFilterTap,
+        SafeArea(
+          key: const ValueKey<String>('search_header_safe_area'),
+          bottom: false,
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(
+              resolvedPadding.left,
+              FlumusicSpacing.md,
+              resolvedPadding.right,
+              showFilters ? FlumusicSpacing.smMd : FlumusicSpacing.md,
             ),
-            const SizedBox(height: FlumusicSpacing.lg),
-          ],
-          _buildBody(),
-        ],
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                _SearchBar(
+                  controller: _controller,
+                  isPowerSaveMode: widget.isPowerSaveMode,
+                  onChanged: (String value) {
+                    final bool nextHasText = value.trim().isNotEmpty;
+                    if (nextHasText != _hasQueryText) {
+                      setState(() {
+                        _hasQueryText = nextHasText;
+                      });
+                    }
+                    widget.onQueryChanged?.call(value);
+                  },
+                  onClear: _handleClear,
+                ),
+                if (showFilters) ...<Widget>[
+                  const SizedBox(height: FlumusicSpacing.md),
+                  _SearchFilterRow(
+                    selectedFilter: _selectedFilter,
+                    isPowerSaveMode: widget.isPowerSaveMode,
+                    onFilterSelected: _handleFilterTap,
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+        Expanded(
+          child: ListView(
+            key: ValueKey<String>(
+              showGenreBrowse
+                  ? 'search_genre_browse_list_${widget.activeGenreLabel}'
+                  : 'search_results_list',
+            ),
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            padding: EdgeInsets.fromLTRB(
+              resolvedPadding.left,
+              0.0,
+              resolvedPadding.right,
+              listBottomPadding,
+            ),
+            children: <Widget>[
+              if (showGenreBrowse) _buildGenreBrowseView() else _buildBody(),
+            ],
+          ),
+        ),
       ],
     );
   }
@@ -692,7 +744,7 @@ class _SearchScreenState extends State<SearchScreen> {
             'Videos',
             style: isAll
                 ? FlumusicTypography.labelMd.copyWith(
-                    color: FlumusicColors.muted,
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
                   )
                 : FlumusicTypography.headlineMd,
           ),
@@ -770,6 +822,7 @@ class _SearchBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final ColorScheme scheme = Theme.of(context).colorScheme;
     return GlassSurface(
       borderRadius: FlumusicRadius.base,
       useBlur: false,
@@ -780,32 +833,41 @@ class _SearchBar extends StatelessWidget {
       ),
       child: Row(
         children: <Widget>[
-          const Icon(
+          Icon(
             CupertinoIcons.search,
-            color: FlumusicColors.onSurfaceVariant,
+            color: scheme.onSurfaceVariant,
           ),
           const SizedBox(width: FlumusicSpacing.sm),
           Expanded(
             child: TextField(
               controller: controller,
-              style: FlumusicTypography.bodyMd,
+              style: FlumusicTypography.bodyMd.copyWith(
+                color: scheme.onSurface,
+              ),
               onChanged: onChanged,
               decoration: InputDecoration(
                 hintText: 'Search tracks, artists, albums',
                 hintStyle: FlumusicTypography.bodyMd.copyWith(
-                  color: FlumusicColors.muted,
+                  color: scheme.onSurfaceVariant.withValues(alpha: 0.72),
                 ),
                 border: InputBorder.none,
                 isDense: true,
               ),
             ),
           ),
-          if (controller.text.isNotEmpty)
-            IconButton(
-              icon: const Icon(CupertinoIcons.xmark),
-              tooltip: 'Clear search',
-              onPressed: onClear,
-            ),
+          ValueListenableBuilder<TextEditingValue>(
+            valueListenable: controller,
+            builder: (BuildContext context, TextEditingValue value, _) {
+              if (value.text.isEmpty) {
+                return const SizedBox.shrink();
+              }
+              return IconButton(
+                icon: Icon(CupertinoIcons.xmark, color: scheme.onSurfaceVariant),
+                tooltip: 'Clear search',
+                onPressed: onClear,
+              );
+            },
+          ),
         ],
       ),
     );
@@ -842,6 +904,9 @@ class _SearchFilterRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final bool isLiquid =
         FlumusicVisualStyleScope.of(context).usesGlass && !isPowerSaveMode;
+    final ThemeData theme = Theme.of(context);
+    final ColorScheme scheme = theme.colorScheme;
+    final bool isLight = theme.brightness == Brightness.light;
     return SingleChildScrollView(
       key: const ValueKey<String>('search_filter_row'),
       scrollDirection: Axis.horizontal,
@@ -864,12 +929,14 @@ class _SearchFilterRow extends StatelessWidget {
                   ),
                   decoration: BoxDecoration(
                     color: isSelected
-                        ? FlumusicColors.primary
-                        : (isLiquid
-                            ? FlumusicColors.surfaceContainer
-                                .withValues(alpha: 0.62)
-                            : FlumusicColors.surfaceContainerLow),
-                    gradient: (!isSelected && isLiquid)
+                        ? scheme.primary
+                        : (isLight
+                            ? scheme.surfaceContainerLow
+                            : (isLiquid
+                                ? scheme.surfaceContainer
+                                    .withValues(alpha: 0.62)
+                                : scheme.surfaceContainerLow)),
+                    gradient: (!isSelected && isLiquid && !isLight)
                         ? LinearGradient(
                             begin: Alignment.topLeft,
                             end: Alignment.bottomRight,
@@ -883,8 +950,10 @@ class _SearchFilterRow extends StatelessWidget {
                     border: isSelected
                         ? null
                         : Border.all(
-                            color: Colors.white
-                                .withValues(alpha: isLiquid ? 0.16 : 0.09),
+                            color: isLight
+                                ? scheme.outline
+                                : Colors.white
+                                    .withValues(alpha: isLiquid ? 0.16 : 0.09),
                             width: 0.75,
                           ),
                   ),
@@ -892,8 +961,8 @@ class _SearchFilterRow extends StatelessWidget {
                     _labelFor(filter),
                     style: FlumusicTypography.labelMd.copyWith(
                       color: isSelected
-                          ? FlumusicColors.onPrimary
-                          : FlumusicColors.onSurfaceVariant,
+                          ? scheme.onPrimary
+                          : scheme.onSurfaceVariant,
                     ),
                   ),
                 ),
@@ -917,6 +986,7 @@ class _RecentQueryChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final ColorScheme scheme = Theme.of(context).colorScheme;
     return Material(
       type: MaterialType.transparency,
       child: InkWell(
@@ -928,23 +998,23 @@ class _RecentQueryChip extends StatelessWidget {
             vertical: FlumusicSpacing.sm,
           ),
           decoration: BoxDecoration(
-            color: FlumusicColors.surfaceContainerLow,
+            color: scheme.surfaceContainerLow,
             borderRadius: BorderRadius.circular(FlumusicRadius.full),
-            border: Border.all(color: FlumusicColors.glassBorder),
+            border: Border.all(color: scheme.outline),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
-              const Icon(
+              Icon(
                 CupertinoIcons.clock,
                 size: 16.0,
-                color: FlumusicColors.onSurfaceVariant,
+                color: scheme.onSurfaceVariant,
               ),
               const SizedBox(width: FlumusicSpacing.xs + 2.0),
               Text(
                 query,
                 style: FlumusicTypography.bodySm.copyWith(
-                  color: FlumusicColors.onSurface,
+                  color: scheme.onSurface,
                 ),
               ),
             ],
@@ -1005,6 +1075,7 @@ class _GenreCard extends StatelessWidget {
                       style: FlumusicTypography.titleMd.copyWith(
                         fontSize: 13.5,
                         height: 1.2,
+                        color: FlumusicColors.onSurface,
                       ),
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
@@ -1154,6 +1225,7 @@ class _MetadataRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final ColorScheme scheme = Theme.of(context).colorScheme;
     final Widget content = Padding(
       padding: const EdgeInsets.symmetric(vertical: FlumusicSpacing.sm),
       child: Row(
@@ -1162,14 +1234,14 @@ class _MetadataRow extends StatelessWidget {
             width: 48.0,
             height: 48.0,
             decoration: BoxDecoration(
-              color: FlumusicColors.surfaceContainer,
+              color: scheme.surfaceContainer,
               borderRadius: BorderRadius.circular(
                 isCircular ? FlumusicRadius.full : FlumusicRadius.sm,
               ),
             ),
             child: Icon(
               icon,
-              color: FlumusicColors.onSurfaceVariant,
+              color: scheme.onSurfaceVariant,
             ),
           ),
           const SizedBox(width: FlumusicSpacing.md),
@@ -1223,6 +1295,7 @@ class _TrackArtwork extends StatelessWidget {
                 url: url,
                 logicalCacheWidth: 48.0,
                 logicalCacheHeight: 48.0,
+                maxCacheExtent: 168,
                 fit: BoxFit.cover,
                 errorBuilder: (
                   BuildContext context,
@@ -1349,20 +1422,21 @@ class _KindBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final ColorScheme scheme = Theme.of(context).colorScheme;
     return Container(
       padding: const EdgeInsets.symmetric(
         horizontal: 8.0,
         vertical: 2.0,
       ),
       decoration: BoxDecoration(
-        color: FlumusicColors.surfaceContainer,
+        color: scheme.surfaceContainer,
         borderRadius: BorderRadius.circular(FlumusicRadius.full),
-        border: Border.all(color: FlumusicColors.glassBorder),
+        border: Border.all(color: scheme.outline),
       ),
       child: Text(
         label,
         style: FlumusicTypography.labelSm.copyWith(
-          color: FlumusicColors.onSurfaceVariant,
+          color: scheme.onSurfaceVariant,
           fontSize: 10.0,
         ),
       ),
@@ -1524,12 +1598,15 @@ class _SearchVideoRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final ColorScheme scheme = Theme.of(context).colorScheme;
     final TextStyle titleStyle = isSecondary
         ? FlumusicTypography.titleMd.copyWith(
             fontSize: 14.0,
-            color: FlumusicColors.onSurfaceVariant,
+            color: scheme.onSurfaceVariant,
           )
-        : FlumusicTypography.titleMd;
+        : FlumusicTypography.titleMd.copyWith(
+            color: scheme.onSurface,
+          );
 
     return Material(
       type: MaterialType.transparency,
@@ -1559,9 +1636,9 @@ class _SearchVideoRow extends StatelessWidget {
                     Text(
                       video.artist,
                       style: FlumusicTypography.bodySm.copyWith(
-                        color: isSecondary
-                            ? FlumusicColors.muted
-                            : FlumusicColors.onSurfaceVariant,
+                        color: scheme.onSurfaceVariant.withValues(
+                          alpha: isSecondary ? 0.78 : 1.0,
+                        ),
                       ),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
@@ -1574,9 +1651,9 @@ class _SearchVideoRow extends StatelessWidget {
                 _formatDuration(video.durationMs),
                 style: FlumusicTypography.tabular(FlumusicTypography.bodySm)
                     .copyWith(
-                  color: isSecondary
-                      ? FlumusicColors.muted
-                      : FlumusicColors.onSurfaceVariant,
+                  color: scheme.onSurfaceVariant.withValues(
+                    alpha: isSecondary ? 0.78 : 1.0,
+                  ),
                 ),
               ),
             ],
@@ -1610,21 +1687,23 @@ class _CircularArtistAvatar extends StatelessWidget {
                 url: url,
                 logicalCacheWidth: size,
                 logicalCacheHeight: size,
+                maxCacheExtent: 168,
                 fit: BoxFit.cover,
-                errorBuilder: (_, __, ___) => _placeholder(),
+                errorBuilder: (BuildContext ctx, _, __) => _placeholder(ctx),
               )
-            : _placeholder(),
+            : _placeholder(context),
       ),
     );
   }
 
-  Widget _placeholder() {
+  Widget _placeholder(BuildContext context) {
+    final ColorScheme scheme = Theme.of(context).colorScheme;
     return Container(
-      color: FlumusicColors.surfaceContainer,
+      color: scheme.surfaceContainer,
       alignment: Alignment.center,
       child: Icon(
         CupertinoIcons.person_fill,
-        color: FlumusicColors.onSurfaceVariant,
+        color: scheme.onSurfaceVariant,
         size: size * 0.5,
       ),
     );
@@ -1657,21 +1736,23 @@ class _SquareSearchArtwork extends StatelessWidget {
                 url: url,
                 logicalCacheWidth: size,
                 logicalCacheHeight: size,
+                maxCacheExtent: 168,
                 fit: BoxFit.cover,
-                errorBuilder: (_, __, ___) => _placeholder(),
+                errorBuilder: (BuildContext ctx, _, __) => _placeholder(ctx),
               )
-            : _placeholder(),
+            : _placeholder(context),
       ),
     );
   }
 
-  Widget _placeholder() {
+  Widget _placeholder(BuildContext context) {
+    final ColorScheme scheme = Theme.of(context).colorScheme;
     return Container(
-      color: FlumusicColors.surfaceContainer,
+      color: scheme.surfaceContainer,
       alignment: Alignment.center,
       child: Icon(
         fallbackIcon,
-        color: FlumusicColors.onSurfaceVariant,
+        color: scheme.onSurfaceVariant,
         size: size * 0.45,
       ),
     );
@@ -1704,6 +1785,7 @@ class _VideoThumbnail extends StatelessWidget {
                 url: url,
                 logicalCacheWidth: width,
                 logicalCacheHeight: height,
+                maxCacheExtent: 180,
                 fit: BoxFit.cover,
                 errorBuilder: (_, __, ___) => const _VideoPlaceholder(),
               )
@@ -1718,12 +1800,13 @@ class _VideoPlaceholder extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final ColorScheme scheme = Theme.of(context).colorScheme;
     return Container(
-      color: FlumusicColors.surfaceContainer,
+      color: scheme.surfaceContainer,
       alignment: Alignment.center,
-      child: const Icon(
+      child: Icon(
         CupertinoIcons.play_circle,
-        color: FlumusicColors.onSurfaceVariant,
+        color: scheme.onSurfaceVariant,
         size: 24.0,
       ),
     );
@@ -1735,12 +1818,13 @@ class _ArtworkPlaceholder extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final ColorScheme scheme = Theme.of(context).colorScheme;
     return Container(
-      color: FlumusicColors.surfaceContainer,
+      color: scheme.surfaceContainer,
       alignment: Alignment.center,
-      child: const Icon(
+      child: Icon(
         CupertinoIcons.music_note,
-        color: FlumusicColors.onSurfaceVariant,
+        color: scheme.onSurfaceVariant,
         size: 22.0,
       ),
     );

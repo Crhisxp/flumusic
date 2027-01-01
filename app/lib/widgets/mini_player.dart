@@ -103,16 +103,45 @@ class _MiniPlayerState extends State<MiniPlayer> {
     final bool scrollLongText =
         FlumusicVisualStyleScope.scrollLongTextOf(context);
     final bool isGlass = visualStyle.usesGlass && !widget.isPowerSaveMode;
+    final ThemeData theme = Theme.of(context);
+    final AppThemeMode scopeMode = FlumusicVisualStyleScope.themeModeOf(context);
+    final AppThemeMode resolvedMode = theme.brightness == Brightness.light
+        ? AppThemeMode.light
+        : (scopeMode == AppThemeMode.amoled ||
+                theme.scaffoldBackgroundColor == FlumusicAmoledColors.surface
+            ? AppThemeMode.amoled
+            : scopeMode);
+    final LiquidGlassThemePreset glassPreset = FlumusicGlassPresets.resolve(
+      themeMode: resolvedMode,
+      brightness: theme.brightness,
+    );
     final Color progressColor = palette != null
-        ? Color.lerp(palette.primary, Colors.white, 0.35)!
-        : FlumusicColors.accent;
+        ? Color.lerp(
+            palette.primary,
+            glassPreset.isLightTheme
+                ? FlumusicLightColors.onSurface
+                : Colors.white,
+            glassPreset.isLightTheme ? 0.22 : 0.35,
+          )!
+        : theme.colorScheme.tertiary;
+    final Color baseSurface = isGlass
+        ? glassPreset.tintColor
+        : glassPreset.normalSurfaceColor;
     final Color surfaceBase = palette != null
         ? Color.lerp(
-            FlumusicColors.obsidian,
+            baseSurface,
             palette.accentMuted,
-            isGlass ? 0.22 : 0.26,
+            glassPreset.isLightTheme
+                ? (isGlass ? 0.05 : 0.09)
+                : (isGlass ? 0.11 : 0.22),
           )!
-        : FlumusicColors.obsidian;
+        : baseSurface;
+    final Color primaryInk = glassPreset.foregroundPrimaryColor;
+    final Color secondaryInk = glassPreset.isLightTheme
+        ? glassPreset.foregroundSecondaryColor
+        : primaryInk.withValues(alpha: 0.86);
+    final List<Shadow>? glassContentShadows =
+        isGlass ? glassPreset.contentShadows : null;
 
     return Semantics(
       container: true,
@@ -142,18 +171,19 @@ class _MiniPlayerState extends State<MiniPlayer> {
         onVerticalDragEnd:
             widget.onTap != null ? _handleVerticalDragEnd : null,
         onVerticalDragCancel: () => _dragDy = 0.0,
-        child: GlassSurface(
-          borderRadius: capsuleRadius,
-          useBlur: false,
-          variant: GlassSurfaceVariant.regular,
-          showOuterShadow: true,
-          isPowerSaveMode: widget.isPowerSaveMode,
-          backgroundColor: surfaceBase,
-          tintColor: palette?.primary,
-          borderColor: FlumusicColors.glassBorder,
-          padding: EdgeInsets.zero,
-          child: SizedBox(
-            height: FlumusicLayout.miniPlayerHeight,
+        child: SizedBox(
+          height: FlumusicLayout.miniPlayerHeight,
+          child: GlassSurface(
+            key: const ValueKey<String>('mini_player_glass_surface'),
+            borderRadius: capsuleRadius,
+            useBlur: false,
+            variant: GlassSurfaceVariant.regular,
+            showOuterShadow: true,
+            isPowerSaveMode: widget.isPowerSaveMode,
+            backgroundColor: surfaceBase,
+            tintColor: palette?.primary,
+            borderColor: FlumusicColors.glassBorder,
+            padding: EdgeInsets.zero,
             child: ClipRRect(
               borderRadius: BorderRadius.circular(capsuleRadius),
               child: Material(
@@ -168,10 +198,16 @@ class _MiniPlayerState extends State<MiniPlayer> {
                         IgnorePointer(
                           child: CustomPaint(
                             painter: _MiniPlayerAmbientPainter(
-                              primary: palette.primary
-                                  .withValues(alpha: isGlass ? 0.16 : 0.14),
-                              accentMuted: palette.accentMuted
-                                  .withValues(alpha: isGlass ? 0.07 : 0.06),
+                              primary: palette.primary.withValues(
+                                alpha: glassPreset.isLightTheme
+                                    ? (isGlass ? 0.04 : 0.08)
+                                    : (isGlass ? 0.06 : 0.14),
+                              ),
+                              accentMuted: palette.accentMuted.withValues(
+                                alpha: glassPreset.isLightTheme
+                                    ? (isGlass ? 0.02 : 0.04)
+                                    : (isGlass ? 0.025 : 0.06),
+                              ),
                             ),
                           ),
                         ),
@@ -196,7 +232,8 @@ class _MiniPlayerState extends State<MiniPlayer> {
                                       height: 1.24,
                                       fontWeight: FontWeight.w600,
                                       letterSpacing: -0.15,
-                                      color: FlumusicColors.onSurface,
+                                      color: primaryInk,
+                                      shadows: glassContentShadows,
                                     ),
                                   ),
                                   const SizedBox(height: 1.5),
@@ -206,8 +243,8 @@ class _MiniPlayerState extends State<MiniPlayer> {
                                     overflow: TextOverflow.ellipsis,
                                     style: FlumusicTypography.bodySm.copyWith(
                                       fontSize: 12.5,
-                                      color: FlumusicColors.onSurface
-                                          .withValues(alpha: 0.74),
+                                      color: secondaryInk,
+                                      shadows: glassContentShadows,
                                     ),
                                   ),
                                 ],
@@ -252,9 +289,10 @@ class _MiniPlayerState extends State<MiniPlayer> {
                                     padding: EdgeInsets.zero,
                                     icon: LivelyPlayPauseIcon(
                                       isPlaying: isPlaying,
-                                      color: FlumusicColors.onSurface,
+                                      color: primaryInk,
                                       size: 25.0,
                                       isPowerSaveMode: widget.isPowerSaveMode,
+                                      shadows: glassContentShadows,
                                     ),
                                   ),
                                 ),
@@ -285,9 +323,7 @@ class _MiniPlayerState extends State<MiniPlayer> {
                                             AlwaysStoppedAnimation<Color>(
                                           progressColor,
                                         ),
-                                        backgroundColor: FlumusicColors
-                                            .onSurface
-                                            .withValues(
+                                        backgroundColor: primaryInk.withValues(
                                           alpha: 0.12,
                                         ),
                                       );
@@ -301,8 +337,7 @@ class _MiniPlayerState extends State<MiniPlayer> {
                                     valueColor: AlwaysStoppedAnimation<Color>(
                                       progressColor,
                                     ),
-                                    backgroundColor:
-                                        FlumusicColors.onSurface.withValues(
+                                    backgroundColor: primaryInk.withValues(
                                       alpha: 0.12,
                                     ),
                                   ),

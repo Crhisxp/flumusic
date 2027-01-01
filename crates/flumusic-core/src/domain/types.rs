@@ -393,6 +393,8 @@ pub struct AppPreferences {
     pub audio_quality_cellular: AudioQuality,
     pub autoplay_enabled: bool,
     pub lyrics_provider_order: Vec<String>,
+    pub disabled_lyrics_providers: Vec<String>,
+    pub prefer_word_by_word: bool,
     pub audio_cache_limit_mb: u32,
     pub offline_only_mode: bool,
     pub smart_download_enabled: bool,

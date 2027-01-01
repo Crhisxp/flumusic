@@ -33,7 +33,7 @@ class FlumusicController extends ChangeNotifier {
     AlbumPaletteService? paletteService,
     LyricsFontService? lyricsFontService,
     VisualPreferencesService? visualPreferencesService,
-    Duration searchDebounce = const Duration(milliseconds: 200),
+    Duration searchDebounce = const Duration(milliseconds: 300),
     Duration metadataDebounce = const Duration(milliseconds: 550),
     Duration nativeRetryBaseDelay = const Duration(milliseconds: 300),
   })  : _gateway = gateway,
@@ -184,6 +184,7 @@ class FlumusicController extends ChangeNotifier {
     'netease',
     'kugou',
     'lrclib',
+    'youtube_transcript',
   ];
 
   StreamingQualityOption _selectedQuality = StreamingQualityOption.high;
@@ -195,6 +196,8 @@ class FlumusicController extends ChangeNotifier {
     audioQualityCellular: AudioQuality.standard,
     autoplayEnabled: false,
     lyricsProviderOrder: kDefaultLyricsProviderOrder,
+    disabledLyricsProviders: <String>[],
+    preferWordByWord: true,
     audioCacheLimitMb: 512,
     offlineOnlyMode: false,
     smartDownloadEnabled: false,
@@ -232,9 +235,11 @@ class FlumusicController extends ChangeNotifier {
   final ValueNotifier<int> _positionMsNotifier = ValueNotifier<int>(0);
   final ValueNotifier<int> _playbackStateRevision = ValueNotifier<int>(0);
   final ValueNotifier<int> _lyricsRevision = ValueNotifier<int>(0);
+  final ValueNotifier<int> _searchRevision = ValueNotifier<int>(0);
 
   ValueListenable<int> get playbackListenable => _playbackStateRevision;
   ValueListenable<int> get lyricsListenable => _lyricsRevision;
+  ValueListenable<int> get searchListenable => _searchRevision;
 
   static const int kSleepTimerFadeOutSeconds = 12;
   Timer? _sleepTimer;
@@ -511,16 +516,30 @@ class FlumusicController extends ChangeNotifier {
       switch (res.status) {
         case LyricsTransformStatus.ready:
           _romanizedLyricsLines = res.lines;
-          _lyricsTransformNotice = null;
+          final bool hasUnresolvedCjk = res.lines.any(
+            (String line) =>
+                RegExp(r'[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]')
+                    .hasMatch(line),
+          );
+          _lyricsTransformNotice = hasUnresolvedCjk
+              ? 'Romanización local (kana; sin conexión para kanji)'
+              : null;
         case LyricsTransformStatus.alreadyRomanized:
           _romanizedLyricsLines = null;
           _lyricsTransformNotice = 'Ya está en alfabeto latino';
         case LyricsTransformStatus.sameLanguage:
         case LyricsTransformStatus.unavailable:
+          debugPrint(
+            '[Flumusic][LyricsTransform] romanize status=${res.status.name} '
+            'lines=${_lyricsLines.length}',
+          );
           _romanizedLyricsLines = null;
           _lyricsTransformNotice = 'No se pudo romanizar';
       }
-    } catch (_) {
+    } catch (error) {
+      debugPrint(
+        '[Flumusic][LyricsTransform] romanize failed: $error',
+      );
       if (_disposed || gen != _trackMetadataGeneration) return;
       _romanizedLyricsLines = null;
       _lyricsTransformNotice = 'No se pudo romanizar';
@@ -572,10 +591,17 @@ class FlumusicController extends ChangeNotifier {
           _lyricsTransformNotice = 'Ya está en el idioma seleccionado';
         case LyricsTransformStatus.alreadyRomanized:
         case LyricsTransformStatus.unavailable:
+          debugPrint(
+            '[Flumusic][LyricsTransform] translate target=$targetLang '
+            'status=${res.status.name} lines=${_lyricsLines.length}',
+          );
           _translatedLyricsLines = null;
           _lyricsTransformNotice = 'No se pudo traducir';
       }
-    } catch (_) {
+    } catch (error) {
+      debugPrint(
+        '[Flumusic][LyricsTransform] translate target=$targetLang failed: $error',
+      );
       if (_disposed || gen != _trackMetadataGeneration) return;
       _translatedLyricsLines = null;
       _lyricsTransformNotice = 'No se pudo traducir';
@@ -893,6 +919,8 @@ class FlumusicController extends ChangeNotifier {
       refreshLibrary(),
       if (_useNativeAudioPlayer) _refreshQueue() else _refreshPlaybackSnapshot(),
     ]);
+    // Preload real Moods & Genres from YouTube Music so Home chips are live on launch.
+    unawaited(loadMusicGenres());
 
     if (_audioPlayer is MethodChannelNativeAudioPlayerBridge) {
       unawaited(
@@ -1659,7 +1687,18 @@ class FlumusicController extends ChangeNotifier {
   /// error while backgrounded, runs hot recovery when playback was active, or
   /// marks the track for clean re-resolution on the next `play()` when paused.
   Future<void> onAppResumed() async {
-    if (_disposed || !_useNativeAudioPlayer) {
+    if (_disposed) {
+      return;
+    }
+    // Recover any search interrupted while the app was backgrounded so Search
+    // never stays stuck on a loading skeleton after returning.
+    final String activeSearch = _searchQuery.trim();
+    if (_searchState == FlumusicViewState.loading &&
+        activeSearch.isNotEmpty &&
+        (_searchDebounceTimer == null || !_searchDebounceTimer!.isActive)) {
+      unawaited(_executeSearch(activeSearch));
+    }
+    if (!_useNativeAudioPlayer) {
       return;
     }
     final Track? currentTrack = _playbackState.currentTrack;
@@ -2823,6 +2862,7 @@ class FlumusicController extends ChangeNotifier {
       if (_disposed) return;
       if (loaded.isNotEmpty) {
         _musicGenres = loaded;
+        _notifySearchOnly();
         _safeNotify();
       }
     } catch (error) {
@@ -2870,7 +2910,7 @@ class FlumusicController extends ChangeNotifier {
     _activeGenreResult = null;
     _genreBrowseErrorMessage = null;
     _genreBrowseState = FlumusicViewState.loading;
-    _safeNotify();
+    _notifySearchOnly();
 
     try {
       final GenreBrowseResult result = await _gateway.browseMusicGenre(
@@ -2897,7 +2937,7 @@ class FlumusicController extends ChangeNotifier {
       _genreBrowseErrorMessage = formatSearchError(error);
       _genreBrowseState = FlumusicViewState.error;
     }
-    _safeNotify();
+    _notifySearchOnly();
   }
 
   Future<void> retryGenreBrowse() async {
@@ -2910,7 +2950,7 @@ class FlumusicController extends ChangeNotifier {
 
   void clearGenreBrowse() {
     _resetGenreBrowseState();
-    _safeNotify();
+    _notifySearchOnly();
   }
 
   String _searchCacheKey(String trimmedQuery, SearchFilter filter) =>
@@ -2992,18 +3032,29 @@ class FlumusicController extends ChangeNotifier {
   }
 
   void onSearchQueryChanged(String query) {
+    final String trimmed = query.trim();
+    // Preserve active/in-flight search results if IME/focus re-emits the exact
+    // same query on tab switch or app resume.
+    if (trimmed.isNotEmpty &&
+        trimmed == _searchQuery.trim() &&
+        _activeGenreLabel == null &&
+        (_searchState == FlumusicViewState.active ||
+            _searchState == FlumusicViewState.loading)) {
+      _searchQuery = query;
+      return;
+    }
+
     _searchDebounceTimer?.cancel();
     _resetGenreBrowseState();
     _searchQuery = query;
 
-    final String trimmed = query.trim();
     if (trimmed.isEmpty) {
       _searchGeneration++;
       _searchResult = null;
       _musicSearchResult = null;
       _searchErrorMessage = null;
       _searchState = FlumusicViewState.empty;
-      _safeNotify();
+      _notifySearchOnly();
       return;
     }
 
@@ -3012,7 +3063,7 @@ class FlumusicController extends ChangeNotifier {
     if (exactCached != null) {
       _searchGeneration++;
       _applyMusicSearchResult(trimmed, exactCached);
-      _safeNotify();
+      _notifySearchOnly();
       return;
     }
 
@@ -3025,7 +3076,7 @@ class FlumusicController extends ChangeNotifier {
     } else {
       _searchState = FlumusicViewState.loading;
     }
-    _safeNotify();
+    _notifySearchOnly();
 
     _searchDebounceTimer = Timer(_searchDebounce, () {
       unawaited(_executeSearch(trimmed));
@@ -3047,7 +3098,7 @@ class FlumusicController extends ChangeNotifier {
 
     _searchErrorMessage = null;
     _searchState = FlumusicViewState.loading;
-    _safeNotify();
+    _notifySearchOnly();
     unawaited(_executeSearch(trimmed));
   }
 
@@ -3059,11 +3110,11 @@ class FlumusicController extends ChangeNotifier {
       _searchDebounceTimer?.cancel();
       _searchErrorMessage = null;
       _searchState = FlumusicViewState.loading;
-      _safeNotify();
+      _notifySearchOnly();
       unawaited(_executeSearch(trimmed));
       return;
     }
-    _safeNotify();
+    _notifySearchOnly();
   }
 
   void clearSearch() {
@@ -3075,7 +3126,7 @@ class FlumusicController extends ChangeNotifier {
     _musicSearchResult = null;
     _searchErrorMessage = null;
     _searchState = FlumusicViewState.empty;
-    _safeNotify();
+    _notifySearchOnly();
   }
 
   Future<void> retrySearch() async {
@@ -3083,7 +3134,7 @@ class FlumusicController extends ChangeNotifier {
     if (trimmed.isEmpty) return;
     _searchErrorMessage = null;
     _searchState = FlumusicViewState.loading;
-    _safeNotify();
+    _notifySearchOnly();
     await _executeSearch(trimmed, bypassCache: true);
   }
 
@@ -3175,7 +3226,7 @@ class FlumusicController extends ChangeNotifier {
       if (cached != null) {
         _searchGeneration++;
         _applyMusicSearchResult(trimmedQuery, cached);
-        _safeNotify();
+        _notifySearchOnly();
         return;
       }
     }
@@ -3213,7 +3264,7 @@ class FlumusicController extends ChangeNotifier {
       _searchErrorMessage = formatSearchError(error);
       _searchState = FlumusicViewState.error;
     }
-    _safeNotify();
+    _notifySearchOnly();
   }
 
   Future<void> toggleFavorite(Track track) async {
@@ -3498,6 +3549,7 @@ class FlumusicController extends ChangeNotifier {
         title: track.title,
         artist: track.artist,
         durationSecs: BigInt.from((track.durationMs.toInt() / 1000).round()),
+        album: track.album,
       );
       if (_disposed ||
           generation != _trackMetadataGeneration ||
@@ -3593,17 +3645,25 @@ class FlumusicController extends ChangeNotifier {
 
   Future<void> setRecommendationCountryCode(String code) async {
     await _visualPreferencesService.setCountryCode(code);
+    final String nextCode = _visualPreferencesService.countryCode;
     _searchCache.clear();
-    _syncRustContentLocale();
-    unawaited(
-      refreshHomeFeed(
-        countryCode: _visualPreferencesService.countryCode,
-        forceRefresh: true,
-      ),
+    if (_gateway is RustFlumusicGateway) {
+      try {
+        await _gateway.clearCache(scope: CacheClearScope.homeFeed);
+      } catch (error) {
+        debugPrint(
+          '[Flumusic] clearCache(homeFeed) failed: ${sanitizeErrorForLog(error)}',
+        );
+      }
+    }
+    await _syncRustContentLocaleAsync();
+    await refreshHomeFeed(
+      countryCode: nextCode,
+      forceRefresh: true,
     );
   }
 
-  void _syncRustContentLocale() {
+  Future<void> _syncRustContentLocaleAsync() async {
     if (_gateway is! RustFlumusicGateway) return;
     final String country = _detectRegionCountryCode();
     String language = 'en';
@@ -3613,11 +3673,16 @@ class FlumusicController extends ChangeNotifier {
         language = rawLang.trim().toLowerCase();
       }
     } catch (_) {}
-    unawaited(
-      _gateway
-          .setContentLocale(languageCode: language, countryCode: country)
-          .catchError((Object _) {}),
-    );
+    try {
+      await _gateway.setContentLocale(
+        languageCode: language,
+        countryCode: country,
+      );
+    } catch (_) {}
+  }
+
+  void _syncRustContentLocale() {
+    unawaited(_syncRustContentLocaleAsync());
   }
 
   void _updatePaletteForTrack(Track? track) {
@@ -3714,6 +3779,8 @@ class FlumusicController extends ChangeNotifier {
     AudioQuality? audioQualityCellular,
     bool? autoplayEnabled,
     List<String>? lyricsProviderOrder,
+    List<String>? disabledLyricsProviders,
+    bool? preferWordByWord,
     int? audioCacheLimitMb,
     bool? offlineOnlyMode,
     bool? smartDownloadEnabled,
@@ -3727,6 +3794,9 @@ class FlumusicController extends ChangeNotifier {
       autoplayEnabled: autoplayEnabled ?? _appPreferences.autoplayEnabled,
       lyricsProviderOrder:
           lyricsProviderOrder ?? _appPreferences.lyricsProviderOrder,
+      disabledLyricsProviders:
+          disabledLyricsProviders ?? _appPreferences.disabledLyricsProviders,
+      preferWordByWord: preferWordByWord ?? _appPreferences.preferWordByWord,
       audioCacheLimitMb: audioCacheLimitMb ?? _appPreferences.audioCacheLimitMb,
       offlineOnlyMode: offlineOnlyMode ?? _appPreferences.offlineOnlyMode,
       smartDownloadEnabled:
@@ -3739,8 +3809,16 @@ class FlumusicController extends ChangeNotifier {
   }
 
   Future<AppPreferences> updateAppPreferences(AppPreferences next) async {
-    final bool lyricsOrderChanged =
-        !listEquals(_appPreferences.lyricsProviderOrder, next.lyricsProviderOrder);
+    final bool lyricsSourcesChanged =
+        !listEquals(
+              _appPreferences.lyricsProviderOrder,
+              next.lyricsProviderOrder,
+            ) ||
+            !listEquals(
+              _appPreferences.disabledLyricsProviders,
+              next.disabledLyricsProviders,
+            ) ||
+            _appPreferences.preferWordByWord != next.preferWordByWord;
     final bool cacheLimitChanged =
         _appPreferences.audioCacheLimitMb != next.audioCacheLimitMb;
     final bool smartEnabledTurnedOn =
@@ -3756,7 +3834,7 @@ class FlumusicController extends ChangeNotifier {
     _selectedQuality =
         _streamingQualityFromAudioQuality(applied.audioQualityWifi);
 
-    if (lyricsOrderChanged) {
+    if (lyricsSourcesChanged) {
       _lyricsCache.clear();
     }
     if (cacheLimitChanged &&
@@ -3765,6 +3843,9 @@ class FlumusicController extends ChangeNotifier {
     }
     _safeNotify();
 
+    if (lyricsSourcesChanged && _playbackState.currentTrack != null) {
+      unawaited(loadLyricsForCurrentTrack(forceRefresh: true));
+    }
     if (smartEnabledTurnedOn) {
       unawaited(runSmartDownloadMaintenance());
     }
@@ -4030,6 +4111,12 @@ class FlumusicController extends ChangeNotifier {
     }
   }
 
+  void _notifySearchOnly() {
+    if (!_disposed) {
+      _searchRevision.value++;
+    }
+  }
+
   void _safeNotify() {
     if (!_disposed) {
       _lastNotifiedDiscontinuity = _playbackDiscontinuity;
@@ -4055,6 +4142,7 @@ class FlumusicController extends ChangeNotifier {
     _positionMsNotifier.dispose();
     _playbackStateRevision.dispose();
     _lyricsRevision.dispose();
+    _searchRevision.dispose();
     _sleepTimerLabelNotifier.dispose();
     unawaited(_playbackSub?.cancel());
     unawaited(_nativeAudioSub?.cancel());

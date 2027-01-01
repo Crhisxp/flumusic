@@ -92,31 +92,35 @@ class LivelyPlayPauseIcon extends StatelessWidget {
     required this.color,
     this.size = 36.0,
     this.isPowerSaveMode = false,
+    this.shadows,
   });
 
   final bool isPlaying;
   final Color color;
   final double size;
   final bool isPowerSaveMode;
+  final List<Shadow>? shadows;
 
   @override
   Widget build(BuildContext context) {
     final bool disableAnimations = isPowerSaveMode ||
         (MediaQuery.maybeDisableAnimationsOf(context) ?? false);
+    final List<Shadow>? resolvedShadows = shadows ??
+        (disableAnimations
+            ? null
+            : const <Shadow>[
+                Shadow(
+                  color: Color(0x52000000),
+                  blurRadius: 10.0,
+                  offset: Offset(0.0, 2.0),
+                ),
+              ]);
     final Widget icon = Icon(
       isPlaying ? FlumusicTransportIcons.pause : FlumusicTransportIcons.play,
       key: ValueKey<bool>(isPlaying),
       color: color,
       size: size,
-      shadows: disableAnimations
-          ? null
-          : const <Shadow>[
-              Shadow(
-                color: Color(0x52000000),
-                blurRadius: 10.0,
-                offset: Offset(0.0, 2.0),
-              ),
-            ],
+      shadows: resolvedShadows,
     );
 
     if (disableAnimations) {

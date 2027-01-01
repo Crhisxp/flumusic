@@ -1,4 +1,5 @@
-import 'package:flutter/widgets.dart';
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
 
 import '../theme/flumusic_tokens.dart';
 
@@ -78,17 +79,18 @@ class _FlumusicLoadingStateState extends State<FlumusicLoadingState>
 
   @override
   Widget build(BuildContext context) {
+    final ColorScheme scheme = Theme.of(context).colorScheme;
     return Semantics(
       label: 'Loading content',
       child: AnimatedBuilder(
         animation: _controller,
         builder: (BuildContext context, Widget? child) {
           final Color barColor = Color.lerp(
-                FlumusicColors.surfaceContainerLow,
-                FlumusicColors.surfaceContainer,
+                scheme.surfaceContainerLow,
+                scheme.surfaceContainer,
                 _controller.value,
               ) ??
-              FlumusicColors.surfaceContainerLow;
+              scheme.surfaceContainerLow;
 
           switch (widget.layout) {
             case FlumusicLoadingLayout.list:

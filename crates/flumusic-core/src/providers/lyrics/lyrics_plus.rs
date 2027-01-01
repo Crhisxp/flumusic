@@ -17,7 +17,8 @@ use super::lrc::{
 use super::lrclib::{percent_encode, LRCLIB_USER_AGENT};
 use super::normalize::{
     fallback_non_empty, is_version_compatible, normalize_artist_for_enhanced_search,
-    normalize_artist_for_lyrics, normalize_title_for_lyrics, text_similarity_score,
+    normalize_artist_for_lyrics, normalize_title_for_enhanced_search, normalize_title_for_lyrics,
+    normalize_title_for_lyrics_with_artist, text_similarity_score,
 };
 use super::{LyricsProvider, DEFAULT_LYRICS_PROVIDER_TIMEOUT_MS};
 
@@ -138,7 +139,15 @@ impl LyricsPlusProvider {
             )
     }
 
-    fn build_get_url(&self, mirror: &str, track: &Track, title: &str, artist: &str) -> String {
+    fn build_get_url(
+        &self,
+        mirror: &str,
+        track: &Track,
+        title: &str,
+        artist: &str,
+        include_video_id: bool,
+        include_album: bool,
+    ) -> String {
         let duration_param = if track.duration_ms > 0 {
             ((track.duration_ms as f64 / 1000.0).round() as u64).to_string()
         } else {
@@ -151,15 +160,20 @@ impl LyricsPlusProvider {
             percent_encode(artist),
         );
 
-        if let Some(album) = track.album.as_deref() {
-            let trimmed = album.trim();
-            if !trimmed.is_empty() {
-                url.push_str("&album=");
-                url.push_str(&percent_encode(trimmed));
+        if include_album {
+            if let Some(album) = track.album.as_deref() {
+                let trimmed = album.trim();
+                if !trimmed.is_empty() {
+                    url.push_str("&album=");
+                    url.push_str(&percent_encode(trimmed));
+                }
             }
         }
 
-        if track.id.provider == ProviderId::YouTube && is_youtube_video_id(&track.id.external_id) {
+        if include_video_id
+            && track.id.provider == ProviderId::YouTube
+            && is_youtube_video_id(&track.id.external_id)
+        {
             url.push_str("&id=");
             url.push_str(&percent_encode(&track.id.external_id));
         }
@@ -188,8 +202,17 @@ impl LyricsPlusProvider {
         track: &Track,
         title: &str,
         artist: &str,
+        include_video_id: bool,
+        include_album: bool,
     ) -> MirrorOutcome {
-        let url = self.build_get_url(mirror, track, title, artist);
+        let url = self.build_get_url(
+            mirror,
+            track,
+            title,
+            artist,
+            include_video_id,
+            include_album,
+        );
         let response = match self.http.get(&self.build_request(url)) {
             Ok(resp) => resp,
             Err(err) => return MirrorOutcome::Err(err),
@@ -212,6 +235,8 @@ impl LyricsPlusProvider {
         track: &Track,
         title: &str,
         artist: &str,
+        include_video_id: bool,
+        include_album: bool,
     ) -> Vec<(String, MirrorOutcome)> {
         if targets.is_empty() {
             return Vec::new();
@@ -220,7 +245,14 @@ impl LyricsPlusProvider {
             if let Some(&mirror) = targets.first() {
                 return vec![(
                     mirror.to_string(),
-                    self.query_mirror(mirror, track, title, artist),
+                    self.query_mirror(
+                        mirror,
+                        track,
+                        title,
+                        artist,
+                        include_video_id,
+                        include_album,
+                    ),
                 )];
             }
             return Vec::new();
@@ -233,7 +265,14 @@ impl LyricsPlusProvider {
                     scope.spawn(move || {
                         (
                             mirror.to_string(),
-                            self.query_mirror(mirror, track, title, artist),
+                            self.query_mirror(
+                                mirror,
+                                track,
+                                title,
+                                artist,
+                                include_video_id,
+                                include_album,
+                            ),
                         )
                     })
                 })
@@ -253,6 +292,90 @@ impl LyricsPlusProvider {
                 })
                 .collect()
         })
+    }
+
+    fn query_all_mirrors(
+        &self,
+        track: &Track,
+        title: &str,
+        artist: &str,
+        include_video_id: bool,
+        include_album: bool,
+    ) -> Result<LyricsPayload, PlaybackError> {
+        if let Some(sticky) = self.get_last_working_mirror() {
+            if self.mirrors.iter().any(|m| m == &sticky) {
+                match self.query_mirror(
+                    &sticky,
+                    track,
+                    title,
+                    artist,
+                    include_video_id,
+                    include_album,
+                ) {
+                    MirrorOutcome::Payload(payload) => return Ok(payload),
+                    outcome @ (MirrorOutcome::NotFound
+                    | MirrorOutcome::ErrorEnvelope
+                    | MirrorOutcome::Err(_)) => {
+                        let remaining: Vec<&str> = self
+                            .mirrors
+                            .iter()
+                            .map(String::as_str)
+                            .filter(|m| *m != sticky.as_str())
+                            .collect();
+                        if remaining.is_empty() {
+                            return resolve_mirror_outcomes(vec![(sticky, outcome)]).map(
+                                |(opt_mirror, payload)| {
+                                    if opt_mirror.is_some() {
+                                        self.set_last_working_mirror(opt_mirror);
+                                    }
+                                    payload
+                                },
+                            );
+                        }
+                        if !matches!(outcome, MirrorOutcome::NotFound) {
+                            self.set_last_working_mirror(None);
+                        }
+                        let mut outcomes = self.probe_mirrors_slice(
+                            &remaining,
+                            track,
+                            title,
+                            artist,
+                            include_video_id,
+                            include_album,
+                        );
+                        outcomes.push((sticky, outcome));
+                        return match resolve_mirror_outcomes(outcomes) {
+                            Ok((winning_mirror, payload)) => {
+                                if let Some(m) = winning_mirror {
+                                    self.set_last_working_mirror(Some(m));
+                                }
+                                Ok(payload)
+                            }
+                            Err(err) => Err(err),
+                        };
+                    }
+                }
+            }
+        }
+
+        let targets: Vec<&str> = self.mirrors.iter().map(String::as_str).collect();
+        let outcomes = self.probe_mirrors_slice(
+            &targets,
+            track,
+            title,
+            artist,
+            include_video_id,
+            include_album,
+        );
+        match resolve_mirror_outcomes(outcomes) {
+            Ok((winning_mirror, payload)) => {
+                if let Some(m) = winning_mirror {
+                    self.set_last_working_mirror(Some(m));
+                }
+                Ok(payload)
+            }
+            Err(err) => Err(err),
+        }
     }
 
     fn set_last_working_mirror(&self, mirror: Option<String>) {
@@ -296,63 +419,32 @@ impl LyricsProvider for LyricsPlusProvider {
             return Ok(empty_lyrics_payload());
         }
 
-        let title = fallback_non_empty(&normalize_title_for_lyrics(&track.title), &track.title);
+        let artist = fallback_non_empty(&normalize_artist_for_lyrics(&track.artist), &track.artist);
+        let title = fallback_non_empty(
+            &normalize_title_for_lyrics_with_artist(&track.title, &artist),
+            &track.title,
+        );
         if title.is_empty() {
             return Ok(empty_lyrics_payload());
         }
-        let artist = fallback_non_empty(&normalize_artist_for_lyrics(&track.artist), &track.artist);
 
-        if let Some(sticky) = self.get_last_working_mirror() {
-            if self.mirrors.iter().any(|m| m == &sticky) {
-                match self.query_mirror(&sticky, track, &title, &artist) {
-                    MirrorOutcome::Payload(payload) => return Ok(payload),
-                    MirrorOutcome::NotFound => return Ok(empty_lyrics_payload()),
-                    outcome @ (MirrorOutcome::ErrorEnvelope | MirrorOutcome::Err(_)) => {
-                        let remaining: Vec<&str> = self
-                            .mirrors
-                            .iter()
-                            .map(String::as_str)
-                            .filter(|m| *m != sticky.as_str())
-                            .collect();
-                        if remaining.is_empty() {
-                            return resolve_mirror_outcomes(vec![(sticky, outcome)]).map(
-                                |(opt_mirror, payload)| {
-                                    if opt_mirror.is_some() {
-                                        self.set_last_working_mirror(opt_mirror);
-                                    }
-                                    payload
-                                },
-                            );
-                        }
-                        self.set_last_working_mirror(None);
-                        let mut outcomes =
-                            self.probe_mirrors_slice(&remaining, track, &title, &artist);
-                        outcomes.push((sticky, outcome));
-                        return match resolve_mirror_outcomes(outcomes) {
-                            Ok((winning_mirror, payload)) => {
-                                if let Some(m) = winning_mirror {
-                                    self.set_last_working_mirror(Some(m));
-                                }
-                                Ok(payload)
-                            }
-                            Err(err) => Err(err),
-                        };
-                    }
-                }
-            }
+        let first = self.query_all_mirrors(track, &title, &artist, true, true)?;
+        if first.kind != LyricsKind::None {
+            return Ok(first);
         }
 
-        let targets: Vec<&str> = self.mirrors.iter().map(String::as_str).collect();
-        let outcomes = self.probe_mirrors_slice(&targets, track, &title, &artist);
-        match resolve_mirror_outcomes(outcomes) {
-            Ok((winning_mirror, payload)) => {
-                if let Some(m) = winning_mirror {
-                    self.set_last_working_mirror(Some(m));
-                }
-                Ok(payload)
-            }
-            Err(err) => Err(err),
+        // Progressive fallback: retry with primary artist & clean title (without MV id/album)
+        let primary_artist = fallback_non_empty(
+            &normalize_artist_for_enhanced_search(&track.artist),
+            &artist,
+        );
+        let enhanced_title =
+            fallback_non_empty(&normalize_title_for_enhanced_search(&title), &title);
+        if primary_artist != artist || enhanced_title != title {
+            return self.query_all_mirrors(track, &enhanced_title, &primary_artist, false, false);
         }
+
+        Ok(first)
     }
 }
 
@@ -1172,7 +1264,8 @@ mod tests {
         assert_eq!(p_default.lines[0].start_ms, 12_000);
         assert_eq!(p_default.lines[0].end_ms, Some(13_500));
 
-        // 2. Sticky mirror returning 404 returns None without hitting other mirror
+        // 2. Sticky mirror returning 404 fails over to the remaining mirror(s) instead of
+        //    getting stuck, and recovers when mirror 1 has lyrics!
         let m1_calls = Arc::new(AtomicUsize::new(0));
         let m2_calls = Arc::new(AtomicUsize::new(0));
         let m1_c = Arc::clone(&m1_calls);
@@ -1180,8 +1273,14 @@ mod tests {
         let sticky_404_http = Arc::new(
             RoutingMockHttpClient::new()
                 .route("https://m1.test", move |_| {
-                    m1_c.fetch_add(1, Ordering::SeqCst);
-                    status_response(500, vec![])
+                    let count = m1_c.fetch_add(1, Ordering::SeqCst);
+                    if count == 0 {
+                        status_response(500, vec![])
+                    } else if count == 1 {
+                        ok_json(r#"{"syncedLyrics":"[00:05.00]Mirror 1 rescued 404"}"#)
+                    } else {
+                        status_response(500, vec![])
+                    }
                 })
                 .route("https://m2.test", move |_| {
                     let count = m2_c.fetch_add(1, Ordering::SeqCst);
@@ -1202,21 +1301,45 @@ mod tests {
             sticky_p.fetch_lyrics_payload(&track).unwrap().kind,
             LyricsKind::Plain
         );
-        // Second call hits sticky m2 only -> 404 -> None
-        assert_eq!(
-            sticky_p.fetch_lyrics_payload(&track).unwrap().kind,
-            LyricsKind::None
-        );
-        assert_eq!(m1_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(m2_calls.load(Ordering::SeqCst), 2);
-        // Third call hits sticky m2 -> object error envelope -> fails over to m1 (500) -> None (not error since envelope seen)
-        assert_eq!(
-            sticky_p.fetch_lyrics_payload(&track).unwrap().kind,
-            LyricsKind::None
-        );
+        // Second call hits sticky m2 -> 404 -> fails over to m1 -> succeeds and makes m1 sticky!
+        let rescued = sticky_p.fetch_lyrics_payload(&track).unwrap();
+        assert_eq!(rescued.kind, LyricsKind::Synced);
+        assert_eq!(rescued.lines[0].text, "Mirror 1 rescued 404");
         assert_eq!(m1_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(m2_calls.load(Ordering::SeqCst), 2);
+        // Third call hits sticky m1 -> 500 -> fails over to m2 (error envelope) -> None
+        assert_eq!(
+            sticky_p.fetch_lyrics_payload(&track).unwrap().kind,
+            LyricsKind::None
+        );
+        assert_eq!(m1_calls.load(Ordering::SeqCst), 3);
 
-        // 3. Empty mirrors & empty title skip HTTP
+        // 3. Collaboration progressive retry strips `&`/`con` and retries with primary artist
+        let collab_http = Arc::new(SequentialMockHttpClient::with_responses(vec![
+            status_response(404, vec![]),
+            ok_json(
+                r#"{"syncedLyrics":"[00:08.00]Smile karaoke rescue","metadata":{"title":"Smile","artist":"Martin Garrix"}}"#,
+            ),
+        ]));
+        let collab_provider =
+            LyricsPlusProvider::with_mirrors(collab_http.clone(), ["https://lp.test"]);
+        let collab_track = Track {
+            title: "Smile (con Carolina Liar)".to_string(),
+            artist: "Martin Garrix & Carolina Liar".to_string(),
+            duration_ms: 196_000,
+            ..track.clone()
+        };
+        let collab_res = collab_provider.fetch_lyrics_payload(&collab_track).unwrap();
+        assert_eq!(collab_res.kind, LyricsKind::Synced);
+        assert_eq!(collab_res.lines[0].text, "Smile karaoke rescue");
+        let collab_reqs = collab_http.recorded_requests();
+        assert_eq!(collab_reqs.len(), 2);
+        assert!(collab_reqs[1]
+            .url
+            .contains("title=Smile&artist=Martin%20Garrix"));
+        assert!(!collab_reqs[1].url.contains("&id="));
+
+        // 4. Empty mirrors & empty title skip HTTP
         let empty_http = Arc::new(SequentialMockHttpClient::with_responses(Vec::new()));
         let no_mirrors = LyricsPlusProvider::with_mirrors(empty_http.clone(), Vec::<&str>::new());
         assert_eq!(

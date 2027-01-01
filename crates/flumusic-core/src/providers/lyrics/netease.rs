@@ -10,7 +10,8 @@ use super::lrc::{lyrics_kind_rank, parse_lrc, parse_plain_lyrics, parse_yrc_lyri
 use super::lrclib::percent_encode;
 use super::normalize::{
     fallback_non_empty, normalize_artist_for_enhanced_search, normalize_artist_for_lyrics,
-    normalize_title_for_enhanced_search, text_similarity_score,
+    normalize_title_for_enhanced_search, normalize_title_for_lyrics_with_artist,
+    text_similarity_score,
 };
 use super::{LyricsProvider, DEFAULT_LYRICS_PROVIDER_TIMEOUT_MS};
 
@@ -200,17 +201,18 @@ impl LyricsProvider for NetEaseLyricsProvider {
     }
 
     fn fetch_lyrics_payload(&self, track: &Track) -> Result<LyricsPayload, PlaybackError> {
-        let norm_title = fallback_non_empty(
-            &normalize_title_for_enhanced_search(&track.title),
-            &track.title,
-        );
-        if norm_title.is_empty() {
-            return Ok(empty_lyrics_payload());
-        }
         let norm_artist = fallback_non_empty(
             &normalize_artist_for_enhanced_search(&track.artist),
             &track.artist,
         );
+        let stripped_title = normalize_title_for_lyrics_with_artist(&track.title, &norm_artist);
+        let norm_title = fallback_non_empty(
+            &normalize_title_for_enhanced_search(&stripped_title),
+            &stripped_title,
+        );
+        if norm_title.is_empty() {
+            return Ok(empty_lyrics_payload());
+        }
 
         let candidate_ids = self.search_candidate_song_ids(track, &norm_title, &norm_artist)?;
         if candidate_ids.is_empty() {
