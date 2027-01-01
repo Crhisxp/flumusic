@@ -87,6 +87,7 @@ class NowPlayingScreen extends StatefulWidget {
     this.onSetSleepTimerMinutes,
     this.onSetSleepTimerEndOfTrack,
     this.onCancelSleepTimer,
+    this.onOpenEqualizer,
   });
 
   final FlumusicViewState state;
@@ -148,6 +149,7 @@ class NowPlayingScreen extends StatefulWidget {
   final ValueChanged<int>? onSetSleepTimerMinutes;
   final VoidCallback? onSetSleepTimerEndOfTrack;
   final VoidCallback? onCancelSleepTimer;
+  final VoidCallback? onOpenEqualizer;
 
   @override
   State<NowPlayingScreen> createState() => _NowPlayingScreenState();
@@ -404,6 +406,20 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                     isPowerSaveMode: widget.isPowerSaveMode,
                     sleepTimerLabel: widget.sleepTimerLabel,
                     sleepTimerLabelListenable: widget.sleepTimerLabelListenable,
+                    onTapSleepTimer: (widget.onSetSleepTimerMinutes != null ||
+                            widget.onSetSleepTimerEndOfTrack != null ||
+                            widget.onCancelSleepTimer != null)
+                        ? () => showSleepTimerBottomSheet(
+                              context,
+                              sleepTimerLabel: _effectiveSleepTimerLabel,
+                              isPowerSaveMode: widget.isPowerSaveMode,
+                              onSetSleepTimerMinutes:
+                                  widget.onSetSleepTimerMinutes,
+                              onSetSleepTimerEndOfTrack:
+                                  widget.onSetSleepTimerEndOfTrack,
+                              onCancelSleepTimer: widget.onCancelSleepTimer,
+                            )
+                        : null,
                     mediaModeToggle: showTopMediaToggle
                         ? _MediaModeToggle(
                             mediaMode: widget.mediaMode,
@@ -608,6 +624,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                         onSetSleepTimerEndOfTrack:
                             widget.onSetSleepTimerEndOfTrack,
                         onCancelSleepTimer: widget.onCancelSleepTimer,
+                        onOpenEqualizer: widget.onOpenEqualizer,
                         onToggleDownload: widget.onToggleDownload,
                         onPlayNext: widget.onPlayNext,
                         onAddToQueue: widget.onAddToQueue,
@@ -686,6 +703,7 @@ class _TopBar extends StatelessWidget {
     required this.isPowerSaveMode,
     this.sleepTimerLabel,
     this.sleepTimerLabelListenable,
+    this.onTapSleepTimer,
     this.mediaModeToggle,
   });
 
@@ -693,42 +711,60 @@ class _TopBar extends StatelessWidget {
   final bool isPowerSaveMode;
   final String? sleepTimerLabel;
   final ValueListenable<String?>? sleepTimerLabelListenable;
+  final VoidCallback? onTapSleepTimer;
   final Widget? mediaModeToggle;
 
   Widget _buildSleepTimerPill(String? label) {
-    if (label == null || label.trim().isEmpty) {
+    final bool hasLabel = label != null && label.trim().isNotEmpty;
+    if (!hasLabel && onTapSleepTimer == null) {
       return const SizedBox.shrink();
     }
-    return Container(
-      key: const ValueKey<String>('now_playing_sleep_timer_pill'),
-      padding: const EdgeInsets.symmetric(
-        horizontal: 10.0,
-        vertical: 5.0,
-      ),
-      decoration: BoxDecoration(
-        color: FlumusicColors.surfaceContainer.withValues(alpha: 0.72),
-        borderRadius: BorderRadius.circular(FlumusicRadius.full),
-        border: Border.all(color: FlumusicColors.glassBorder),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          const Icon(
-            CupertinoIcons.moon_zzz_fill,
-            size: 13.0,
-            color: FlumusicColors.accent,
-          ),
-          const SizedBox(width: 4.0),
-          Text(
-            label,
-            style: FlumusicTypography.labelSm.copyWith(
-              color: FlumusicColors.onSurface,
-              fontFeatures: const <FontFeature>[
-                FontFeature.tabularFigures(),
-              ],
+    if (!hasLabel) {
+      return IconButton(
+        key: const ValueKey<String>('now_playing_sleep_timer_button'),
+        tooltip: 'Temporizador de apagado',
+        padding: EdgeInsets.zero,
+        onPressed: onTapSleepTimer,
+        icon: Icon(
+          CupertinoIcons.moon_zzz,
+          size: 20.0,
+          color: FlumusicColors.onSurface.withValues(alpha: 0.78),
+        ),
+      );
+    }
+    return GestureDetector(
+      onTap: onTapSleepTimer,
+      child: Container(
+        key: const ValueKey<String>('now_playing_sleep_timer_pill'),
+        padding: const EdgeInsets.symmetric(
+          horizontal: 10.0,
+          vertical: 5.0,
+        ),
+        decoration: BoxDecoration(
+          color: FlumusicColors.surfaceContainer.withValues(alpha: 0.72),
+          borderRadius: BorderRadius.circular(FlumusicRadius.full),
+          border: Border.all(color: FlumusicColors.glassBorder),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            const Icon(
+              CupertinoIcons.moon_zzz_fill,
+              size: 13.0,
+              color: FlumusicColors.accent,
             ),
-          ),
-        ],
+            const SizedBox(width: 4.0),
+            Text(
+              label,
+              style: FlumusicTypography.labelSm.copyWith(
+                color: FlumusicColors.onSurface,
+                fontFeatures: const <FontFeature>[
+                  FontFeature.tabularFigures(),
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

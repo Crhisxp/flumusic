@@ -79,7 +79,7 @@ void main() {
       );
       expect(
         FlumusicVisualStyle.fromStorageKey(null),
-        FlumusicVisualStyle.liquidGlass,
+        FlumusicVisualStyle.normal,
       );
     });
 
@@ -268,10 +268,13 @@ void main() {
         // 1. MiniPlayer -> regular + outer shadow
         await tester.pumpWidget(
           _wrapApp(
-            MiniPlayer(
-              playbackState: _playback(),
-              ambientPalette: AlbumPalette.fallback,
-              onPlayPause: () {},
+            FlumusicVisualStyleScope(
+              style: FlumusicVisualStyle.liquidGlass,
+              child: MiniPlayer(
+                playbackState: _playback(),
+                ambientPalette: AlbumPalette.fallback,
+                onPlayPause: () {},
+              ),
             ),
           ),
         );
@@ -286,7 +289,10 @@ void main() {
         // 2. AppShell -> floating pill bottom dock + scroll edge fade
         await tester.pumpWidget(
           _wrapApp(
-            const AppShell(),
+            const FlumusicVisualStyleScope(
+              style: FlumusicVisualStyle.liquidGlass,
+              child: AppShell(),
+            ),
             withScaffold: false,
           ),
         );
@@ -433,7 +439,11 @@ void main() {
         await tester.tap(visualRow);
         await tester.pumpAndSettle();
         expect(find.text('Normal'), findsOneWidget);
-        expect(find.text('Liquid Glass'), findsWidgets);
+        expect(find.text('Liquid Glass (Beta)'), findsWidgets);
+        expect(
+          find.text('Experimental — efecto translúcido en fase beta'),
+          findsWidgets,
+        );
         expect(find.textContaining('Motion Blur'), findsNothing);
         expect(find.textContaining('Estándar · Blur ligero'), findsNothing);
 

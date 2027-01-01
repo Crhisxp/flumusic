@@ -6,6 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
 use serde::{Deserialize, Serialize};
 
+use crate::audio::{EqBand, EqProfile};
 use crate::domain::{
     AppPreferences, AudioQuality, AudioQueue, CacheClearScope, DownloadStatus, DownloadedTrackInfo,
     LyricsKind, LyricsLine, LyricsPayload, LyricsSource, LyricsWord, PlaybackError, Playlist,
@@ -168,6 +169,18 @@ CREATE INDEX IF NOT EXISTS idx_lyrics_translation_cache_expires_at
     ON lyrics_translation_cache (expires_at_epoch_ms);
 "#;
 
+const MIGRATION_007: &str = r#"
+CREATE TABLE IF NOT EXISTS eq_profiles (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    enabled INTEGER NOT NULL,
+    preamp_db REAL NOT NULL,
+    limiter_enabled INTEGER NOT NULL,
+    bands_json TEXT NOT NULL,
+    updated_at_epoch_ms INTEGER NOT NULL
+);
+"#;
+
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, MIGRATION_001),
     (2, MIGRATION_002),
@@ -175,11 +188,13 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (4, MIGRATION_004),
     (5, MIGRATION_005),
     (6, MIGRATION_006),
+    (7, MIGRATION_007),
 ];
 
 const SETTING_LYRICS_OFFSET_MS: &str = "lyrics_offset_ms";
 const SETTING_YOUTUBE_AUTH_COOKIES: &str = "ytm_auth_cookies";
 const SETTING_APP_PREFERENCES_JSON: &str = "app_preferences_json";
+const SETTING_ACTIVE_EQ_PROFILE_JSON: &str = "active_eq_profile_json";
 
 fn default_prefer_word_by_word() -> bool {
     true
@@ -1700,6 +1715,128 @@ impl MetadataSyncProvider for SqliteMetadataStore {
             .map_err(|err| storage_error(op, err.to_string()))?;
         Ok(Some((lines_json, detected_lang)))
     }
+
+    fn load_active_eq_profile(&self) -> Result<Option<EqProfile>, PlaybackError> {
+        let op = "load_active_eq_profile";
+        let conn = self.lock_conn(op)?;
+        let json_opt: Option<String> = conn
+            .query_row(
+                "SELECT value FROM app_settings WHERE key = ?1",
+                params![SETTING_ACTIVE_EQ_PROFILE_JSON],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|err| storage_error(op, err.to_string()))?;
+
+        let Some(json) = json_opt else {
+            return Ok(None);
+        };
+        let profile: EqProfile = serde_json::from_str(&json)
+            .map_err(|err| storage_error(op, format!("invalid eq profile json: {err}")))?;
+        Ok(Some(profile.sanitized()))
+    }
+
+    fn save_active_eq_profile(&self, profile: &EqProfile) -> Result<EqProfile, PlaybackError> {
+        let op = "save_active_eq_profile";
+        let sanitized = profile.sanitized();
+        let json =
+            serde_json::to_string(&sanitized).map_err(|err| storage_error(op, err.to_string()))?;
+        let conn = self.lock_conn(op)?;
+        conn.execute(
+            "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![SETTING_ACTIVE_EQ_PROFILE_JSON, json],
+        )
+        .map_err(|err| storage_error(op, err.to_string()))?;
+        Ok(sanitized)
+    }
+
+    fn list_eq_profiles(&self) -> Result<Vec<EqProfile>, PlaybackError> {
+        let op = "list_eq_profiles";
+        let conn = self.lock_conn(op)?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, name, enabled, preamp_db, limiter_enabled, bands_json
+                 FROM eq_profiles
+                 ORDER BY updated_at_epoch_ms DESC, name ASC",
+            )
+            .map_err(|err| storage_error(op, err.to_string()))?;
+        let rows = stmt
+            .query_map([], |row| {
+                let id: String = row.get(0)?;
+                let name: String = row.get(1)?;
+                let enabled: i64 = row.get(2)?;
+                let preamp_db: f64 = row.get(3)?;
+                let limiter_enabled: i64 = row.get(4)?;
+                let bands_json: String = row.get(5)?;
+                Ok((id, name, enabled, preamp_db, limiter_enabled, bands_json))
+            })
+            .map_err(|err| storage_error(op, err.to_string()))?;
+
+        let mut profiles = Vec::new();
+        for row in rows {
+            let (id, name, enabled, preamp_db, limiter_enabled, bands_json) =
+                row.map_err(|err| storage_error(op, err.to_string()))?;
+            let bands: Vec<EqBand> = serde_json::from_str(&bands_json).unwrap_or_default();
+            profiles.push(
+                EqProfile {
+                    id,
+                    name,
+                    enabled: enabled != 0,
+                    preamp_db: preamp_db as f32,
+                    bands,
+                    limiter_enabled: limiter_enabled != 0,
+                }
+                .sanitized(),
+            );
+        }
+        Ok(profiles)
+    }
+
+    fn upsert_eq_profile(
+        &self,
+        profile: &EqProfile,
+        updated_at_epoch_ms: u64,
+    ) -> Result<EqProfile, PlaybackError> {
+        let op = "upsert_eq_profile";
+        let sanitized = profile.sanitized();
+        let bands_json = serde_json::to_string(&sanitized.bands)
+            .map_err(|err| storage_error(op, err.to_string()))?;
+        let updated_at = u64_to_i64(updated_at_epoch_ms, op)?;
+        let conn = self.lock_conn(op)?;
+        conn.execute(
+            "INSERT INTO eq_profiles (
+                 id, name, enabled, preamp_db, limiter_enabled, bands_json, updated_at_epoch_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(id) DO UPDATE SET
+                 name = excluded.name,
+                 enabled = excluded.enabled,
+                 preamp_db = excluded.preamp_db,
+                 limiter_enabled = excluded.limiter_enabled,
+                 bands_json = excluded.bands_json,
+                 updated_at_epoch_ms = excluded.updated_at_epoch_ms",
+            params![
+                sanitized.id,
+                sanitized.name,
+                i64::from(sanitized.enabled),
+                f64::from(sanitized.preamp_db),
+                i64::from(sanitized.limiter_enabled),
+                bands_json,
+                updated_at,
+            ],
+        )
+        .map_err(|err| storage_error(op, err.to_string()))?;
+        Ok(sanitized)
+    }
+
+    fn delete_eq_profile(&self, profile_id: &str) -> Result<bool, PlaybackError> {
+        let op = "delete_eq_profile";
+        let conn = self.lock_conn(op)?;
+        let deleted = conn
+            .execute("DELETE FROM eq_profiles WHERE id = ?1", params![profile_id])
+            .map_err(|err| storage_error(op, err.to_string()))?;
+        Ok(deleted > 0)
+    }
 }
 
 fn read_download_row(
@@ -2277,7 +2414,7 @@ mod tests {
                     row.get(0)
                 })
                 .expect("count migrations");
-            assert_eq!(migration_count, 6);
+            assert_eq!(migration_count, 7);
             drop(conn);
 
             store.add_favorite(&track, 1000).expect("add favorite");
@@ -3745,5 +3882,61 @@ mod tests {
             .load_lyrics_translation_cache(key, "translate", "es", "hash-a", 2_000)
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn eq_profiles_crud_and_active_profile_persist_across_reopen() {
+        use crate::audio::{EqBand, EqFilterType};
+
+        let store = SqliteMetadataStore::open_in_memory().unwrap();
+        assert!(store.load_active_eq_profile().unwrap().is_none());
+        assert!(store.list_eq_profiles().unwrap().is_empty());
+
+        let custom = EqProfile {
+            id: "custom-hd600".to_string(),
+            name: "HD 600".to_string(),
+            enabled: true,
+            preamp_db: -4.5,
+            bands: vec![
+                EqBand {
+                    enabled: true,
+                    filter_type: EqFilterType::LowShelf,
+                    freq_hz: 105.0,
+                    gain_db: 4.5,
+                    q: 0.71,
+                },
+                EqBand {
+                    enabled: true,
+                    filter_type: EqFilterType::Peaking,
+                    freq_hz: 3_000.0,
+                    gain_db: -2.0,
+                    q: 1.5,
+                },
+            ],
+            limiter_enabled: true,
+        };
+
+        let saved_active = store.save_active_eq_profile(&custom).unwrap();
+        assert_eq!(saved_active, custom);
+        assert_eq!(
+            store.load_active_eq_profile().unwrap(),
+            Some(custom.clone())
+        );
+
+        store.upsert_eq_profile(&custom, 1_000).unwrap();
+        let listed = store.list_eq_profiles().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0], custom);
+
+        let mut updated = custom.clone();
+        updated.preamp_db = -3.0;
+        store.upsert_eq_profile(&updated, 2_000).unwrap();
+        let listed_after_update = store.list_eq_profiles().unwrap();
+        assert_eq!(listed_after_update.len(), 1);
+        assert_eq!(listed_after_update[0].preamp_db, -3.0);
+
+        assert!(store.delete_eq_profile("custom-hd600").unwrap());
+        assert!(!store.delete_eq_profile("custom-hd600").unwrap());
+        assert!(store.list_eq_profiles().unwrap().is_empty());
     }
 }

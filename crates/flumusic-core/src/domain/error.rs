@@ -157,6 +157,9 @@ impl fmt::Display for PlaybackError {
 
 impl std::error::Error for PlaybackError {}
 
+/// Canonical domain error alias matching [`PlaybackError`].
+pub type DomainError = PlaybackError;
+
 #[cfg(test)]
 mod tests {
     use std::error::Error;

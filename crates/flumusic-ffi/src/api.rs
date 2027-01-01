@@ -2,6 +2,7 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
+use flumusic_core::audio::{evaluate_response_db, EqProfile};
 use flumusic_core::domain::{
     AlbumDetail, AppPreferences, ArtistDetail, AudioCodec, AudioQuality, AudioQueue,
     CacheClearScope, DownloadStatus, DownloadedTrackInfo, GenreBrowseResult, HomeFeed, LyricsLine,
@@ -1212,4 +1213,71 @@ pub fn validate_playlist(playlist: Playlist) -> Result<Playlist, PlaybackError> 
 /// Validates and returns a canonical [`SearchResult`] across the FFI boundary.
 pub fn validate_search_result(result: SearchResult) -> Result<SearchResult, PlaybackError> {
     Ok(result)
+}
+
+/// Returns the active parametric EQ profile and enabled state.
+pub fn get_eq_state() -> Result<EqProfile, PlaybackError> {
+    observe_api(
+        "get_eq_state",
+        with_runtime_result(|rt| Ok(rt.get_eq_state())),
+    )
+}
+
+/// Updates and persists the active parametric EQ profile, applying it live to the audio engine.
+pub fn set_eq_profile(profile: EqProfile) -> Result<EqProfile, PlaybackError> {
+    observe_api(
+        "set_eq_profile",
+        with_runtime_result(|rt| rt.set_eq_profile(profile)),
+    )
+}
+
+/// Enables or disables the active parametric EQ profile and persists the state.
+pub fn set_eq_enabled(enabled: bool) -> Result<EqProfile, PlaybackError> {
+    observe_api(
+        "set_eq_enabled",
+        with_runtime_result(|rt| rt.set_eq_enabled(enabled)),
+    )
+}
+
+/// Lists factory built-in EQ presets followed by saved/imported user profiles.
+pub fn list_eq_profiles() -> Result<Vec<EqProfile>, PlaybackError> {
+    observe_api(
+        "list_eq_profiles",
+        with_runtime_result(FfiRuntime::list_eq_profiles),
+    )
+}
+
+/// Creates or updates a user EQ profile in SQLite storage.
+pub fn save_eq_profile(profile: EqProfile) -> Result<EqProfile, PlaybackError> {
+    observe_api(
+        "save_eq_profile",
+        with_runtime_result(|rt| rt.save_eq_profile(profile)),
+    )
+}
+
+/// Deletes a user EQ profile by ID from SQLite storage.
+pub fn delete_eq_profile(profile_id: String) -> Result<bool, PlaybackError> {
+    observe_api(
+        "delete_eq_profile",
+        with_runtime_result(|rt| rt.delete_eq_profile(&profile_id)),
+    )
+}
+
+/// Parses an AutoEq / Equalizer APO text profile, saves it to SQLite, and returns it.
+pub fn import_autoeq_profile(name: String, raw_text: String) -> Result<EqProfile, PlaybackError> {
+    observe_api(
+        "import_autoeq_profile",
+        with_runtime_result(|rt| rt.import_autoeq_profile(&name, &raw_text)),
+    )
+}
+
+/// Evaluates the exact combined magnitude response curve (in dB) for `profile` at `freqs_hz`
+/// assuming the engine's canonical 48 kHz sample rate.
+#[flutter_rust_bridge::frb(sync)]
+pub fn evaluate_eq_curve(profile: EqProfile, freqs_hz: Vec<f32>) -> Vec<f32> {
+    evaluate_response_db(
+        &profile,
+        flumusic_core::audio::DEFAULT_SAMPLE_RATE_HZ as f32,
+        &freqs_hz,
+    )
 }

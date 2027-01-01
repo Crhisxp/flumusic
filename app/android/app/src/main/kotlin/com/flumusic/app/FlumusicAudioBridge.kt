@@ -24,7 +24,10 @@ import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.session.MediaSession
@@ -94,6 +97,8 @@ class FlumusicAudioBridge(private val appContext: Context) {
     }
     private var exoPlayer: ExoPlayer? = null
     private var mediaSession: MediaSession? = null
+    @OptIn(UnstableApi::class)
+    private val eqAudioProcessor = FlumusicEqAudioProcessor()
     @OptIn(UnstableApi::class)
     @Volatile
     private var audioCache: SimpleCache? = null
@@ -283,6 +288,9 @@ class FlumusicAudioBridge(private val appContext: Context) {
                 cancelFadeOutInternal(restoreVolume = true)
                 result.success(null)
             }
+            "setEqConfig", "applyEqProfile" -> {
+                handleSetEqConfig(call, result)
+            }
             "getAudioCacheStats" -> {
                 val cacheDir = File(appContext.noBackupFilesDir, AUDIO_CACHE_DIR_NAME)
                 val usedBytes = computeDirectorySizeBytes(cacheDir)
@@ -383,7 +391,21 @@ class FlumusicAudioBridge(private val appContext: Context) {
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
 
-        val player = ExoPlayer.Builder(appContext)
+        val renderersFactory = object : DefaultRenderersFactory(appContext) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean,
+            ): AudioSink {
+                return DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(enableFloatOutput)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioProcessors(arrayOf(eqAudioProcessor))
+                    .build()
+            }
+        }
+
+        val player = ExoPlayer.Builder(appContext, renderersFactory)
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
             .setHandleAudioBecomingNoisy(true)
             .build()
@@ -396,6 +418,39 @@ class FlumusicAudioBridge(private val appContext: Context) {
             .build()
 
         return player
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun handleSetEqConfig(call: MethodCall, result: MethodChannel.Result) {
+        val enabled = call.argument<Boolean>("enabled") ?: false
+        val preampDb = call.argument<Number>("preampDb")?.toDouble() ?: 0.0
+        val limiterEnabled = call.argument<Boolean>("limiterEnabled") ?: true
+        val rawBands = call.argument<List<*>>("bands") ?: emptyList<Any>()
+        val bands = ArrayList<FlumusicEqAudioProcessor.EqBandConfig>(minOf(rawBands.size, FlumusicEqAudioProcessor.MAX_BANDS))
+        for (entry in rawBands) {
+            val map = entry as? Map<*, *> ?: continue
+            val bandEnabled = map["enabled"] as? Boolean ?: true
+            if (!bandEnabled) continue
+            val filterTypeStr = (map["filterType"] as? String)?.trim()?.lowercase() ?: "peaking"
+            val filterType = when (filterTypeStr) {
+                "lowshelf", "ls", "lsc" -> FlumusicEqAudioProcessor.TYPE_LOW_SHELF
+                "highshelf", "hs", "hsc" -> FlumusicEqAudioProcessor.TYPE_HIGH_SHELF
+                "lowpass", "lp", "lpq" -> FlumusicEqAudioProcessor.TYPE_LOW_PASS
+                "highpass", "hp", "hpq" -> FlumusicEqAudioProcessor.TYPE_HIGH_PASS
+                else -> FlumusicEqAudioProcessor.TYPE_PEAKING
+            }
+            val freqHz = (map["freqHz"] as? Number)?.toDouble() ?: 1_000.0
+            val gainDb = (map["gainDb"] as? Number)?.toDouble() ?: 0.0
+            val q = (map["q"] as? Number)?.toDouble() ?: 0.707
+            bands.add(FlumusicEqAudioProcessor.EqBandConfig(filterType, freqHz, gainDb, q))
+        }
+        eqAudioProcessor.applyConfig(
+            enabled = enabled,
+            preampDb = preampDb,
+            limiterEnabled = limiterEnabled,
+            bands = bands,
+        )
+        result.success(null)
     }
 
     @OptIn(UnstableApi::class)

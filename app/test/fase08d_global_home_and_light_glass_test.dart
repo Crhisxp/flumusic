@@ -277,10 +277,10 @@ void main() {
         const LiquidGlassThemePreset light = FlumusicGlassPresets.light;
 
         expect(light.isLightTheme, isTrue);
-        expect(light.tintAlphaFor(0.0), closeTo(0.05, 1e-4));
-        expect(light.tintAlphaFor(0.45), inInclusiveRange(0.07, 0.085));
-        expect(light.tintAlphaFor(1.0), closeTo(0.11, 1e-4));
-        expect(light.blurSigmaFor(0.45), lessThanOrEqualTo(1.0));
+        expect(light.tintAlphaFor(0.0), closeTo(0.24, 1e-4));
+        expect(light.tintAlphaFor(0.45), inInclusiveRange(0.29, 0.32));
+        expect(light.tintAlphaFor(1.0), closeTo(0.38, 1e-4));
+        expect(light.blurSigmaFor(0.45), inInclusiveRange(6.5, 7.2));
         expect(light.ambientShadowAlpha, lessThanOrEqualTo(0.08));
         expect(light.contactShadowAlpha, lessThanOrEqualTo(0.05));
         expect(light.scrollEdgeFadeMaxAlpha, lessThanOrEqualTo(0.24));
@@ -297,7 +297,7 @@ void main() {
           surfaceOrigin: const Offset(16.0, 740.0),
         );
         expect(uniforms[kLiquidGlassUniformIsLightTheme], 1.0);
-        expect(uniforms[kLiquidGlassUniformTintAlpha], inInclusiveRange(0.07, 0.085));
+        expect(uniforms[kLiquidGlassUniformTintAlpha], inInclusiveRange(0.29, 0.32));
         expect(uniforms[kLiquidGlassUniformMirrorReflectivity], closeTo(0.86, 1e-4));
       },
     );

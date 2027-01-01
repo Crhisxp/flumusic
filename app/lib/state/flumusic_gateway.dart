@@ -1,4 +1,5 @@
 import '../src/rust/api.dart' as rust_api;
+import '../src/rust/third_party/flumusic_core/audio/dsp.dart';
 import '../src/rust/third_party/flumusic_core/domain/types.dart';
 
 /// Gateway abstraction over the Rust FFI domain and playback runtime.
@@ -249,6 +250,37 @@ class RustFlumusicGateway implements FlumusicGateway {
 
   Future<BigInt> applySmartDownloadEviction() =>
       rust_api.applySmartDownloadEviction();
+
+  Future<EqProfile> getEqState() => rust_api.getEqState();
+
+  Future<EqProfile> setEqProfile({required EqProfile profile}) =>
+      rust_api.setEqProfile(profile: profile);
+
+  Future<EqProfile> setEqEnabled({required bool enabled}) =>
+      rust_api.setEqEnabled(enabled: enabled);
+
+  Future<List<EqProfile>> listEqProfiles() => rust_api.listEqProfiles();
+
+  Future<EqProfile> saveEqProfile({required EqProfile profile}) =>
+      rust_api.saveEqProfile(profile: profile);
+
+  Future<bool> deleteEqProfile({required String profileId}) =>
+      rust_api.deleteEqProfile(profileId: profileId);
+
+  Future<EqProfile> importAutoeqProfile({
+    required String name,
+    required String rawText,
+  }) =>
+      rust_api.importAutoeqProfile(name: name, rawText: rawText);
+
+  List<double> evaluateEqCurve({
+    required EqProfile profile,
+    required List<double> freqsHz,
+  }) =>
+      rust_api
+          .evaluateEqCurve(profile: profile, freqsHz: freqsHz)
+          .map((double v) => v)
+          .toList(growable: false);
 
   @override
   Future<SearchResult> search({required String query}) =>

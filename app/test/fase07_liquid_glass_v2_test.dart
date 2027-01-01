@@ -339,11 +339,14 @@ void main() {
         await tester.pumpWidget(
           MaterialApp(
             theme: FlumusicTheme.dark(),
-            home: AppShell(
-              playbackState: _samplePlayback(),
-              onPlayPause: () {},
-              homeBuilder: (BuildContext context, EdgeInsets padding) =>
-                  const SizedBox.expand(),
+            home: FlumusicVisualStyleScope(
+              style: FlumusicVisualStyle.liquidGlass,
+              child: AppShell(
+                playbackState: _samplePlayback(),
+                onPlayPause: () {},
+                homeBuilder: (BuildContext context, EdgeInsets padding) =>
+                    const SizedBox.expand(),
+              ),
             ),
           ),
         );

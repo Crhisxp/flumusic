@@ -11,6 +11,7 @@ import '../screens/home_screen.dart';
 import '../screens/search_screen.dart';
 import '../screens/settings_screen.dart';
 import '../src/rust/api.dart' as rust_api;
+import '../src/rust/third_party/flumusic_core/audio/dsp.dart';
 import '../src/rust/third_party/flumusic_core/domain/error.dart';
 import '../src/rust/third_party/flumusic_core/domain/types.dart';
 import '../widgets/state_views.dart';
@@ -251,7 +252,250 @@ class FlumusicController extends ChangeNotifier {
 
   ValueListenable<String?> get sleepTimerLabelListenable =>
       _sleepTimerLabelNotifier;
+  ValueListenable<String?> get sleepTimerListenable => _sleepTimerLabelNotifier;
   String? get sleepTimerLabel => _sleepTimerLabelNotifier.value;
+
+  // Parametric EQ state backed by a dedicated ValueNotifier so slider drags
+  // never trigger global rebuilds across Home/Search.
+  static const EqProfile kDefaultFlatEqProfile = EqProfile(
+    id: 'preset-flat',
+    name: 'Flat',
+    enabled: false,
+    preampDb: 0.0,
+    bands: <EqBand>[],
+    limiterEnabled: true,
+  );
+
+  static const int kDefaultEqCurvePoints = 80;
+
+  static List<double> defaultEqCurveFreqs({int points = kDefaultEqCurvePoints}) {
+    final int count = points < 2 ? 2 : points;
+    const double minLog = 1.3010299956639813; // log10(20)
+    const double maxLog = 4.301029995663981; // log10(20000)
+    return List<double>.generate(
+      count,
+      (int i) => pow(10.0, minLog + (maxLog - minLog) * (i / (count - 1)))
+          .toDouble(),
+      growable: false,
+    );
+  }
+
+  static final List<double> _eqCurveFreqs = defaultEqCurveFreqs();
+
+  final ValueNotifier<EqState> _eqNotifier = ValueNotifier<EqState>(
+    EqState(
+      activeProfile: kDefaultFlatEqProfile,
+      profiles: const <EqProfile>[kDefaultFlatEqProfile],
+      curveDb: List<double>.filled(kDefaultEqCurvePoints, 0.0, growable: false),
+    ),
+  );
+  Timer? _eqDebounceTimer;
+  EqProfile? _pendingEqProfile;
+
+  ValueListenable<EqState> get eqListenable => _eqNotifier;
+  EqState get eqState => _eqNotifier.value;
+
+  void _syncEqToNativePlayer(EqProfile profile) {
+    final NativeAudioPlayerBridge player = _audioPlayer;
+    if (player is MethodChannelNativeAudioPlayerBridge) {
+      unawaited(player.applyEqProfile(profile));
+    }
+  }
+
+  List<double> evaluateEqCurve(EqProfile profile, List<double> freqsHz) {
+    final FlumusicGateway gw = _gateway;
+    if (gw is RustFlumusicGateway) {
+      try {
+        return gw.evaluateEqCurve(profile: profile, freqsHz: freqsHz);
+      } catch (_) {
+        // Fall through to flat curve when FFI is unavailable (e.g. tests).
+      }
+    }
+    return List<double>.filled(freqsHz.length, 0.0, growable: false);
+  }
+
+  Future<void> loadEqState() async {
+    if (_disposed) return;
+    final FlumusicGateway gw = _gateway;
+    if (gw is! RustFlumusicGateway) return;
+
+    _eqNotifier.value = _eqNotifier.value.copyWith(
+      isLoading: true,
+      clearError: true,
+    );
+    try {
+      final EqProfile active = await gw.getEqState();
+      final List<EqProfile> profiles = await gw.listEqProfiles();
+      if (_disposed) return;
+      _eqNotifier.value = EqState(
+        activeProfile: active,
+        profiles: profiles.isEmpty ? const <EqProfile>[kDefaultFlatEqProfile] : profiles,
+        curveDb: evaluateEqCurve(active, _eqCurveFreqs),
+        isLoading: false,
+      );
+      _syncEqToNativePlayer(active);
+    } catch (e) {
+      if (_disposed) return;
+      _eqNotifier.value = _eqNotifier.value.copyWith(
+        isLoading: false,
+        errorMessage: 'No se pudo cargar el ecualizador: $e',
+      );
+    }
+  }
+
+  Future<EqProfile> setEqEnabled(bool enabled) async {
+    final EqProfile next = EqProfile(
+      id: _eqNotifier.value.activeProfile.id,
+      name: _eqNotifier.value.activeProfile.name,
+      enabled: enabled,
+      preampDb: _eqNotifier.value.activeProfile.preampDb,
+      bands: _eqNotifier.value.activeProfile.bands,
+      limiterEnabled: _eqNotifier.value.activeProfile.limiterEnabled,
+    );
+    _eqNotifier.value = _eqNotifier.value.copyWith(
+      activeProfile: next,
+      curveDb: evaluateEqCurve(next, _eqCurveFreqs),
+      clearError: true,
+    );
+    _syncEqToNativePlayer(next);
+    final FlumusicGateway gw = _gateway;
+    if (gw is! RustFlumusicGateway) return next;
+    try {
+      final EqProfile saved = await gw.setEqEnabled(enabled: enabled);
+      if (!_disposed) {
+        _eqNotifier.value = _eqNotifier.value.copyWith(
+          activeProfile: saved,
+          curveDb: evaluateEqCurve(saved, _eqCurveFreqs),
+          clearError: true,
+        );
+      }
+      return saved;
+    } catch (e) {
+      if (!_disposed) {
+        _eqNotifier.value = _eqNotifier.value.copyWith(
+          errorMessage: 'No se pudo cambiar el estado del EQ: $e',
+        );
+      }
+      return next;
+    }
+  }
+
+  Future<EqProfile> setEqProfile(
+    EqProfile profile, {
+    bool debounce = false,
+  }) async {
+    _eqNotifier.value = _eqNotifier.value.copyWith(
+      activeProfile: profile,
+      curveDb: evaluateEqCurve(profile, _eqCurveFreqs),
+      clearError: true,
+    );
+    _syncEqToNativePlayer(profile);
+
+    if (debounce) {
+      _pendingEqProfile = profile;
+      _eqDebounceTimer?.cancel();
+      _eqDebounceTimer = Timer(const Duration(milliseconds: 60), () {
+        final EqProfile? pending = _pendingEqProfile;
+        _pendingEqProfile = null;
+        if (pending != null && !_disposed) {
+          unawaited(_commitEqProfile(pending));
+        }
+      });
+      return profile;
+    }
+
+    _eqDebounceTimer?.cancel();
+    _pendingEqProfile = null;
+    return _commitEqProfile(profile);
+  }
+
+  Future<EqProfile> _commitEqProfile(EqProfile profile) async {
+    final FlumusicGateway gw = _gateway;
+    if (gw is! RustFlumusicGateway) return profile;
+    try {
+      final EqProfile saved = await gw.setEqProfile(profile: profile);
+      if (!_disposed) {
+        _eqNotifier.value = _eqNotifier.value.copyWith(
+          activeProfile: saved,
+          curveDb: evaluateEqCurve(saved, _eqCurveFreqs),
+          clearError: true,
+        );
+      }
+      return saved;
+    } catch (e) {
+      if (!_disposed) {
+        _eqNotifier.value = _eqNotifier.value.copyWith(
+          errorMessage: 'No se pudo aplicar el perfil EQ: $e',
+        );
+      }
+      return profile;
+    }
+  }
+
+  Future<EqProfile> saveEqProfile(EqProfile profile) async {
+    final FlumusicGateway gw = _gateway;
+    final EqProfile saved = gw is RustFlumusicGateway
+        ? await gw.saveEqProfile(profile: profile)
+        : profile;
+    final List<EqProfile> updated = List<EqProfile>.from(
+      _eqNotifier.value.profiles,
+    );
+    final int existingIdx = updated.indexWhere((EqProfile p) => p.id == saved.id);
+    if (existingIdx >= 0) {
+      updated[existingIdx] = saved;
+    } else {
+      updated.add(saved);
+    }
+    if (!_disposed) {
+      _eqNotifier.value = _eqNotifier.value.copyWith(
+        profiles: updated,
+        clearError: true,
+      );
+    }
+    return saved;
+  }
+
+  Future<bool> deleteEqProfile(String profileId) async {
+    final FlumusicGateway gw = _gateway;
+    final bool deleted = gw is RustFlumusicGateway
+        ? await gw.deleteEqProfile(profileId: profileId)
+        : _eqNotifier.value.profiles.any((EqProfile p) => p.id == profileId);
+    if (deleted && !_disposed) {
+      final List<EqProfile> nextProfiles = _eqNotifier.value.profiles
+          .where((EqProfile p) => p.id != profileId)
+          .toList(growable: false);
+      _eqNotifier.value = _eqNotifier.value.copyWith(
+        profiles: nextProfiles,
+        clearError: true,
+      );
+    }
+    return deleted;
+  }
+
+  Future<EqProfile> importAutoEqProfile({
+    required String name,
+    required String rawText,
+  }) async {
+    final FlumusicGateway gw = _gateway;
+    if (gw is! RustFlumusicGateway) {
+      throw StateError('AutoEq import requires native Rust backend');
+    }
+    final EqProfile imported = await gw.importAutoeqProfile(
+      name: name,
+      rawText: rawText,
+    );
+    final EqProfile activated = await gw.setEqProfile(profile: imported);
+    final List<EqProfile> profiles = await gw.listEqProfiles();
+    if (!_disposed) {
+      _eqNotifier.value = EqState(
+        activeProfile: activated,
+        profiles: profiles,
+        curveDb: evaluateEqCurve(activated, _eqCurveFreqs),
+      );
+      _syncEqToNativePlayer(activated);
+    }
+    return activated;
+  }
   bool get isSleepTimerActive =>
       _sleepTimerEndOfTrack || _sleepTimerRemainingSeconds > 0;
   bool get isSleepTimerEndOfTrack => _sleepTimerEndOfTrack;
@@ -797,6 +1041,7 @@ class FlumusicController extends ChangeNotifier {
         : 'flumusic.db';
 
     await _gateway.initRuntime(dbPath: dbPath);
+    unawaited(loadEqState());
 
     if (_gateway is RustFlumusicGateway) {
       final RustFlumusicGateway rustGateway = _gateway;
@@ -4139,14 +4384,51 @@ class FlumusicController extends ChangeNotifier {
     _deferredMetadataTimer?.cancel();
     _nextTrackPrefetchTimer?.cancel();
     _sleepTimer?.cancel();
+    _eqDebounceTimer?.cancel();
     _positionMsNotifier.dispose();
     _playbackStateRevision.dispose();
     _lyricsRevision.dispose();
     _searchRevision.dispose();
     _sleepTimerLabelNotifier.dispose();
+    _eqNotifier.dispose();
     unawaited(_playbackSub?.cancel());
     unawaited(_nativeAudioSub?.cancel());
     unawaited(_bridgeEventsSub?.cancel());
     super.dispose();
+  }
+}
+
+/// Immutable snapshot of the parametric equalizer state exposed via
+/// [FlumusicController.eqListenable].
+class EqState {
+  const EqState({
+    required this.activeProfile,
+    required this.profiles,
+    required this.curveDb,
+    this.isLoading = false,
+    this.errorMessage,
+  });
+
+  final EqProfile activeProfile;
+  final List<EqProfile> profiles;
+  final List<double> curveDb;
+  final bool isLoading;
+  final String? errorMessage;
+
+  EqState copyWith({
+    EqProfile? activeProfile,
+    List<EqProfile>? profiles,
+    List<double>? curveDb,
+    bool? isLoading,
+    String? errorMessage,
+    bool clearError = false,
+  }) {
+    return EqState(
+      activeProfile: activeProfile ?? this.activeProfile,
+      profiles: profiles ?? this.profiles,
+      curveDb: curveDb ?? this.curveDb,
+      isLoading: isLoading ?? this.isLoading,
+      errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
+    );
   }
 }

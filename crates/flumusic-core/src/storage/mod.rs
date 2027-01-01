@@ -1,5 +1,6 @@
 pub mod sqlite;
 
+use crate::audio::EqProfile;
 use crate::domain::{
     AppPreferences, AudioQueue, CacheClearScope, DownloadedTrackInfo, LyricsLine, LyricsPayload,
     LyricsSource, PlaybackError, Playlist, QueueSnapshot, StorageStats, Track, TrackId,
@@ -265,6 +266,27 @@ pub trait MetadataSyncProvider: Send + Sync {
     ) -> Result<Option<(String, Option<String>)>, PlaybackError> {
         Ok(None)
     }
+
+    // Parametric EQ active state and saved/imported profiles
+    fn load_active_eq_profile(&self) -> Result<Option<EqProfile>, PlaybackError> {
+        Ok(None)
+    }
+    fn save_active_eq_profile(&self, profile: &EqProfile) -> Result<EqProfile, PlaybackError> {
+        Ok(profile.sanitized())
+    }
+    fn list_eq_profiles(&self) -> Result<Vec<EqProfile>, PlaybackError> {
+        Ok(Vec::new())
+    }
+    fn upsert_eq_profile(
+        &self,
+        profile: &EqProfile,
+        _updated_at_epoch_ms: u64,
+    ) -> Result<EqProfile, PlaybackError> {
+        Ok(profile.sanitized())
+    }
+    fn delete_eq_profile(&self, _profile_id: &str) -> Result<bool, PlaybackError> {
+        Ok(false)
+    }
 }
 
 #[cfg(test)]
@@ -517,5 +539,12 @@ mod tests {
             .load_lyrics_translation_cache("k", "translate", "es", "h1", 2_000)
             .unwrap()
             .is_none());
+
+        assert!(store.load_active_eq_profile().unwrap().is_none());
+        let eq = EqProfile::flat();
+        assert_eq!(store.save_active_eq_profile(&eq).unwrap(), eq);
+        assert!(store.list_eq_profiles().unwrap().is_empty());
+        assert_eq!(store.upsert_eq_profile(&eq, 1_000).unwrap(), eq);
+        assert!(!store.delete_eq_profile("custom").unwrap());
     }
 }

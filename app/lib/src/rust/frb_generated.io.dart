@@ -9,6 +9,7 @@ import 'dart:convert';
 import 'dart:ffi' as ffi;
 import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
+import 'third_party/flumusic_core/audio/dsp.dart';
 import 'third_party/flumusic_core/domain/error.dart';
 import 'third_party/flumusic_core/domain/types.dart';
 
@@ -103,6 +104,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   AudioQueue dco_decode_box_autoadd_audio_queue(dynamic raw);
 
   @protected
+  EqProfile dco_decode_box_autoadd_eq_profile(dynamic raw);
+
+  @protected
   LyricsLine dco_decode_box_autoadd_lyrics_line(dynamic raw);
 
   @protected
@@ -151,6 +155,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   DownloadedTrackInfo dco_decode_downloaded_track_info(dynamic raw);
 
   @protected
+  EqBand dco_decode_eq_band(dynamic raw);
+
+  @protected
+  EqFilterType dco_decode_eq_filter_type(dynamic raw);
+
+  @protected
+  EqProfile dco_decode_eq_profile(dynamic raw);
+
+  @protected
+  double dco_decode_f_32(dynamic raw);
+
+  @protected
   GenreBrowseResult dco_decode_genre_browse_result(dynamic raw);
 
   @protected
@@ -181,6 +197,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<DownloadedTrackInfo> dco_decode_list_downloaded_track_info(dynamic raw);
 
   @protected
+  List<EqBand> dco_decode_list_eq_band(dynamic raw);
+
+  @protected
+  List<EqProfile> dco_decode_list_eq_profile(dynamic raw);
+
+  @protected
   List<GenrePlaylistItem> dco_decode_list_genre_playlist_item(dynamic raw);
 
   @protected
@@ -197,6 +219,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<Playlist> dco_decode_list_playlist(dynamic raw);
+
+  @protected
+  List<double> dco_decode_list_prim_f_32_loose(dynamic raw);
+
+  @protected
+  Float32List dco_decode_list_prim_f_32_strict(dynamic raw);
 
   @protected
   Uint8List dco_decode_list_prim_u_8_strict(dynamic raw);
@@ -464,6 +492,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   AudioQueue sse_decode_box_autoadd_audio_queue(SseDeserializer deserializer);
 
   @protected
+  EqProfile sse_decode_box_autoadd_eq_profile(SseDeserializer deserializer);
+
+  @protected
   LyricsLine sse_decode_box_autoadd_lyrics_line(SseDeserializer deserializer);
 
   @protected
@@ -519,6 +550,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
       SseDeserializer deserializer);
 
   @protected
+  EqBand sse_decode_eq_band(SseDeserializer deserializer);
+
+  @protected
+  EqFilterType sse_decode_eq_filter_type(SseDeserializer deserializer);
+
+  @protected
+  EqProfile sse_decode_eq_profile(SseDeserializer deserializer);
+
+  @protected
+  double sse_decode_f_32(SseDeserializer deserializer);
+
+  @protected
   GenreBrowseResult sse_decode_genre_browse_result(
       SseDeserializer deserializer);
 
@@ -554,6 +597,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
       SseDeserializer deserializer);
 
   @protected
+  List<EqBand> sse_decode_list_eq_band(SseDeserializer deserializer);
+
+  @protected
+  List<EqProfile> sse_decode_list_eq_profile(SseDeserializer deserializer);
+
+  @protected
   List<GenrePlaylistItem> sse_decode_list_genre_playlist_item(
       SseDeserializer deserializer);
 
@@ -573,6 +622,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<Playlist> sse_decode_list_playlist(SseDeserializer deserializer);
+
+  @protected
+  List<double> sse_decode_list_prim_f_32_loose(SseDeserializer deserializer);
+
+  @protected
+  Float32List sse_decode_list_prim_f_32_strict(SseDeserializer deserializer);
 
   @protected
   Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer);
@@ -871,6 +926,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
       AudioQueue self, SseSerializer serializer);
 
   @protected
+  void sse_encode_box_autoadd_eq_profile(
+      EqProfile self, SseSerializer serializer);
+
+  @protected
   void sse_encode_box_autoadd_lyrics_line(
       LyricsLine self, SseSerializer serializer);
 
@@ -929,6 +988,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
       DownloadedTrackInfo self, SseSerializer serializer);
 
   @protected
+  void sse_encode_eq_band(EqBand self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_eq_filter_type(EqFilterType self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_eq_profile(EqProfile self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_f_32(double self, SseSerializer serializer);
+
+  @protected
   void sse_encode_genre_browse_result(
       GenreBrowseResult self, SseSerializer serializer);
 
@@ -966,6 +1037,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
       List<DownloadedTrackInfo> self, SseSerializer serializer);
 
   @protected
+  void sse_encode_list_eq_band(List<EqBand> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_eq_profile(
+      List<EqProfile> self, SseSerializer serializer);
+
+  @protected
   void sse_encode_list_genre_playlist_item(
       List<GenrePlaylistItem> self, SseSerializer serializer);
 
@@ -987,6 +1065,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_list_playlist(List<Playlist> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_prim_f_32_loose(
+      List<double> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_prim_f_32_strict(
+      Float32List self, SseSerializer serializer);
 
   @protected
   void sse_encode_list_prim_u_8_strict(

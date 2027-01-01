@@ -2,7 +2,7 @@ pub mod error;
 pub mod queue;
 pub mod types;
 
-pub use error::{PlaybackError, PlaybackErrorCode, PlaybackErrorDto};
+pub use error::{DomainError, PlaybackError, PlaybackErrorCode, PlaybackErrorDto};
 pub use queue::AudioQueue;
 pub use types::{
     AlbumDetail, AlbumSearchItem, AppPreferences, ArtistAlbum, ArtistDetail, ArtistSearchItem,

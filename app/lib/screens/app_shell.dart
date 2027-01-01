@@ -29,6 +29,7 @@ import 'library_screen.dart';
 import 'now_playing_screen.dart';
 import 'search_screen.dart';
 import 'settings_screen.dart';
+import 'equalizer_screen.dart';
 import 'synced_lyrics_screen.dart';
 import 'up_next_queue_sheet.dart';
 
@@ -304,6 +305,7 @@ class _AppShellState extends State<AppShell> {
                   onSetSleepTimerMinutes: controller.setSleepTimerMinutes,
                   onSetSleepTimerEndOfTrack: controller.setSleepTimerEndOfTrack,
                   onCancelSleepTimer: controller.cancelSleepTimer,
+                  onOpenEqualizer: () => _openEqualizer(context, controller),
                 ),
               );
             },
@@ -795,6 +797,17 @@ class _AppShellState extends State<AppShell> {
               onClearYouTubeAuthCookies: controller.clearYouTubeAuthCookies,
               onOpenLyricsAppearance: () =>
                   _openWiredLyricsAppearance(settingsContext, controller),
+              onOpenEqualizer: () =>
+                  _openEqualizer(settingsContext, controller),
+              sleepTimerLabel: controller.sleepTimerLabel,
+              onOpenSleepTimer: () => showSleepTimerBottomSheet(
+                settingsContext,
+                sleepTimerLabel: controller.sleepTimerLabel,
+                isPowerSaveMode: controller.isPowerSaveMode,
+                onSetSleepTimerMinutes: controller.setSleepTimerMinutes,
+                onSetSleepTimerEndOfTrack: controller.setSleepTimerEndOfTrack,
+                onCancelSleepTimer: controller.cancelSleepTimer,
+              ),
               onClearCacheScope: controller.clearCacheScope,
               onExportDiagnostics: controller.exportRedactedDiagnostics,
               onClearCache: () async {
@@ -889,7 +902,25 @@ class _AppShellState extends State<AppShell> {
       onSetSleepTimerMinutes: controller.setSleepTimerMinutes,
       onSetSleepTimerEndOfTrack: controller.setSleepTimerEndOfTrack,
       onCancelSleepTimer: controller.cancelSleepTimer,
+      onOpenEqualizer: () => _openEqualizer(context, controller),
       onShare: () => unawaited(_shareTrack(context, track)),
+    );
+  }
+
+  void _openEqualizer(BuildContext context, FlumusicController controller) {
+    Navigator.of(context, rootNavigator: true).push<void>(
+      MaterialPageRoute<void>(
+        builder: (BuildContext _) => EqualizerScreen(
+          eqListenable: controller.eqListenable,
+          onLoadEqState: controller.loadEqState,
+          onSetEqEnabled: controller.setEqEnabled,
+          onSetEqProfile: controller.setEqProfile,
+          onSaveEqProfile: controller.saveEqProfile,
+          onDeleteEqProfile: controller.deleteEqProfile,
+          onImportAutoEqProfile: controller.importAutoEqProfile,
+          onEvaluateEqCurve: controller.evaluateEqCurve,
+        ),
+      ),
     );
   }
 
@@ -1373,7 +1404,7 @@ class _AppShellState extends State<AppShell> {
     );
 
     return FlumusicVisualStyleScope(
-      style: controller?.visualStyle ?? FlumusicVisualStyle.liquidGlass,
+      style: controller?.visualStyle ?? FlumusicVisualStyleScope.of(context),
       glassTintLevel: controller?.glassTintLevel ?? kDefaultGlassTintLevel,
       scrollLongText: controller?.scrollLongText ?? true,
       themeMode: effectiveThemeMode,

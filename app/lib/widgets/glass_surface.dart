@@ -526,77 +526,21 @@ abstract final class LiquidGlassShaderSupport {
   Color? accentTintColor,
   LiquidGlassTuneOverrides? overrides,
 }) {
-  final double fallbackSigma = overrides?.blurSigma != null
-      ? sigma
-      : math.max(sigma, preset.isLightTheme ? 4.0 : 3.2);
-  final ImageFilter fallbackBlur = ImageFilter.blur(
-    sigmaX: fallbackSigma,
-    sigmaY: fallbackSigma,
+  // Always use deterministic native Flutter/Impeller Gaussian blur inside
+  // BackdropFilter (never ImageFilter.shader, whose subpass coordinate origin
+  // shifts vertically by ~50% on Android Impeller and splits MiniPlayer/Dock
+  // capsules horizontally). Translucent tint, top/bottom gradient, and
+  // Fresnel specular rim are painted uniformly edge-to-edge by
+  // `_buildLiquidSurfaceChild` inside the same `ClipRRect`.
+  final double effectiveBlurSigma = overrides?.blurSigma != null
+      ? sigma.clamp(0.0, 24.0)
+      : math.max(sigma, 5.0).clamp(0.0, 24.0);
+  final ImageFilter nativeBlur = ImageFilter.blur(
+    sigmaX: effectiveBlurSigma,
+    sigmaY: effectiveBlurSigma,
     tileMode: TileMode.clamp,
   );
-  final ImageFilter fallbackSaturated = ImageFilter.compose(
-    outer: ColorFilter.matrix(
-      buildThemeSaturationMatrix(preset, overrides: overrides),
-    ),
-    inner: fallbackBlur,
-  );
-
-  if (!applyShaderPrototype) {
-    return (filter: fallbackSaturated, shaderAttached: false, error: null);
-  }
-
-  final FragmentProgram? program = LiquidGlassShaderSupport.loadedProgram;
-  if (program == null) {
-    return (filter: fallbackSaturated, shaderAttached: false, error: null);
-  }
-
-  try {
-    final FragmentShader shader = program.fragmentShader();
-    final List<double> uniforms = buildLiquidGlassUniforms(
-      preset: preset,
-      tintLevel: tintLevel,
-      borderRadius: borderRadius,
-      devicePixelRatio: devicePixelRatio,
-      surfaceSize: surfaceSize,
-      surfaceOrigin: surfaceOrigin,
-      baseTintColor: baseTintColor,
-      accentTintColor: accentTintColor,
-      overrides: overrides,
-    );
-    for (int i = 0; i < uniforms.length; i++) {
-      shader.setFloat(i, uniforms[i]);
-    }
-    final ImageFilter shaderFilter = ImageFilter.shader(shader);
-    // Optical lens pipeline: skip pre-blur completely when sigma <= 0.05 for
-    // direct razor-sharp sampling; otherwise apply minimal optical blur before
-    // the Liquid Glass v2 refraction & mirror-Fresnel shader.
-    if (sigma <= 0.05) {
-      return (
-        filter: shaderFilter,
-        shaderAttached: true,
-        error: null,
-      );
-    }
-    final ImageFilter opticalBlur = ImageFilter.blur(
-      sigmaX: sigma,
-      sigmaY: sigma,
-      tileMode: TileMode.clamp,
-    );
-    return (
-      filter: ImageFilter.compose(
-        outer: shaderFilter,
-        inner: opticalBlur,
-      ),
-      shaderAttached: true,
-      error: null,
-    );
-  } catch (error) {
-    return (
-      filter: fallbackSaturated,
-      shaderAttached: false,
-      error: error.toString(),
-    );
-  }
+  return (filter: nativeBlur, shaderAttached: false, error: null);
 }
 
 /// Resolves the effective [FlumusicVisualStyle] honoring power-save mode,
@@ -984,27 +928,25 @@ class GlassSurface extends StatelessWidget {
       );
     }
 
-    Widget surface = RepaintBoundary(
-      key: const ValueKey<String>('liquid_glass_backdrop_boundary'),
-      child: ClipRRect(
-        borderRadius: resolvedRadius,
-        child: isShaderPrototypeTarget
-            ? _ShaderTargetOriginTracker(
-                themePresetName: preset.name,
-                builder: (
-                  BuildContext ctx,
-                  Offset? origin,
-                  void Function(Size size) onMeasuredSize,
-                ) {
-                  return ValueListenableBuilder<int>(
-                    valueListenable: LiquidGlassShaderSupport.revision,
-                    builder: (BuildContext innerCtx, int _, Widget? __) =>
-                        buildBackdropBody(innerCtx, origin, onMeasuredSize),
-                  );
-                },
-              )
-            : buildBackdropBody(context, null, null),
-      ),
+    Widget surface = ClipRRect(
+      key: const ValueKey<String>('liquid_glass_backdrop_clip'),
+      borderRadius: resolvedRadius,
+      child: isShaderPrototypeTarget
+          ? _ShaderTargetOriginTracker(
+              themePresetName: preset.name,
+              builder: (
+                BuildContext ctx,
+                Offset? origin,
+                void Function(Size size) onMeasuredSize,
+              ) {
+                return ValueListenableBuilder<int>(
+                  valueListenable: LiquidGlassShaderSupport.revision,
+                  builder: (BuildContext innerCtx, int _, Widget? __) =>
+                      buildBackdropBody(innerCtx, origin, onMeasuredSize),
+                );
+              },
+            )
+          : buildBackdropBody(context, null, null),
     );
 
     if (showOuterShadow) {
@@ -1389,7 +1331,24 @@ class _LiquidGlassOpticalRimPainter extends CustomPainter {
     canvas.save();
     canvas.clipRRect(outerRRect);
 
-    // 0. Subtle diagonal specular sweep (fine mirror glint) on fallback glass.
+    // 0. Curved top specular sheen (upper 32% of the capsule) for 3D liquid-drop volume.
+    final double topSheenAlpha =
+        ((isLight ? 0.38 : 0.14) * (0.85 + 0.15 * clarityFactor))
+            .clamp(0.0, 0.42);
+    final Paint topSheenPaint = Paint()
+      ..shader = LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        stops: const <double>[0.0, 0.32, 1.0],
+        colors: <Color>[
+          FlumusicColors.glassSpecular.withValues(alpha: topSheenAlpha),
+          FlumusicColors.glassSpecular.withValues(alpha: 0.0),
+          FlumusicColors.glassSpecular.withValues(alpha: 0.0),
+        ],
+      ).createShader(rect);
+    canvas.drawRect(rect, topSheenPaint);
+
+    // 0b. Subtle diagonal specular sweep (fine mirror glint).
     if (mirrorReflectivity > 0.01) {
       final double glintAlpha =
           ((isLight ? 0.08 : 0.055) * mirrorReflectivity * clarityFactor)
@@ -1410,8 +1369,8 @@ class _LiquidGlassOpticalRimPainter extends CustomPainter {
       canvas.drawRect(rect, glintPaint);
     }
 
-    // 1. Perimeter-only inner refractive bevel ring (keeps interior 100% clear).
-    final double innerRingStroke = (bevelDp * 0.22).clamp(2.2, 4.4);
+    // 1. Perimeter-only inner refractive bevel ring (keeps interior transparent).
+    final double innerRingStroke = (bevelDp * 0.22).clamp(2.0, 4.0);
     final double innerRingInset = innerRingStroke * 0.5 + 0.8;
     if (size.width > innerRingInset * 3.0 &&
         size.height > innerRingInset * 3.0) {
@@ -1423,65 +1382,83 @@ class _LiquidGlassOpticalRimPainter extends CustomPainter {
                   (isClear ? 1.15 : 1.0) *
                   (0.60 + 0.40 * mirrorReflectivity) *
                   clarityFactor)
-              .clamp(0.0, 0.28);
+              .clamp(0.0, 0.26);
       final Paint innerBevelPaint = Paint()
         ..style = PaintingStyle.stroke
         ..strokeWidth = innerRingStroke
         ..shader = LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          stops: const <double>[0.0, 0.32, 0.52, 0.76, 1.0],
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          stops: const <double>[0.0, 0.28, 0.50, 0.74, 1.0],
           colors: <Color>[
             bevelTint.withValues(alpha: innerCaustic),
-            bevelTint.withValues(alpha: innerCaustic * 0.25),
+            bevelTint.withValues(alpha: innerCaustic * 0.18),
             bevelTint.withValues(alpha: 0.0),
-            bevelTint.withValues(alpha: innerCaustic * 0.22),
-            bevelTint.withValues(alpha: innerCaustic * 0.65),
+            bevelTint.withValues(alpha: innerCaustic * 0.14),
+            bevelTint.withValues(alpha: innerCaustic * 0.52),
           ],
         ).createShader(rect);
       canvas.drawRRect(outerRRect.deflate(innerRingInset), innerBevelPaint);
     }
 
-    // 2. Crisp full-perimeter outer Fresnel rim:
-    //    ambient contour + bright top-left key arc + opposing bottom-right bounce.
-    final double clampedStroke = strokeWidth.clamp(0.95, 1.45);
+    // 2. Crisp Fresnel specular rim (1.0–1.25 px):
+    //    bright white along the top edge & corners (~0.48 Dark, ~0.85 Light),
+    //    near-invisible along the mid-sides, subtle bounce on the bottom edge
+    //    (~0.18 Dark, ~0.35 Light).
+    final double clampedStroke = strokeWidth.clamp(1.0, 1.25);
     final RRect strokeRRect = outerRRect.deflate(clampedStroke * 0.5);
 
     if (isLight) {
       final Paint darkHairline = Paint()
         ..style = PaintingStyle.stroke
         ..strokeWidth = 0.55
-        ..color = const Color(0xFF6B7280).withValues(alpha: 0.12);
+        ..color = const Color(0xFF6B7280).withValues(alpha: 0.14);
       canvas.drawRRect(strokeRRect, darkHairline);
     }
 
-    final double keyAlpha =
-        (effectiveRimIntensity * (isClear ? 0.98 : 0.92) * (0.82 + 0.18 * clarityFactor))
-            .clamp(0.0, 0.92);
-    final double counterAlpha =
-        (keyAlpha * preset.secondaryRimRatio).clamp(0.0, 0.56);
-    final double baseContourAlpha =
-        (isLight ? 0.38 : (preset.name == 'amoled' ? 0.24 : 0.20)) *
-            (0.84 + 0.16 * clarityFactor);
+    final double rimScale = (effectiveRimIntensity / preset.rimIntensity).clamp(0.4, 1.4);
+    final double topRimAlpha =
+        ((isLight ? 0.85 : 0.48) * rimScale * (isClear ? 1.05 : 1.0))
+            .clamp(0.0, 0.94);
+    final double midSideAlpha =
+        ((isLight ? 0.08 : 0.04) * rimScale).clamp(0.0, 0.14);
+    final double bottomRimAlpha =
+        ((isLight ? 0.35 : 0.18) * rimScale).clamp(0.0, 0.45);
 
-    final Paint rimStrokePaint = Paint()
+    final Paint verticalFresnelRim = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = clampedStroke
+      ..shader = LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        stops: const <double>[0.0, 0.24, 0.50, 0.78, 1.0],
+        colors: <Color>[
+          FlumusicColors.glassSpecular.withValues(alpha: topRimAlpha),
+          FlumusicColors.glassSpecular.withValues(alpha: topRimAlpha * 0.28),
+          FlumusicColors.glassSpecular.withValues(alpha: midSideAlpha),
+          FlumusicColors.glassSpecular.withValues(alpha: bottomRimAlpha * 0.35),
+          FlumusicColors.glassSpecular.withValues(alpha: bottomRimAlpha),
+        ],
+      ).createShader(rect);
+    canvas.drawRRect(strokeRRect, verticalFresnelRim);
+
+    // Subtle angular corner glint along top-left and bottom-right curves.
+    final Paint cornerSpecularRim = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = clampedStroke
       ..shader = LinearGradient(
         begin: Alignment.topLeft,
         end: Alignment.bottomRight,
-        stops: const <double>[0.0, 0.26, 0.50, 0.74, 1.0],
+        stops: const <double>[0.0, 0.22, 0.50, 0.78, 1.0],
         colors: <Color>[
-          FlumusicColors.glassSpecular.withValues(alpha: keyAlpha),
-          FlumusicColors.glassSpecular.withValues(alpha: baseContourAlpha),
-          FlumusicColors.glassSpecular.withValues(
-            alpha: (baseContourAlpha * 0.72).clamp(0.0, 0.34),
-          ),
-          FlumusicColors.glassSpecular.withValues(alpha: baseContourAlpha),
-          FlumusicColors.glassSpecular.withValues(alpha: counterAlpha),
+          FlumusicColors.glassSpecular.withValues(alpha: topRimAlpha * 0.42),
+          FlumusicColors.glassSpecular.withValues(alpha: 0.0),
+          FlumusicColors.glassSpecular.withValues(alpha: 0.0),
+          FlumusicColors.glassSpecular.withValues(alpha: 0.0),
+          FlumusicColors.glassSpecular.withValues(alpha: bottomRimAlpha * 0.38),
         ],
       ).createShader(rect);
-    canvas.drawRRect(strokeRRect, rimStrokePaint);
+    canvas.drawRRect(strokeRRect, cornerSpecularRim);
 
     canvas.restore();
   }

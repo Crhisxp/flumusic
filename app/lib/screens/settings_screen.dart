@@ -61,7 +61,7 @@ class SettingsScreen extends StatefulWidget {
     this.audioCacheUsedBytes = 0,
     this.downloadedTrackCount = 0,
     this.initialAppIcon = AppIconOption.vinyl,
-    this.initialVisualStyle = FlumusicVisualStyle.liquidGlass,
+    this.initialVisualStyle = FlumusicVisualStyle.normal,
     this.initialThemeMode = AppThemeMode.dark,
     this.initialDynamicAccentFromArtwork = false,
     this.initialAccentColorArgb = kDefaultAccentColorArgb,
@@ -100,6 +100,9 @@ class SettingsScreen extends StatefulWidget {
     this.onSaveYouTubeAuthCookies,
     this.onClearYouTubeAuthCookies,
     this.onOpenLyricsAppearance,
+    this.onOpenEqualizer,
+    this.sleepTimerLabel,
+    this.onOpenSleepTimer,
     this.onClearCache,
     this.onClearCacheScope,
     this.onExportDiagnostics,
@@ -152,6 +155,9 @@ class SettingsScreen extends StatefulWidget {
       onSaveYouTubeAuthCookies;
   final Future<YouTubeAuthStatus> Function()? onClearYouTubeAuthCookies;
   final VoidCallback? onOpenLyricsAppearance;
+  final VoidCallback? onOpenEqualizer;
+  final String? sleepTimerLabel;
+  final VoidCallback? onOpenSleepTimer;
   final VoidCallback? onClearCache;
   final Future<int> Function(CacheClearScope scope)? onClearCacheScope;
   final Future<String> Function()? onExportDiagnostics;
@@ -392,7 +398,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   static String _visualStyleShortLabel(FlumusicVisualStyle style) {
     return switch (style) {
-      FlumusicVisualStyle.liquidGlass => 'Liquid Glass',
+      FlumusicVisualStyle.liquidGlass => 'Liquid Glass (Beta)',
       FlumusicVisualStyle.normal => 'Normal',
     };
   }
@@ -671,6 +677,83 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ],
               ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _showVisualStyleSheet(BuildContext context) {
+    return showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (BuildContext sheetContext) {
+        return _wrapModalSheetSurface(
+          sheetContext,
+          SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(
+              FlumusicSpacing.md,
+              FlumusicSpacing.md,
+              FlumusicSpacing.md,
+              FlumusicSpacing.lg,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                const Padding(
+                  padding: EdgeInsets.only(
+                    left: FlumusicSpacing.xs,
+                    bottom: FlumusicSpacing.smMd,
+                  ),
+                  child: Text(
+                    'Estilo visual',
+                    style: FlumusicTypography.titleMd,
+                  ),
+                ),
+                _InsetSettingsGroup(
+                  isNormalMode: true,
+                  children: <Widget>[
+                    _InsetSettingsRow(
+                      key: const ValueKey<String>('settings_visual_style_normal'),
+                      title: 'Normal',
+                      subtitle: 'Recomendado — superficies limpias y nítidas',
+                      trailing: _selectedVisualStyle == FlumusicVisualStyle.normal
+                          ? const Icon(
+                              CupertinoIcons.checkmark,
+                              size: 18.0,
+                              color: FlumusicColors.accent,
+                            )
+                          : null,
+                      onTap: () {
+                        Navigator.of(sheetContext).pop();
+                        _selectVisualStyle(FlumusicVisualStyle.normal);
+                      },
+                    ),
+                    _InsetSettingsRow(
+                      key: const ValueKey<String>(
+                        'settings_visual_style_liquid_glass',
+                      ),
+                      title: 'Liquid Glass (Beta)',
+                      subtitle: 'Experimental — efecto translúcido en fase beta',
+                      trailing:
+                          _selectedVisualStyle == FlumusicVisualStyle.liquidGlass
+                              ? const Icon(
+                                  CupertinoIcons.checkmark,
+                                  size: 18.0,
+                                  color: FlumusicColors.accent,
+                                )
+                              : null,
+                      onTap: () {
+                        Navigator.of(sheetContext).pop();
+                        _selectVisualStyle(FlumusicVisualStyle.liquidGlass);
+                      },
+                    ),
+                  ],
+                ),
+              ],
             ),
           ),
         );
@@ -1235,6 +1318,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         _applyPrefs(_copyPrefs(offlineOnlyMode: enabled)),
                   ),
                 ),
+                if (widget.onOpenEqualizer != null)
+                  _InsetSettingsRow(
+                    key: const ValueKey<String>('settings_equalizer_row'),
+                    title: 'Ecualizador paramétrico',
+                    value: 'PEQ / AutoEq',
+                    showChevron: true,
+                    onTap: widget.onOpenEqualizer,
+                  ),
+                if (widget.onOpenSleepTimer != null)
+                  _InsetSettingsRow(
+                    key: const ValueKey<String>('settings_sleep_timer_row'),
+                    title: 'Temporizador de apagado',
+                    value: widget.sleepTimerLabel ?? 'Desactivado',
+                    showChevron: true,
+                    onTap: widget.onOpenSleepTimer,
+                  ),
               ],
             ),
 
@@ -1412,32 +1511,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 _InsetSettingsRow(
                   key: const ValueKey<String>('settings_visual_style_row'),
                   title: 'Estilo visual',
+                  subtitle: _selectedVisualStyle == FlumusicVisualStyle.liquidGlass
+                      ? 'Experimental — efecto translúcido en fase beta'
+                      : null,
                   value: _visualStyleShortLabel(_selectedVisualStyle),
                   showChevron: true,
-                  onTap: () => _showOptionSheet<FlumusicVisualStyle>(
-                    context: context,
-                    title: 'Estilo visual',
-                    selectedValue: _selectedVisualStyle,
-                    options: const <({
-                      FlumusicVisualStyle value,
-                      String label,
-                      Key? key,
-                    })>[
-                      (
-                        value: FlumusicVisualStyle.normal,
-                        label: 'Normal',
-                        key: ValueKey<String>('settings_visual_style_normal'),
-                      ),
-                      (
-                        value: FlumusicVisualStyle.liquidGlass,
-                        label: 'Liquid Glass',
-                        key: ValueKey<String>(
-                          'settings_visual_style_liquid_glass',
-                        ),
-                      ),
-                    ],
-                    onSelected: _selectVisualStyle,
-                  ),
+                  onTap: () => _showVisualStyleSheet(context),
                 ),
                 if (_selectedVisualStyle == FlumusicVisualStyle.liquidGlass)
                   Padding(
@@ -1800,6 +1879,7 @@ class _InsetSettingsRow extends StatelessWidget {
   const _InsetSettingsRow({
     super.key,
     required this.title,
+    this.subtitle,
     this.leading,
     this.value,
     this.titleColor,
@@ -1811,6 +1891,7 @@ class _InsetSettingsRow extends StatelessWidget {
   });
 
   final String title;
+  final String? subtitle;
   final Widget? leading;
   final String? value;
   final Color? titleColor;
@@ -1845,14 +1926,32 @@ class _InsetSettingsRow extends StatelessWidget {
               const SizedBox(width: FlumusicSpacing.smMd),
             ],
             Expanded(
-              child: Text(
-                title,
-                style: FlumusicTypography.bodyMd.copyWith(
-                  color: titleColor ?? scheme.onSurface,
-                  fontWeight: FontWeight.w500,
-                ),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    title,
+                    style: FlumusicTypography.bodyMd.copyWith(
+                      color: titleColor ?? scheme.onSurface,
+                      fontWeight: FontWeight.w500,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  if (subtitle != null && subtitle!.isNotEmpty) ...<Widget>[
+                    const SizedBox(height: 2.0),
+                    Text(
+                      subtitle!,
+                      style: FlumusicTypography.bodySm.copyWith(
+                        color: scheme.onSurfaceVariant,
+                        fontSize: 12.0,
+                      ),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                ],
               ),
             ),
             if (value != null) ...<Widget>[

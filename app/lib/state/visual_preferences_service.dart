@@ -119,7 +119,7 @@ const String kDefaultRecommendationCountryCode = 'ZZ';
 /// - [normal]: Ultra-clean opaque dark surfaces with zero `BackdropFilter` and
 ///   zero specular rim painter for crisp clarity and lowest GPU usage.
 enum FlumusicVisualStyle {
-  liquidGlass('liquid_glass', 'Liquid Glass'),
+  liquidGlass('liquid_glass', 'Liquid Glass (Beta)'),
   normal('normal', 'Normal');
 
   const FlumusicVisualStyle(this.storageKey, this.label);
@@ -143,7 +143,7 @@ enum FlumusicVisualStyle {
           return FlumusicVisualStyle.normal;
       }
     }
-    return FlumusicVisualStyle.liquidGlass;
+    return FlumusicVisualStyle.normal;
   }
 }
 
@@ -220,7 +220,7 @@ String normalizeRecommendationCountryCode(Object? raw) {
 class VisualPreferencesService extends ChangeNotifier {
   VisualPreferencesService({
     Directory? storageDirectory,
-    FlumusicVisualStyle initialVisualStyle = FlumusicVisualStyle.liquidGlass,
+    FlumusicVisualStyle initialVisualStyle = FlumusicVisualStyle.normal,
     PlayerBackgroundStyle? initialPlayerBackgroundStyle,
     bool? initialDynamicLyricsBackground,
     double initialGlassTintLevel = kDefaultGlassTintLevel,
@@ -549,7 +549,7 @@ class FlumusicVisualStyleScope extends InheritedWidget {
   static FlumusicVisualStyle of(BuildContext context) {
     final FlumusicVisualStyleScope? scope =
         context.dependOnInheritedWidgetOfExactType<FlumusicVisualStyleScope>();
-    return scope?.style ?? FlumusicVisualStyle.liquidGlass;
+    return scope?.style ?? FlumusicVisualStyle.normal;
   }
 
   static double glassTintLevelOf(BuildContext context) {

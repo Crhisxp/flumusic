@@ -5,6 +5,7 @@ import 'package:flutter/material.dart' hide RepeatMode;
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:flumusic/state/album_palette_service.dart';
+import 'package:flumusic/state/visual_preferences_service.dart';
 import 'package:flumusic/theme/flumusic_theme.dart';
 import 'package:flumusic/theme/flumusic_tokens.dart';
 import 'package:flumusic/widgets/ambient_background.dart';
@@ -305,11 +306,14 @@ void main() {
         await tester.pumpWidget(
           MaterialApp(
             theme: FlumusicTheme.dark(),
-            home: Scaffold(
-              body: MiniPlayer(
-                playbackState: state,
-                ambientPalette: palette,
-                onPlayPause: () {},
+            home: FlumusicVisualStyleScope(
+              style: FlumusicVisualStyle.liquidGlass,
+              child: Scaffold(
+                body: MiniPlayer(
+                  playbackState: state,
+                  ambientPalette: palette,
+                  onPlayPause: () {},
+                ),
               ),
             ),
           ),

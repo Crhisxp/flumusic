@@ -787,7 +787,7 @@ void main() {
         await tester.tap(visualRow);
         await tester.pumpAndSettle();
 
-        expect(find.text('Liquid Glass'), findsWidgets);
+        expect(find.text('Liquid Glass (Beta)'), findsWidgets);
         expect(find.text('Normal'), findsOneWidget);
 
         await tester.tap(
@@ -829,11 +829,11 @@ void main() {
         storageDirectory: tempDir,
       );
       await service1.initialize();
-      expect(service1.visualStyle, FlumusicVisualStyle.liquidGlass);
+      expect(service1.visualStyle, FlumusicVisualStyle.normal);
       expect(service1.playerBackgroundStyle, PlayerBackgroundStyle.square);
       expect(service1.dynamicLyricsBackground, isFalse);
 
-      await service1.setVisualStyle(FlumusicVisualStyle.normal);
+      await service1.setVisualStyle(FlumusicVisualStyle.liquidGlass);
       await service1.setPlayerBackgroundStyle(PlayerBackgroundStyle.rotating);
       service1.dispose();
 
@@ -843,7 +843,7 @@ void main() {
       addTearDown(service2.dispose);
       await service2.initialize();
 
-      expect(service2.visualStyle, FlumusicVisualStyle.normal);
+      expect(service2.visualStyle, FlumusicVisualStyle.liquidGlass);
       expect(service2.playerBackgroundStyle, PlayerBackgroundStyle.rotating);
       expect(service2.dynamicLyricsBackground, isTrue);
     });
@@ -925,20 +925,23 @@ void main() {
       (WidgetTester tester) async {
         await tester.pumpWidget(
           _wrapApp(
-            NowPlayingScreen(
-              playbackState: _playback(status: PlaybackStatus.playing),
-              lyrics: <LyricsLine>[
-                LyricsLine(startMs: BigInt.zero, text: 'Line'),
-              ],
-              lyricsKind: LyricsKind.synced,
-              lyricsState: FlumusicViewState.active,
-              ambientPalette: AlbumPalette.fallback,
-              onPlayPause: () {},
-              onNextTrack: () {},
-              onPreviousTrack: () {},
-              onToggleShuffle: () {},
-              onCycleRepeat: () {},
-              onSwitchMediaMode: (_) {},
+            FlumusicVisualStyleScope(
+              style: FlumusicVisualStyle.liquidGlass,
+              child: NowPlayingScreen(
+                playbackState: _playback(status: PlaybackStatus.playing),
+                lyrics: <LyricsLine>[
+                  LyricsLine(startMs: BigInt.zero, text: 'Line'),
+                ],
+                lyricsKind: LyricsKind.synced,
+                lyricsState: FlumusicViewState.active,
+                ambientPalette: AlbumPalette.fallback,
+                onPlayPause: () {},
+                onNextTrack: () {},
+                onPreviousTrack: () {},
+                onToggleShuffle: () {},
+                onCycleRepeat: () {},
+                onSwitchMediaMode: (_) {},
+              ),
             ),
             withScaffold: false,
           ),
@@ -970,10 +973,13 @@ void main() {
         // MiniPlayer: circle-free Play/Pause glyph + consistent Cupertino icon.
         await tester.pumpWidget(
           _wrapApp(
-            MiniPlayer(
-              playbackState: _playback(status: PlaybackStatus.playing),
-              ambientPalette: AlbumPalette.fallback,
-              onPlayPause: () {},
+            FlumusicVisualStyleScope(
+              style: FlumusicVisualStyle.liquidGlass,
+              child: MiniPlayer(
+                playbackState: _playback(status: PlaybackStatus.playing),
+                ambientPalette: AlbumPalette.fallback,
+                onPlayPause: () {},
+              ),
             ),
           ),
         );
@@ -1055,7 +1061,7 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(controller.visualStyle, FlumusicVisualStyle.liquidGlass);
+        expect(controller.visualStyle, FlumusicVisualStyle.normal);
         expect(controller.playerBackgroundStyle, PlayerBackgroundStyle.square);
         expect(controller.dynamicLyricsBackground, isFalse);
 
@@ -1071,7 +1077,7 @@ void main() {
         await tester.tap(visualRow);
         await tester.pumpAndSettle();
         await tester.tap(
-          find.byKey(const ValueKey<String>('settings_visual_style_normal')),
+          find.byKey(const ValueKey<String>('settings_visual_style_liquid_glass')),
         );
         await tester.pumpAndSettle();
 
@@ -1088,7 +1094,7 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(controller.visualStyle, FlumusicVisualStyle.normal);
+        expect(controller.visualStyle, FlumusicVisualStyle.liquidGlass);
         expect(controller.playerBackgroundStyle, PlayerBackgroundStyle.rotating);
         expect(controller.dynamicLyricsBackground, isTrue);
       },

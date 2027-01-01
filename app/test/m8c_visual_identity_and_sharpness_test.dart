@@ -8,6 +8,7 @@ import 'package:flumusic/screens/synced_lyrics_screen.dart';
 import 'package:flumusic/src/rust/third_party/flumusic_core/domain/types.dart';
 import 'package:flumusic/state/album_palette_service.dart';
 import 'package:flumusic/state/lyrics_font_service.dart';
+import 'package:flumusic/state/visual_preferences_service.dart';
 import 'package:flumusic/theme/flumusic_theme.dart';
 import 'package:flumusic/widgets/artwork_image.dart';
 import 'package:flumusic/widgets/lyrics_appearance_sheet.dart';
@@ -199,18 +200,21 @@ void main() {
 
         await tester.pumpWidget(
           _wrapApp(
-            NowPlayingScreen(
-              playbackState: _playback(positionMs: 5000),
-              positionMsListenable: pos,
-              lyrics: lyrics,
-              lyricsKind: LyricsKind.enhanced,
-              lyricsState: FlumusicViewState.active,
-              ambientPalette: AlbumPalette.fallback,
-              onSwitchMediaMode: (_) {},
-              onOpenLyrics: () => openLyricsCalls++,
-              onPlayPause: () {},
-              onNextTrack: () {},
-              onPreviousTrack: () {},
+            FlumusicVisualStyleScope(
+              style: FlumusicVisualStyle.liquidGlass,
+              child: NowPlayingScreen(
+                playbackState: _playback(positionMs: 5000),
+                positionMsListenable: pos,
+                lyrics: lyrics,
+                lyricsKind: LyricsKind.enhanced,
+                lyricsState: FlumusicViewState.active,
+                ambientPalette: AlbumPalette.fallback,
+                onSwitchMediaMode: (_) {},
+                onOpenLyrics: () => openLyricsCalls++,
+                onPlayPause: () {},
+                onNextTrack: () {},
+                onPreviousTrack: () {},
+              ),
             ),
           ),
         );
@@ -292,12 +296,15 @@ void main() {
       (WidgetTester tester) async {
         await tester.pumpWidget(
           _wrapApp(
-            Scaffold(
-              body: Center(
-                child: MiniPlayer(
-                  playbackState: _playback(positionMs: 105000),
-                  ambientPalette: AlbumPalette.fallback,
-                  onPlayPause: () {},
+            FlumusicVisualStyleScope(
+              style: FlumusicVisualStyle.liquidGlass,
+              child: Scaffold(
+                body: Center(
+                  child: MiniPlayer(
+                    playbackState: _playback(positionMs: 105000),
+                    ambientPalette: AlbumPalette.fallback,
+                    onPlayPause: () {},
+                  ),
                 ),
               ),
             ),

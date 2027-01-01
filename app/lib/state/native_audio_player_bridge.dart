@@ -4,6 +4,7 @@ import 'dart:io' show Platform;
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart';
 
+import '../src/rust/third_party/flumusic_core/audio/dsp.dart';
 import '../src/rust/third_party/flumusic_core/domain/types.dart';
 
 /// Immutable playback snapshot emitted by the Android Media3/ExoPlayer bridge.
@@ -354,6 +355,36 @@ class MethodChannelNativeAudioPlayerBridge implements NativeAudioPlayerBridge {
   Future<void> cancelFadeOut() async {
     try {
       await _methodChannel.invokeMethod<void>('cancelFadeOut');
+    } on MissingPluginException {
+      return;
+    } on PlatformException {
+      return;
+    }
+  }
+
+  /// Pushes the active parametric EQ profile to the Android ExoPlayer
+  /// `FlumusicEqAudioProcessor` so changes are audible immediately.
+  Future<void> applyEqProfile(EqProfile profile) async {
+    try {
+      await _methodChannel.invokeMethod<void>(
+        'applyEqProfile',
+        <String, Object?>{
+          'enabled': profile.enabled,
+          'preampDb': profile.preampDb,
+          'limiterEnabled': profile.limiterEnabled,
+          'bands': profile.bands
+              .map(
+                (EqBand b) => <String, Object?>{
+                  'enabled': b.enabled,
+                  'filterType': b.filterType.name,
+                  'freqHz': b.freqHz,
+                  'gainDb': b.gainDb,
+                  'q': b.q,
+                },
+              )
+              .toList(growable: false),
+        },
+      );
     } on MissingPluginException {
       return;
     } on PlatformException {

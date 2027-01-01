@@ -8,8 +8,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 #[cfg(not(target_os = "android"))]
 use flumusic_core::audio::SimulatedAudioOutput;
 use flumusic_core::audio::{
-    AudioDecoder, AudioEngine, AudioFocusEvent, NoOpDspProcessor, RangeHttpStreamReader,
-    SymphoniaAudioDecoder, DEFAULT_CHANNELS, DEFAULT_SAMPLE_RATE_HZ, STATE_EMIT_MIN_INTERVAL_MS,
+    builtin_eq_presets, parse_autoeq_text, AudioDecoder, AudioEngine, AudioFocusEvent, EqProfile,
+    ParametricEqDsp, ParametricEqHandle, RangeHttpStreamReader, SymphoniaAudioDecoder,
+    DEFAULT_CHANNELS, DEFAULT_SAMPLE_RATE_HZ, STATE_EMIT_MIN_INTERVAL_MS,
 };
 use flumusic_core::domain::{
     AppPreferences, AudioCodec, AudioQuality, AudioQueue, CacheClearScope, DownloadStatus,
@@ -197,7 +198,9 @@ pub type HomeFeedHandles = (
 /// Shared FFI playback runtime owning the [`AudioEngine`], storage/provider handles,
 /// concurrency limiters, producer worker coordination, and throttled state subscribers.
 pub struct FfiRuntime {
-    engine: AudioEngine<PlatformAudioBackend, NoOpDspProcessor>,
+    engine: AudioEngine<PlatformAudioBackend, ParametricEqDsp>,
+    eq_handle: ParametricEqHandle,
+    eq_profile: EqProfile,
     subscribers: Vec<Box<dyn StateSink>>,
     start_instant: Instant,
     last_emit_timestamp_ms: Option<u64>,
@@ -246,13 +249,18 @@ impl FfiRuntime {
     pub fn new() -> Self {
         crate::logger::ensure_initialized();
         let backend = create_platform_backend();
-        let engine = AudioEngine::with_default_config(backend, NoOpDspProcessor {});
+        let dsp = ParametricEqDsp::new();
+        let eq_handle = dsp.handle();
+        let eq_profile = EqProfile::flat();
+        let engine = AudioEngine::with_default_config(backend, dsp);
         let initial_status = engine.state().status;
         let http: Arc<dyn HttpClient> = Arc::new(RustlsHttpClient::new());
         let decoder_factory: Arc<dyn DecoderFactory> =
             Arc::new(SymphoniaDecoderFactory::new(Arc::clone(&http)));
         Self {
             engine,
+            eq_handle,
+            eq_profile,
             subscribers: Vec::new(),
             start_instant: Instant::now(),
             last_emit_timestamp_ms: None,
@@ -296,6 +304,12 @@ impl FfiRuntime {
         let store: Arc<dyn MetadataSyncProvider> =
             Arc::new(SqliteMetadataStore::open_file(trimmed)?);
         let preferences = store.load_app_preferences().unwrap_or_default();
+        let eq_profile = store
+            .load_active_eq_profile()
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        self.eq_handle.apply_profile(&eq_profile);
         let http: Arc<dyn HttpClient> = Arc::new(RustlsHttpClient::new());
         let lyrics_provider =
             build_lyrics_provider_with_preferences(&http, store.clone(), &preferences);
@@ -328,6 +342,7 @@ impl FfiRuntime {
         self.youtube_auth = loaded_auth;
         self.autoplay_enabled = preferences.autoplay_enabled;
         self.preferences = preferences;
+        self.eq_profile = eq_profile;
         self.downloads_dir = downloads_dir;
         self.decoder_factory = decoder_factory;
         Ok(())
@@ -1076,6 +1091,59 @@ impl FfiRuntime {
     /// Penalizes an autoplay-suggested `track` and its artist when skipped before `20 s`.
     pub fn record_autoplay_skip(&mut self, track: &Track, position_ms: u64) -> bool {
         self.radio_session.record_skip(track, position_ms)
+    }
+
+    /// Returns the currently active parametric EQ profile.
+    pub fn get_eq_state(&self) -> EqProfile {
+        self.eq_profile.clone()
+    }
+
+    /// Updates and persists the active parametric EQ profile, pushing coefficients live to DSP.
+    pub fn set_eq_profile(&mut self, profile: EqProfile) -> Result<EqProfile, PlaybackError> {
+        let sanitized = profile.sanitized();
+        let store = self.ensure_store()?;
+        let saved = store.save_active_eq_profile(&sanitized)?;
+        self.eq_handle.apply_profile(&saved);
+        self.eq_profile = saved.clone();
+        Ok(saved)
+    }
+
+    /// Enables or disables the active parametric EQ profile and persists the change.
+    pub fn set_eq_enabled(&mut self, enabled: bool) -> Result<EqProfile, PlaybackError> {
+        let mut next = self.eq_profile.clone();
+        next.enabled = enabled;
+        self.set_eq_profile(next)
+    }
+
+    /// Lists all factory built-in presets followed by user saved/imported EQ profiles.
+    pub fn list_eq_profiles(&mut self) -> Result<Vec<EqProfile>, PlaybackError> {
+        let store = self.ensure_store()?;
+        let mut profiles = builtin_eq_presets();
+        profiles.extend(store.list_eq_profiles()?);
+        Ok(profiles)
+    }
+
+    /// Saves or updates a user EQ profile in SQLite storage.
+    pub fn save_eq_profile(&mut self, profile: EqProfile) -> Result<EqProfile, PlaybackError> {
+        let store = self.ensure_store()?;
+        store.upsert_eq_profile(&profile, wall_clock_epoch_ms())
+    }
+
+    /// Deletes a user EQ profile by `profile_id` from SQLite storage.
+    pub fn delete_eq_profile(&mut self, profile_id: &str) -> Result<bool, PlaybackError> {
+        let store = self.ensure_store()?;
+        store.delete_eq_profile(profile_id)
+    }
+
+    /// Parses an AutoEq / Equalizer APO text profile, saves it to SQLite, and returns it.
+    pub fn import_autoeq_profile(
+        &mut self,
+        name: &str,
+        raw_text: &str,
+    ) -> Result<EqProfile, PlaybackError> {
+        let parsed = parse_autoeq_text(name, raw_text)?;
+        let store = self.ensure_store()?;
+        store.upsert_eq_profile(&parsed, wall_clock_epoch_ms())
     }
 
     /// Extracts the provider, anchor video IDs, queue snapshot, and radio session state

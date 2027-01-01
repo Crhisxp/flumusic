@@ -5,6 +5,7 @@
 
 import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
+import 'third_party/flumusic_core/audio/dsp.dart';
 import 'third_party/flumusic_core/domain/error.dart';
 import 'third_party/flumusic_core/domain/types.dart';
 
@@ -424,3 +425,39 @@ Future<Playlist> validatePlaylist({required Playlist playlist}) =>
 /// Validates and returns a canonical [`SearchResult`] across the FFI boundary.
 Future<SearchResult> validateSearchResult({required SearchResult result}) =>
     RustLib.instance.api.crateApiValidateSearchResult(result: result);
+
+/// Returns the active parametric EQ profile and enabled state.
+Future<EqProfile> getEqState() => RustLib.instance.api.crateApiGetEqState();
+
+/// Updates and persists the active parametric EQ profile, applying it live to the audio engine.
+Future<EqProfile> setEqProfile({required EqProfile profile}) =>
+    RustLib.instance.api.crateApiSetEqProfile(profile: profile);
+
+/// Enables or disables the active parametric EQ profile and persists the state.
+Future<EqProfile> setEqEnabled({required bool enabled}) =>
+    RustLib.instance.api.crateApiSetEqEnabled(enabled: enabled);
+
+/// Lists factory built-in EQ presets followed by saved/imported user profiles.
+Future<List<EqProfile>> listEqProfiles() =>
+    RustLib.instance.api.crateApiListEqProfiles();
+
+/// Creates or updates a user EQ profile in SQLite storage.
+Future<EqProfile> saveEqProfile({required EqProfile profile}) =>
+    RustLib.instance.api.crateApiSaveEqProfile(profile: profile);
+
+/// Deletes a user EQ profile by ID from SQLite storage.
+Future<bool> deleteEqProfile({required String profileId}) =>
+    RustLib.instance.api.crateApiDeleteEqProfile(profileId: profileId);
+
+/// Parses an AutoEq / Equalizer APO text profile, saves it to SQLite, and returns it.
+Future<EqProfile> importAutoeqProfile(
+        {required String name, required String rawText}) =>
+    RustLib.instance.api
+        .crateApiImportAutoeqProfile(name: name, rawText: rawText);
+
+/// Evaluates the exact combined magnitude response curve (in dB) for `profile` at `freqs_hz`
+/// assuming the engine's canonical 48 kHz sample rate.
+Float32List evaluateEqCurve(
+        {required EqProfile profile, required List<double> freqsHz}) =>
+    RustLib.instance.api
+        .crateApiEvaluateEqCurve(profile: profile, freqsHz: freqsHz);
