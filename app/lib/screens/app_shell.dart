@@ -17,6 +17,7 @@ import '../theme/flumusic_tokens.dart';
 import '../widgets/ambient_background.dart';
 import '../widgets/glass_surface.dart';
 import '../widgets/import_playlist_dialog.dart';
+import '../widgets/liquid_glass_tuner.dart';
 import '../widgets/lyrics_appearance_sheet.dart';
 import '../widgets/mini_player.dart';
 import '../widgets/state_views.dart';
@@ -1332,12 +1333,25 @@ class _AppShellState extends State<AppShell> {
             ? FlumusicLayout.miniPlayerHeight + miniPlayerDockGap + 28.0
             : 28.0);
 
+    final ThemeData currentTheme = Theme.of(context);
+    final AppThemeMode effectiveThemeMode =
+        controller?.visualPreferencesService.themeMode ??
+            (currentTheme.brightness == Brightness.light
+                ? AppThemeMode.light
+                : (currentTheme.scaffoldBackgroundColor ==
+                        FlumusicAmoledColors.surface
+                    ? AppThemeMode.amoled
+                    : AppThemeMode.dark));
+    final LiquidGlassThemePreset glassPreset = FlumusicGlassPresets.resolve(
+      themeMode: effectiveThemeMode,
+      brightness: currentTheme.brightness,
+    );
+
     return FlumusicVisualStyleScope(
       style: controller?.visualStyle ?? FlumusicVisualStyle.liquidGlass,
       glassTintLevel: controller?.glassTintLevel ?? kDefaultGlassTintLevel,
       scrollLongText: controller?.scrollLongText ?? true,
-      themeMode:
-          controller?.visualPreferencesService.themeMode ?? AppThemeMode.dark,
+      themeMode: effectiveThemeMode,
       accentColor: controller == null
           ? const Color(kDefaultAccentColorArgb)
           : (controller.visualPreferencesService.dynamicAccentFromArtwork
@@ -1351,7 +1365,7 @@ class _AppShellState extends State<AppShell> {
           }
         },
         child: Scaffold(
-          backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+          backgroundColor: currentTheme.scaffoldBackgroundColor,
           body: _buildScopedAmbientBody(
             controller: controller,
             activePalette: activePalette,
@@ -1390,9 +1404,14 @@ class _AppShellState extends State<AppShell> {
                           begin: Alignment.topCenter,
                           end: Alignment.bottomCenter,
                           colors: <Color>[
-                            FlumusicColors.obsidian.withValues(alpha: 0.0),
-                            FlumusicColors.obsidian.withValues(alpha: 0.42),
-                            FlumusicColors.obsidian.withValues(alpha: 0.86),
+                            glassPreset.scrollEdgeFadeColor
+                                .withValues(alpha: 0.0),
+                            glassPreset.scrollEdgeFadeColor.withValues(
+                              alpha: glassPreset.scrollEdgeFadeMaxAlpha * 0.45,
+                            ),
+                            glassPreset.scrollEdgeFadeColor.withValues(
+                              alpha: glassPreset.scrollEdgeFadeMaxAlpha,
+                            ),
                           ],
                           stops: const <double>[0.0, 0.48, 1.0],
                         ),
@@ -1470,6 +1489,7 @@ class _AppShellState extends State<AppShell> {
                     },
                   ),
                 ),
+                const LiquidGlassDebugOverlay(),
               ],
             ),
           ),
@@ -1607,6 +1627,12 @@ class _BottomNavBar extends StatelessWidget {
     final bool isSearchActive = currentTab == AppTab.search;
     final bool isGlass =
         FlumusicVisualStyleScope.of(context).usesGlass && !isPowerSaveMode;
+    final ThemeData theme = Theme.of(context);
+    final LiquidGlassThemePreset glassPreset = FlumusicGlassPresets.resolve(
+      themeMode: FlumusicVisualStyleScope.themeModeOf(context),
+      brightness: theme.brightness,
+    );
+    final Color activeAccent = theme.colorScheme.tertiary;
 
     return Padding(
       key: const ValueKey<String>('app_shell_split_dock_row'),
@@ -1614,19 +1640,18 @@ class _BottomNavBar extends StatelessWidget {
       child: Row(
         children: <Widget>[
           Expanded(
-            child: GlassSurface(
-              key: const ValueKey<String>('app_shell_floating_nav_pill'),
-              borderRadius: _pillRadius,
-              useBlur: false,
-              variant: GlassSurfaceVariant.regular,
-              useLiquidBackdrop: true,
-              showOuterShadow: true,
-              isPowerSaveMode: isPowerSaveMode,
-              backgroundColor: FlumusicColors.obsidian,
-              borderColor: FlumusicColors.glassBorder,
-              padding: const EdgeInsets.all(4.0),
-              child: SizedBox(
-                height: _pillHeight - 8.0,
+            child: SizedBox(
+              height: _pillHeight,
+              child: GlassSurface(
+                key: const ValueKey<String>('app_shell_floating_nav_pill'),
+                borderRadius: _pillRadius,
+                useBlur: false,
+                variant: GlassSurfaceVariant.regular,
+                useLiquidBackdrop: true,
+                showOuterShadow: true,
+                isPowerSaveMode: isPowerSaveMode,
+                borderColor: FlumusicColors.glassBorder,
+                padding: const EdgeInsets.all(4.0),
                 child: Row(
                   children: <Widget>[
                     _NavItem(
@@ -1634,6 +1659,7 @@ class _BottomNavBar extends StatelessWidget {
                       label: 'Home',
                       selected: currentTab == AppTab.home,
                       isGlass: isGlass,
+                      glassPreset: glassPreset,
                       indicatorDuration: indicatorDuration,
                       onTap: () => onTabSelected(AppTab.home),
                     ),
@@ -1643,6 +1669,7 @@ class _BottomNavBar extends StatelessWidget {
                       label: 'Library',
                       selected: currentTab == AppTab.library,
                       isGlass: isGlass,
+                      glassPreset: glassPreset,
                       indicatorDuration: indicatorDuration,
                       onTap: () => onTabSelected(AppTab.library),
                     ),
@@ -1663,8 +1690,7 @@ class _BottomNavBar extends StatelessWidget {
               useLiquidBackdrop: true,
               showOuterShadow: true,
               isPowerSaveMode: isPowerSaveMode,
-              backgroundColor: FlumusicColors.obsidian,
-              tintColor: isSearchActive ? FlumusicColors.accent : null,
+              tintColor: isSearchActive ? activeAccent : null,
               borderColor: FlumusicColors.glassBorder,
               padding: const EdgeInsets.all(4.0),
               child: Semantics(
@@ -1682,8 +1708,9 @@ class _BottomNavBar extends StatelessWidget {
                       onTap: () => onTabSelected(AppTab.search),
                       child: CustomPaint(
                         foregroundPainter: (isSearchActive && isGlass)
-                            ? const _ActiveTabGlassDropPainter(
+                            ? _ActiveTabGlassDropPainter(
                                 borderRadius: (_searchButtonSize - 8.0) / 2.0,
+                                isLightTheme: glassPreset.isLightTheme,
                               )
                             : null,
                         child: AnimatedContainer(
@@ -1692,7 +1719,7 @@ class _BottomNavBar extends StatelessWidget {
                           decoration: BoxDecoration(
                             shape: BoxShape.circle,
                             color: isSearchActive
-                                ? FlumusicColors.accent.withValues(alpha: 0.18)
+                                ? activeAccent.withValues(alpha: 0.18)
                                 : const Color(0x00000000),
                           ),
                           alignment: Alignment.center,
@@ -1700,9 +1727,10 @@ class _BottomNavBar extends StatelessWidget {
                             CupertinoIcons.search,
                             size: 24.0,
                             color: isSearchActive
-                                ? FlumusicColors.accent
-                                : FlumusicColors.onSurface
-                                    .withValues(alpha: 0.88),
+                                ? activeAccent
+                                : glassPreset.foregroundPrimaryColor,
+                            shadows:
+                                isGlass ? glassPreset.contentShadows : null,
                           ),
                         ),
                       ),
@@ -1724,6 +1752,7 @@ class _NavItem extends StatelessWidget {
     required this.label,
     required this.selected,
     required this.isGlass,
+    required this.glassPreset,
     required this.indicatorDuration,
     required this.onTap,
   });
@@ -1732,28 +1761,39 @@ class _NavItem extends StatelessWidget {
   final String label;
   final bool selected;
   final bool isGlass;
+  final LiquidGlassThemePreset glassPreset;
   final Duration indicatorDuration;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    final color = selected
-        ? FlumusicColors.onSurface
-        : FlumusicColors.onSurfaceVariant.withValues(alpha: 0.84);
+    final Color color = selected
+        ? glassPreset.foregroundPrimaryColor
+        : glassPreset.foregroundSecondaryColor.withValues(
+            alpha: glassPreset.isLightTheme ? 0.92 : 0.88,
+          );
+    final Color activePillFill = glassPreset.isLightTheme
+        ? FlumusicLightColors.onSurface.withValues(alpha: isGlass ? 0.08 : 0.10)
+        : FlumusicColors.glassSpecular.withValues(alpha: isGlass ? 0.14 : 0.12);
+    final List<Shadow>? contentShadows =
+        isGlass ? glassPreset.contentShadows : null;
 
     final Widget pillContent = AnimatedContainer(
       duration: indicatorDuration,
       curve: FlumusicMotion.stateChangeCurve,
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(28.0),
-        color: selected
-            ? FlumusicColors.glassSpecular.withValues(alpha: isGlass ? 0.14 : 0.12)
-            : Colors.transparent,
+        color: selected ? activePillFill : Colors.transparent,
       ),
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Icon(icon, color: color, size: 22),
+          Icon(
+            icon,
+            color: color,
+            size: 22,
+            shadows: contentShadows,
+          ),
           const SizedBox(height: 2.0),
           Text(
             label,
@@ -1763,6 +1803,7 @@ class _NavItem extends StatelessWidget {
               color: color,
               fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
               letterSpacing: 0.15,
+              shadows: contentShadows,
             ),
           ),
         ],
@@ -1784,8 +1825,9 @@ class _NavItem extends StatelessWidget {
                     key: const ValueKey<String>(
                       'app_shell_active_nav_glass_drop',
                     ),
-                    foregroundPainter: const _ActiveTabGlassDropPainter(
+                    foregroundPainter: _ActiveTabGlassDropPainter(
                       borderRadius: 28.0,
+                      isLightTheme: glassPreset.isLightTheme,
                     ),
                     child: pillContent,
                   )
@@ -1798,12 +1840,15 @@ class _NavItem extends StatelessWidget {
 }
 
 /// Paints a delicate glass-drop finish for the active pill inside the floating
-/// dock: subtle top sheen plus a `0.6 px` vertical hairline rim (`white 0.18`
-/// at the top fading to `0.04` at the bottom).
+/// dock: subtle top sheen plus a `0.7 px` diagonal hairline rim.
 class _ActiveTabGlassDropPainter extends CustomPainter {
-  const _ActiveTabGlassDropPainter({required this.borderRadius});
+  const _ActiveTabGlassDropPainter({
+    required this.borderRadius,
+    this.isLightTheme = false,
+  });
 
   final double borderRadius;
+  final bool isLightTheme;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -1834,7 +1879,8 @@ class _ActiveTabGlassDropPainter extends CustomPainter {
         begin: Alignment.topCenter,
         end: Alignment.bottomCenter,
         colors: <Color>[
-          FlumusicColors.glassSpecular.withValues(alpha: 0.12),
+          FlumusicColors.glassSpecular
+              .withValues(alpha: isLightTheme ? 0.24 : 0.12),
           FlumusicColors.glassSpecular.withValues(alpha: 0.0),
         ],
       ).createShader(sheenRect);
@@ -1842,6 +1888,9 @@ class _ActiveTabGlassDropPainter extends CustomPainter {
 
     // 2. Diagonal 0.7 px specular catchlight border (top-left -> bottom-right bounce).
     const double strokeWidth = 0.7;
+    final Color rimColor = isLightTheme
+        ? FlumusicLightColors.onSurface
+        : FlumusicColors.glassSpecular;
     final Paint borderPaint = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = strokeWidth
@@ -1850,9 +1899,9 @@ class _ActiveTabGlassDropPainter extends CustomPainter {
         end: Alignment.bottomRight,
         stops: const <double>[0.0, 0.45, 1.0],
         colors: <Color>[
-          FlumusicColors.glassSpecular.withValues(alpha: 0.28),
-          FlumusicColors.glassSpecular.withValues(alpha: 0.05),
-          FlumusicColors.glassSpecular.withValues(alpha: 0.14),
+          rimColor.withValues(alpha: isLightTheme ? 0.14 : 0.28),
+          rimColor.withValues(alpha: isLightTheme ? 0.04 : 0.05),
+          rimColor.withValues(alpha: isLightTheme ? 0.09 : 0.14),
         ],
       ).createShader(rect);
     canvas.drawRRect(outerRRect.deflate(strokeWidth * 0.5), borderPaint);
@@ -1862,6 +1911,7 @@ class _ActiveTabGlassDropPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _ActiveTabGlassDropPainter oldDelegate) {
-    return oldDelegate.borderRadius != borderRadius;
+    return oldDelegate.borderRadius != borderRadius ||
+        oldDelegate.isLightTheme != isLightTheme;
   }
 }

@@ -10,9 +10,11 @@ import 'state/flumusic_gateway.dart';
 import 'state/platform_media_bridge.dart';
 import 'state/visual_preferences_service.dart';
 import 'theme/flumusic_theme.dart';
+import 'widgets/glass_surface.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  unawaited(LiquidGlassShaderSupport.warmUp());
   await RustLib.init();
   runApp(const FlumusicApp());
 }

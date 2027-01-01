@@ -275,32 +275,63 @@ class _SearchScreenState extends State<SearchScreen> {
     final bool hasActiveResults = widget.state == FlumusicViewState.active &&
         (widget.musicSearchResult != null || widget.searchResult != null);
     final bool showFilters = !showGenreBrowse && (hasText || hasActiveResults);
-    return ListView(
-      padding: widget.contentPadding,
+    final EdgeInsets resolvedPadding =
+        widget.contentPadding.resolve(Directionality.of(context));
+
+    return Column(
       children: <Widget>[
-        _SearchBar(
-          controller: _controller,
-          isPowerSaveMode: widget.isPowerSaveMode,
-          onChanged: (String value) {
-            setState(() {});
-            widget.onQueryChanged?.call(value);
-          },
-          onClear: _handleClear,
-        ),
-        const SizedBox(height: FlumusicSpacing.md),
-        if (showGenreBrowse)
-          _buildGenreBrowseView()
-        else ...<Widget>[
-          if (showFilters) ...<Widget>[
-            _SearchFilterRow(
-              selectedFilter: _selectedFilter,
-              isPowerSaveMode: widget.isPowerSaveMode,
-              onFilterSelected: _handleFilterTap,
+        SafeArea(
+          key: const ValueKey<String>('search_header_safe_area'),
+          bottom: false,
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(
+              resolvedPadding.left,
+              FlumusicSpacing.md,
+              resolvedPadding.right,
+              showFilters ? FlumusicSpacing.smMd : FlumusicSpacing.md,
             ),
-            const SizedBox(height: FlumusicSpacing.lg),
-          ],
-          _buildBody(),
-        ],
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                _SearchBar(
+                  controller: _controller,
+                  isPowerSaveMode: widget.isPowerSaveMode,
+                  onChanged: (String value) {
+                    setState(() {});
+                    widget.onQueryChanged?.call(value);
+                  },
+                  onClear: _handleClear,
+                ),
+                if (showFilters) ...<Widget>[
+                  const SizedBox(height: FlumusicSpacing.md),
+                  _SearchFilterRow(
+                    selectedFilter: _selectedFilter,
+                    isPowerSaveMode: widget.isPowerSaveMode,
+                    onFilterSelected: _handleFilterTap,
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+        Expanded(
+          child: ListView(
+            key: ValueKey<String>(
+              showGenreBrowse
+                  ? 'search_genre_browse_list_${widget.activeGenreLabel}'
+                  : 'search_results_list',
+            ),
+            padding: EdgeInsets.fromLTRB(
+              resolvedPadding.left,
+              0.0,
+              resolvedPadding.right,
+              resolvedPadding.bottom,
+            ),
+            children: <Widget>[
+              if (showGenreBrowse) _buildGenreBrowseView() else _buildBody(),
+            ],
+          ),
+        ),
       ],
     );
   }

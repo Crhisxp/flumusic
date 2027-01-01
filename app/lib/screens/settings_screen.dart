@@ -13,6 +13,7 @@ import '../theme/flumusic_tokens.dart';
 import '../widgets/ambient_background.dart';
 import '../widgets/artwork_image.dart';
 import '../widgets/glass_surface.dart';
+import '../widgets/liquid_glass_tuner.dart';
 import '../widgets/state_views.dart';
 
 /// Audio streaming quality presets kept for backwards-compatible callers.
@@ -1519,6 +1520,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         ),
                       ],
                     ),
+                  ),
+                if (_selectedVisualStyle == FlumusicVisualStyle.liquidGlass &&
+                    LiquidGlassDebugTuner.isEnabled)
+                  _InsetSettingsRow(
+                    key: const ValueKey<String>(
+                      'settings_liquid_glass_tuner_row',
+                    ),
+                    title: 'Calibrar Liquid Glass (Live)',
+                    value: 'Debug',
+                    showChevron: true,
+                    onTap: () {
+                      LiquidGlassDebugTuner.showPanel();
+                      final NavigatorState nav = Navigator.of(context);
+                      if (nav.canPop()) {
+                        nav.pop();
+                      }
+                    },
                   ),
                 _InsetSettingsRow(
                   title: 'Desplazar texto largo',

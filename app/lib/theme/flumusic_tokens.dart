@@ -1,4 +1,8 @@
+import 'dart:ui' show Brightness, lerpDouble;
+
 import 'package:flutter/widgets.dart';
+
+import '../state/visual_preferences_service.dart' show AppThemeMode;
 
 /// Core color tokens for the Flumusic dark obsidian design system.
 abstract final class FlumusicColors {
@@ -142,4 +146,242 @@ abstract final class FlumusicLayout {
       miniPlayerHeight + miniPlayerBottomGap + bottomNavHeight + FlumusicSpacing.md;
   static const double bottomOverlayInsetWithoutMiniPlayer =
       bottomNavHeight + FlumusicSpacing.md;
+}
+
+/// Calibrated Liquid Glass v2 optical lens preset for a given theme appearance
+/// (`dark`, `amoled`, or `light`).
+@immutable
+class LiquidGlassThemePreset {
+  const LiquidGlassThemePreset({
+    required this.name,
+    required this.isLightTheme,
+    required this.tintColor,
+    required this.minTintAlpha,
+    required this.maxTintAlpha,
+    required this.minBlurSigma,
+    required this.maxBlurSigma,
+    required this.saturation,
+    required this.vibrance,
+    required this.bevelWidthDp,
+    required this.clearRefractDp,
+    required this.tintedRefractDp,
+    required this.clearChromaDp,
+    required this.tintedChromaDp,
+    required this.magnification,
+    required this.mirrorReflectivity,
+    required this.rimIntensity,
+    required this.secondaryRimRatio,
+    required this.innerCausticAlpha,
+    required this.ambientShadowAlpha,
+    required this.contactShadowAlpha,
+    required this.ambientShadowBlur,
+    required this.ambientShadowOffsetY,
+    required this.contactShadowBlur,
+    required this.scrollEdgeFadeColor,
+    required this.scrollEdgeFadeMaxAlpha,
+    required this.foregroundPrimaryColor,
+    required this.foregroundSecondaryColor,
+    required this.normalSurfaceColor,
+    required this.normalBorderColor,
+  });
+
+  final String name;
+  final bool isLightTheme;
+  final Color tintColor;
+  final double minTintAlpha;
+  final double maxTintAlpha;
+  final double minBlurSigma;
+  final double maxBlurSigma;
+  final double saturation;
+  final double vibrance;
+  final double bevelWidthDp;
+  final double clearRefractDp;
+  final double tintedRefractDp;
+  final double clearChromaDp;
+  final double tintedChromaDp;
+  final double magnification;
+  final double mirrorReflectivity;
+  final double rimIntensity;
+  final double secondaryRimRatio;
+  final double innerCausticAlpha;
+  final double ambientShadowAlpha;
+  final double contactShadowAlpha;
+  final double ambientShadowBlur;
+  final double ambientShadowOffsetY;
+  final double contactShadowBlur;
+  final Color scrollEdgeFadeColor;
+  final double scrollEdgeFadeMaxAlpha;
+  final Color foregroundPrimaryColor;
+  final Color foregroundSecondaryColor;
+  final Color normalSurfaceColor;
+  final Color normalBorderColor;
+
+  /// Subtle legibility shadows for text and icons sitting over transparent
+  /// optical glass (dark contact drop shadow on Dark/AMOLED; luminous halo on
+  /// Light) so foreground chrome stays crisp over bright or dark artwork.
+  List<Shadow> get contentShadows => isLightTheme
+      ? FlumusicGlassPresets.lightContentShadows
+      : FlumusicGlassPresets.darkContentShadows;
+
+  /// Interpolates optical backdrop blur sigma across `tintLevel` (`0.0` Clear → `1.0` Tinted).
+  double blurSigmaFor(double tintLevel) =>
+      lerpDouble(minBlurSigma, maxBlurSigma, tintLevel.clamp(0.0, 1.0))!;
+
+  /// Interpolates tint fill alpha across `tintLevel` (`0.0` Clear → `1.0` Tinted).
+  double tintAlphaFor(double tintLevel) =>
+      lerpDouble(minTintAlpha, maxTintAlpha, tintLevel.clamp(0.0, 1.0))!;
+
+  /// Interpolates lens refraction strength (dp) across `tintLevel`.
+  double refractDpFor(double tintLevel) =>
+      lerpDouble(clearRefractDp, tintedRefractDp, tintLevel.clamp(0.0, 1.0))!;
+
+  /// Interpolates bevel chromatic dispersion offset (dp) across `tintLevel`.
+  double chromaDpFor(double tintLevel) =>
+      lerpDouble(clearChromaDp, tintedChromaDp, tintLevel.clamp(0.0, 1.0))!;
+}
+
+/// Curated Liquid Glass v2 optical presets for Dark, AMOLED, and Light themes.
+/// Calibrated for crystal-clear lens transparency (minimal blur & tint veil),
+/// convex micro-magnification, Snell bevel refraction, and mirror-like grazing
+/// Fresnel reflections.
+abstract final class FlumusicGlassPresets {
+  /// Subtle dark legibility shadows for white text/icons over clear dark glass.
+  static const List<Shadow> darkContentShadows = <Shadow>[
+    Shadow(
+      color: Color(0x8C000000),
+      blurRadius: 4.0,
+      offset: Offset(0.0, 1.0),
+    ),
+    Shadow(
+      color: Color(0x47000000),
+      blurRadius: 10.0,
+      offset: Offset(0.0, 2.0),
+    ),
+  ];
+
+  /// Subtle luminous halo shadows for dark text/icons over clear light glass.
+  static const List<Shadow> lightContentShadows = <Shadow>[
+    Shadow(
+      color: Color(0x99FFFFFF),
+      blurRadius: 4.0,
+      offset: Offset(0.0, 0.5),
+    ),
+    Shadow(
+      color: Color(0x52FFFFFF),
+      blurRadius: 9.0,
+      offset: Offset(0.0, 1.0),
+    ),
+  ];
+
+  static const LiquidGlassThemePreset dark = LiquidGlassThemePreset(
+    name: 'dark',
+    isLightTheme: false,
+    tintColor: Color(0xFF0D0D14),
+    minTintAlpha: 0.03,
+    maxTintAlpha: 0.08,
+    minBlurSigma: 0.0,
+    maxBlurSigma: 1.60,
+    saturation: 1.36,
+    vibrance: 0.24,
+    bevelWidthDp: 18.5,
+    clearRefractDp: 14.0,
+    tintedRefractDp: 9.5,
+    clearChromaDp: 1.45,
+    tintedChromaDp: 0.85,
+    magnification: 0.045,
+    mirrorReflectivity: 0.88,
+    rimIntensity: 0.74,
+    secondaryRimRatio: 0.58,
+    innerCausticAlpha: 0.13,
+    ambientShadowAlpha: 0.34,
+    contactShadowAlpha: 0.24,
+    ambientShadowBlur: 14.0,
+    ambientShadowOffsetY: 6.0,
+    contactShadowBlur: 3.0,
+    scrollEdgeFadeColor: FlumusicColors.obsidian,
+    scrollEdgeFadeMaxAlpha: 0.30,
+    foregroundPrimaryColor: FlumusicColors.onSurface,
+    foregroundSecondaryColor: FlumusicColors.onSurfaceVariant,
+    normalSurfaceColor: FlumusicColors.surfaceContainer,
+    normalBorderColor: Color(0x14FFFFFF),
+  );
+
+  static const LiquidGlassThemePreset amoled = LiquidGlassThemePreset(
+    name: 'amoled',
+    isLightTheme: false,
+    tintColor: Color(0xFF050508),
+    minTintAlpha: 0.035,
+    maxTintAlpha: 0.08,
+    minBlurSigma: 0.0,
+    maxBlurSigma: 1.50,
+    saturation: 1.40,
+    vibrance: 0.26,
+    bevelWidthDp: 19.5,
+    clearRefractDp: 14.8,
+    tintedRefractDp: 10.0,
+    clearChromaDp: 1.55,
+    tintedChromaDp: 0.90,
+    magnification: 0.050,
+    mirrorReflectivity: 0.94,
+    rimIntensity: 0.80,
+    secondaryRimRatio: 0.62,
+    innerCausticAlpha: 0.14,
+    ambientShadowAlpha: 0.42,
+    contactShadowAlpha: 0.30,
+    ambientShadowBlur: 12.0,
+    ambientShadowOffsetY: 5.0,
+    contactShadowBlur: 2.5,
+    scrollEdgeFadeColor: FlumusicAmoledColors.surface,
+    scrollEdgeFadeMaxAlpha: 0.36,
+    foregroundPrimaryColor: FlumusicAmoledColors.onSurface,
+    foregroundSecondaryColor: FlumusicAmoledColors.onSurfaceVariant,
+    normalSurfaceColor: FlumusicAmoledColors.surfaceContainer,
+    normalBorderColor: FlumusicAmoledColors.outline,
+  );
+
+  static const LiquidGlassThemePreset light = LiquidGlassThemePreset(
+    name: 'light',
+    isLightTheme: true,
+    tintColor: Color(0xFFFFFFFF),
+    minTintAlpha: 0.10,
+    maxTintAlpha: 0.16,
+    minBlurSigma: 0.40,
+    maxBlurSigma: 2.00,
+    saturation: 1.24,
+    vibrance: 0.16,
+    bevelWidthDp: 18.0,
+    clearRefractDp: 12.8,
+    tintedRefractDp: 8.6,
+    clearChromaDp: 1.10,
+    tintedChromaDp: 0.60,
+    magnification: 0.040,
+    mirrorReflectivity: 0.80,
+    rimIntensity: 0.86,
+    secondaryRimRatio: 0.50,
+    innerCausticAlpha: 0.15,
+    ambientShadowAlpha: 0.14,
+    contactShadowAlpha: 0.08,
+    ambientShadowBlur: 16.0,
+    ambientShadowOffsetY: 6.0,
+    contactShadowBlur: 3.0,
+    scrollEdgeFadeColor: FlumusicLightColors.surface,
+    scrollEdgeFadeMaxAlpha: 0.32,
+    foregroundPrimaryColor: FlumusicLightColors.onSurface,
+    foregroundSecondaryColor: FlumusicLightColors.onSurfaceVariant,
+    normalSurfaceColor: FlumusicLightColors.surfaceContainerLow,
+    normalBorderColor: FlumusicLightColors.outline,
+  );
+
+  static LiquidGlassThemePreset resolve({
+    required AppThemeMode themeMode,
+    required Brightness brightness,
+  }) {
+    return switch (themeMode) {
+      AppThemeMode.amoled => amoled,
+      AppThemeMode.light => light,
+      AppThemeMode.dark => dark,
+      AppThemeMode.system =>
+        brightness == Brightness.light ? light : dark,
+    };
+  }
 }

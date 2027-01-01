@@ -1547,7 +1547,7 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
               if (widget.onToggleRomanize != null)
                 _LyricsTransformChip(
                   key: const ValueKey<String>('lyrics_toggle_romanize_button'),
-                  icon: CupertinoIcons.globe,
+                  icon: CupertinoIcons.textformat_abc,
                   label: 'Romanizar',
                   active: romActive,
                   loading: widget.isRomanizing,
@@ -1559,7 +1559,7 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
               if (widget.onToggleTranslate != null)
                 _LyricsTransformChip(
                   key: const ValueKey<String>('lyrics_toggle_translate_button'),
-                  icon: CupertinoIcons.textformat_abc,
+                  icon: CupertinoIcons.globe,
                   label: 'Traducir',
                   active: trActive,
                   loading: widget.isTranslating,
