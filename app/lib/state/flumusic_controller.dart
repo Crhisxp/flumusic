@@ -184,6 +184,7 @@ class FlumusicController extends ChangeNotifier {
     'netease',
     'kugou',
     'lrclib',
+    'youtube_transcript',
   ];
 
   StreamingQualityOption _selectedQuality = StreamingQualityOption.high;
@@ -195,6 +196,8 @@ class FlumusicController extends ChangeNotifier {
     audioQualityCellular: AudioQuality.standard,
     autoplayEnabled: false,
     lyricsProviderOrder: kDefaultLyricsProviderOrder,
+    disabledLyricsProviders: <String>[],
+    preferWordByWord: true,
     audioCacheLimitMb: 512,
     offlineOnlyMode: false,
     smartDownloadEnabled: false,
@@ -3519,6 +3522,7 @@ class FlumusicController extends ChangeNotifier {
         title: track.title,
         artist: track.artist,
         durationSecs: BigInt.from((track.durationMs.toInt() / 1000).round()),
+        album: track.album,
       );
       if (_disposed ||
           generation != _trackMetadataGeneration ||
@@ -3735,6 +3739,8 @@ class FlumusicController extends ChangeNotifier {
     AudioQuality? audioQualityCellular,
     bool? autoplayEnabled,
     List<String>? lyricsProviderOrder,
+    List<String>? disabledLyricsProviders,
+    bool? preferWordByWord,
     int? audioCacheLimitMb,
     bool? offlineOnlyMode,
     bool? smartDownloadEnabled,
@@ -3748,6 +3754,9 @@ class FlumusicController extends ChangeNotifier {
       autoplayEnabled: autoplayEnabled ?? _appPreferences.autoplayEnabled,
       lyricsProviderOrder:
           lyricsProviderOrder ?? _appPreferences.lyricsProviderOrder,
+      disabledLyricsProviders:
+          disabledLyricsProviders ?? _appPreferences.disabledLyricsProviders,
+      preferWordByWord: preferWordByWord ?? _appPreferences.preferWordByWord,
       audioCacheLimitMb: audioCacheLimitMb ?? _appPreferences.audioCacheLimitMb,
       offlineOnlyMode: offlineOnlyMode ?? _appPreferences.offlineOnlyMode,
       smartDownloadEnabled:
@@ -3760,8 +3769,16 @@ class FlumusicController extends ChangeNotifier {
   }
 
   Future<AppPreferences> updateAppPreferences(AppPreferences next) async {
-    final bool lyricsOrderChanged =
-        !listEquals(_appPreferences.lyricsProviderOrder, next.lyricsProviderOrder);
+    final bool lyricsSourcesChanged =
+        !listEquals(
+              _appPreferences.lyricsProviderOrder,
+              next.lyricsProviderOrder,
+            ) ||
+            !listEquals(
+              _appPreferences.disabledLyricsProviders,
+              next.disabledLyricsProviders,
+            ) ||
+            _appPreferences.preferWordByWord != next.preferWordByWord;
     final bool cacheLimitChanged =
         _appPreferences.audioCacheLimitMb != next.audioCacheLimitMb;
     final bool smartEnabledTurnedOn =
@@ -3777,7 +3794,7 @@ class FlumusicController extends ChangeNotifier {
     _selectedQuality =
         _streamingQualityFromAudioQuality(applied.audioQualityWifi);
 
-    if (lyricsOrderChanged) {
+    if (lyricsSourcesChanged) {
       _lyricsCache.clear();
     }
     if (cacheLimitChanged &&
@@ -3786,6 +3803,9 @@ class FlumusicController extends ChangeNotifier {
     }
     _safeNotify();
 
+    if (lyricsSourcesChanged && _playbackState.currentTrack != null) {
+      unawaited(loadLyricsForCurrentTrack(forceRefresh: true));
+    }
     if (smartEnabledTurnedOn) {
       unawaited(runSmartDownloadMaintenance());
     }

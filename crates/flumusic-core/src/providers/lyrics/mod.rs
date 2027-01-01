@@ -10,6 +10,7 @@ pub mod normalize;
 pub mod romanizer_local;
 pub mod translate;
 pub mod unison;
+pub mod youtube_transcript;
 
 use crate::domain::{LyricsKind, LyricsLine, LyricsPayload, LyricsSource, PlaybackError, Track};
 
@@ -45,6 +46,7 @@ pub use translate::{
     UNISON_TRANSLATE_URL,
 };
 pub use unison::{UnisonLyricsProvider, UNISON_BASE_URL};
+pub use youtube_transcript::{parse_json3_transcript, YouTubeTranscriptProvider};
 
 /// Contract for fetching synchronized or plain lyrics for a canonical `Track`.
 pub trait LyricsProvider: Send + Sync {

@@ -1373,6 +1373,7 @@ class _AppShellState extends State<AppShell> {
         },
         child: Scaffold(
           backgroundColor: currentTheme.scaffoldBackgroundColor,
+          resizeToAvoidBottomInset: false,
           body: _buildScopedAmbientBody(
             controller: controller,
             activePalette: activePalette,

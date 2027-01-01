@@ -14,6 +14,7 @@ import '../widgets/ambient_background.dart';
 import '../widgets/artwork_image.dart';
 import '../widgets/glass_surface.dart';
 import '../widgets/liquid_glass_tuner.dart';
+import '../widgets/lyrics_sources_sheet.dart';
 import '../widgets/state_views.dart';
 
 /// Audio streaming quality presets kept for backwards-compatible callers.
@@ -45,49 +46,6 @@ enum AppIconOption {
 }
 
 const List<int> _kStorageLimitOptionsMb = <int>[256, 512, 1024, 2048, 4096];
-
-const List<({String id, String label, List<String> order})>
-    _kLyricsOrderPresets = <({String id, String label, List<String> order})>[
-  (
-    id: 'karaoke_first',
-    label: 'Karaoke primero',
-    order: <String>[
-      'unison',
-      'better_lyrics',
-      'lrc_red',
-      'lyrics_plus',
-      'netease',
-      'kugou',
-      'lrclib',
-    ],
-  ),
-  (
-    id: 'lrclib_first',
-    label: 'LRCLIB primero',
-    order: <String>[
-      'lrclib',
-      'unison',
-      'better_lyrics',
-      'lrc_red',
-      'lyrics_plus',
-      'netease',
-      'kugou',
-    ],
-  ),
-  (
-    id: 'better_first',
-    label: 'BetterLyrics primero',
-    order: <String>[
-      'better_lyrics',
-      'unison',
-      'lrc_red',
-      'lyrics_plus',
-      'netease',
-      'kugou',
-      'lrclib',
-    ],
-  ),
-];
 
 /// Native inset-grouped application settings screen (`SCR-07`).
 class SettingsScreen extends StatefulWidget {
@@ -240,7 +198,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
           audioQualityWifi: _audioQualityFromLegacy(widget.initialQuality),
           audioQualityCellular: AudioQuality.standard,
           autoplayEnabled: false,
-          lyricsProviderOrder: _kLyricsOrderPresets.first.order,
+          lyricsProviderOrder: kDefaultLyricsSourcesOrder,
+          disabledLyricsProviders: const <String>[],
+          preferWordByWord: true,
           audioCacheLimitMb: 512,
           offlineOnlyMode: false,
           smartDownloadEnabled: false,
@@ -325,6 +285,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     AudioQuality? audioQualityCellular,
     bool? autoplayEnabled,
     List<String>? lyricsProviderOrder,
+    List<String>? disabledLyricsProviders,
+    bool? preferWordByWord,
     int? audioCacheLimitMb,
     bool? offlineOnlyMode,
     bool? smartDownloadEnabled,
@@ -336,6 +298,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
       audioQualityCellular: audioQualityCellular ?? _prefs.audioQualityCellular,
       autoplayEnabled: autoplayEnabled ?? _prefs.autoplayEnabled,
       lyricsProviderOrder: lyricsProviderOrder ?? _prefs.lyricsProviderOrder,
+      disabledLyricsProviders:
+          disabledLyricsProviders ?? _prefs.disabledLyricsProviders,
+      preferWordByWord: preferWordByWord ?? _prefs.preferWordByWord,
       audioCacheLimitMb: audioCacheLimitMb ?? _prefs.audioCacheLimitMb,
       offlineOnlyMode: offlineOnlyMode ?? _prefs.offlineOnlyMode,
       smartDownloadEnabled: smartDownloadEnabled ?? _prefs.smartDownloadEnabled,
@@ -458,14 +423,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   String _lyricsOrderLabel() {
-    final String first = _prefs.lyricsProviderOrder.isNotEmpty
-        ? _prefs.lyricsProviderOrder.first.toLowerCase()
-        : 'unison';
-    return switch (first) {
-      'lrclib' => 'LRCLIB primero',
-      'better_lyrics' => 'BetterLyrics primero',
-      _ => 'Karaoke primero',
-    };
+    final List<String> normalized =
+        normalizeLyricsSourcesOrder(_prefs.lyricsProviderOrder);
+    final Set<String> disabled = _prefs.disabledLyricsProviders
+        .map((String e) => e.trim().toLowerCase())
+        .toSet();
+    final int activeCount =
+        normalized.where((String id) => !disabled.contains(id)).length;
+    final String mode =
+        _prefs.preferWordByWord ? 'Palabra' : 'En orden';
+    return '$activeCount/${normalized.length} · $mode';
   }
 
   String _accentSummaryLabel() {
@@ -1587,33 +1554,29 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
                 _InsetSettingsRow(
                   key: const ValueKey<String>('settings_lyrics_providers_row'),
-                  title: 'Proveedores de letras',
+                  title: 'Fuentes de letras',
                   value: _lyricsOrderLabel(),
                   showChevron: true,
-                  onTap: () => _showOptionSheet<List<String>>(
-                    context: context,
-                    title: 'Prioridad de letras',
-                    selectedValue: _prefs.lyricsProviderOrder,
-                    options: _kLyricsOrderPresets
-                        .map(
-                          (
-                            ({
-                              String id,
-                              String label,
-                              List<String> order,
-                            }) preset,
-                          ) =>
-                              (
-                            value: preset.order,
-                            label: preset.label,
-                            key: ValueKey<String>(
-                              'settings_lyrics_preset_${preset.id}',
-                            ),
+                  onTap: () => unawaited(
+                    showLyricsSourcesSheet(
+                      context,
+                      initialOrder: _prefs.lyricsProviderOrder,
+                      initialDisabled: _prefs.disabledLyricsProviders,
+                      initialPreferWordByWord: _prefs.preferWordByWord,
+                      onChanged: (
+                        List<String> order,
+                        List<String> disabledProviders,
+                        bool preferWordByWord,
+                      ) {
+                        _applyPrefs(
+                          _copyPrefs(
+                            lyricsProviderOrder: order,
+                            disabledLyricsProviders: disabledProviders,
+                            preferWordByWord: preferWordByWord,
                           ),
-                        )
-                        .toList(growable: false),
-                    onSelected: (List<String> order) =>
-                        _applyPrefs(_copyPrefs(lyricsProviderOrder: order)),
+                        );
+                      },
+                    ),
                   ),
                 ),
                 _InsetSettingsRow(

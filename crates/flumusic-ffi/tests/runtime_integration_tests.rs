@@ -744,6 +744,7 @@ fn ffi_api_fetch_lyrics_and_offset_clamping_persist_across_reopen() {
         "Enhanced Song".to_string(),
         "Artist".to_string(),
         180,
+        None,
     )
     .unwrap();
     assert_eq!(enh.kind, LyricsKind::Enhanced);
@@ -755,6 +756,7 @@ fn ffi_api_fetch_lyrics_and_offset_clamping_persist_across_reopen() {
         "Synced Song".to_string(),
         "Artist".to_string(),
         180,
+        None,
     )
     .unwrap();
     assert_eq!(sync.kind, LyricsKind::Synced);
@@ -764,6 +766,7 @@ fn ffi_api_fetch_lyrics_and_offset_clamping_persist_across_reopen() {
         "Plain Song".to_string(),
         "Artist".to_string(),
         180,
+        None,
     )
     .unwrap();
     assert_eq!(plain.kind, LyricsKind::Plain);
@@ -773,6 +776,7 @@ fn ffi_api_fetch_lyrics_and_offset_clamping_persist_across_reopen() {
         "Missing Song".to_string(),
         "Artist".to_string(),
         180,
+        None,
     )
     .unwrap();
     assert_eq!(none.kind, LyricsKind::None);

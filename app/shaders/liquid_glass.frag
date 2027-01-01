@@ -64,26 +64,35 @@ void main() {
   vec2 halfSize = widgetSize * 0.5;
 
   // Coordinate-space reconciliation across Impeller backends:
-  // 1) Full-screen/large snapshot in screen space -> center at uOriginPx + halfSize.
-  // 2) Tight snapshot with screen-space fragCoord -> subtract uOriginPx.
+  // 1) Full-screen/large snapshot with screen-space fragCoord near uOriginPx ->
+  //    center at uOriginPx + halfSize and sample directly at fragCoord / safeSize.
+  // 2) Tight (possibly blur-padded) snapshot with screen-space fragCoord ->
+  //    subtract uOriginPx for local coords and compensate symmetric blur padding
+  //    so the backdrop never shifts vertically or cuts horizontally when Y moves.
   // 3) Tight snapshot in local filter space (0..uSize) -> center at safeSize * 0.5.
   vec2 centered;
   vec2 uv;
   vec2 uvExtent = safeSize;
+  float originMargin = 24.0 * dpr;
+  bool fragNearOrigin = hasOrigin &&
+      fragCoord.x >= uOriginPx.x - originMargin &&
+      fragCoord.x <= uOriginPx.x + widgetSize.x + originMargin &&
+      fragCoord.y >= uOriginPx.y - originMargin &&
+      fragCoord.y <= uOriginPx.y + widgetSize.y + originMargin;
   bool largeSnapshot = hasWidgetSize &&
       hasOrigin &&
       (safeSize.x > widgetSize.x * 1.35 || safeSize.y > widgetSize.y * 1.35);
   bool screenSpaceCoord = hasOrigin &&
       (fragCoord.x > safeSize.x + 2.0 || fragCoord.y > safeSize.y + 2.0);
 
-  if (largeSnapshot) {
+  if (largeSnapshot && fragNearOrigin) {
     centered = fragCoord - (uOriginPx + halfSize);
     uv = clamp(fragCoord / safeSize, vec2(0.0), vec2(1.0));
   } else if (screenSpaceCoord) {
     vec2 localCoord = fragCoord - uOriginPx;
     centered = localCoord - halfSize;
-    uvExtent = max(widgetSize, vec2(1.0));
-    uv = clamp(localCoord / uvExtent, vec2(0.0), vec2(1.0));
+    vec2 symmetricPad = max(safeSize - widgetSize, vec2(0.0)) * 0.5;
+    uv = clamp((localCoord + symmetricPad) / safeSize, vec2(0.0), vec2(1.0));
   } else {
     centered = fragCoord - safeSize * 0.5;
     uv = clamp(fragCoord / safeSize, vec2(0.0), vec2(1.0));

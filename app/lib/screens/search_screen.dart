@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 // ignore: deprecated_member_use
 import 'package:flutter/cupertino.dart' show CupertinoIcons;
 // ignore: deprecated_member_use
@@ -277,6 +279,11 @@ class _SearchScreenState extends State<SearchScreen> {
     final bool showFilters = !showGenreBrowse && (hasText || hasActiveResults);
     final EdgeInsets resolvedPadding =
         widget.contentPadding.resolve(Directionality.of(context));
+    final double keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
+    final double listBottomPadding = math.max(
+      resolvedPadding.bottom,
+      keyboardInset + FlumusicSpacing.md,
+    );
 
     return Column(
       children: <Widget>[
@@ -321,11 +328,12 @@ class _SearchScreenState extends State<SearchScreen> {
                   ? 'search_genre_browse_list_${widget.activeGenreLabel}'
                   : 'search_results_list',
             ),
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
             padding: EdgeInsets.fromLTRB(
               resolvedPadding.left,
               0.0,
               resolvedPadding.right,
-              resolvedPadding.bottom,
+              listBottomPadding,
             ),
             children: <Widget>[
               if (showGenreBrowse) _buildGenreBrowseView() else _buildBody(),

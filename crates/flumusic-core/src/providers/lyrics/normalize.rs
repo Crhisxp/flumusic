@@ -284,7 +284,7 @@ fn is_enhanced_search_noise_tag(inner: &str) -> bool {
 
 fn split_primary_artist(input: &str) -> String {
     const SEPARATORS: &[&str] = &[
-        ", ", " & ", " / ", " × ", " + ", "; ", " x ", " vs. ", " vs ", " with ",
+        ", ", " & ", " / ", " × ", " + ", "; ", " x ", " vs. ", " vs ", " with ", " con ",
     ];
     let lower = input.to_ascii_lowercase();
     let mut earliest: Option<usize> = None;
@@ -368,6 +368,8 @@ fn is_collaborator_tag(inner: &str) -> bool {
         || normalized.starts_with("feat. ")
         || normalized.starts_with("feat ")
         || normalized.starts_with("featuring ")
+        || normalized.starts_with("with ")
+        || normalized.starts_with("con ")
 }
 
 fn strip_trailing_noise_separators(input: &str) -> String {
@@ -720,6 +722,21 @@ mod tests {
             normalize_artist_for_enhanced_search("Artist A x Artist B"),
             "Artist A"
         );
+        assert_eq!(
+            normalize_artist_for_enhanced_search("Martin Garrix con Carolina Liar"),
+            "Martin Garrix"
+        );
+        assert_eq!(
+            normalize_title_for_lyrics("Smile (con Carolina Liar)"),
+            "Smile"
+        );
+        assert_eq!(
+            normalize_title_for_lyrics("Smile (with Carolina Liar)"),
+            "Smile"
+        );
+        // Unbracketed "with"/"con" inside a title is preserved (e.g. "Stay With Me").
+        assert_eq!(normalize_title_for_lyrics("Stay With Me"), "Stay With Me");
+        assert_eq!(normalize_title_for_lyrics("Baila Conmigo"), "Baila Conmigo");
     }
 
     #[test]

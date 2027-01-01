@@ -308,6 +308,7 @@ class FakeFlumusicGateway implements FlumusicGateway {
     required String title,
     required String artist,
     required BigInt durationSecs,
+    String? album,
   }) async {
     return LyricsPayload(
       kind: lyricsLines.isEmpty ? LyricsKind.none : lyricsKind,

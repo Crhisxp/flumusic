@@ -50,12 +50,14 @@ Future<LyricsPayload> fetchLyrics(
         {required String trackId,
         required String title,
         required String artist,
-        required BigInt durationSecs}) =>
+        required BigInt durationSecs,
+        String? album}) =>
     RustLib.instance.api.crateApiFetchLyrics(
         trackId: trackId,
         title: title,
         artist: artist,
-        durationSecs: durationSecs);
+        durationSecs: durationSecs,
+        album: album);
 
 /// Returns the persisted user lyrics synchronization offset in milliseconds (`-1500..=1500`).
 Future<int> getLyricsOffsetMs() =>

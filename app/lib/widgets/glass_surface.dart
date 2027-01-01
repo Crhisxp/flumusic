@@ -1114,10 +1114,11 @@ class GlassSurface extends StatelessWidget {
   }
 }
 
-/// Measures the global top-left origin of a shader target once after layout
-/// (re-checking only on layout changes) so `liquid_glass.frag` reconciles
-/// screen-space vs local-space `FlutterFragCoord` accurately on all Impeller
-/// backends without per-frame overhead.
+/// Measures the global top-left origin of a shader target after layout and
+/// whenever metrics or parent layout change (e.g. MiniPlayer appear/disappear,
+/// orientation, safe-area inset updates) so `liquid_glass.frag` reconciles
+/// screen-space vs local-space `FlutterFragCoord` accurately without vertical
+/// drift or horizontal cuts.
 class _ShaderTargetOriginTracker extends StatefulWidget {
   const _ShaderTargetOriginTracker({required this.builder});
 
@@ -1129,7 +1130,7 @@ class _ShaderTargetOriginTracker extends StatefulWidget {
 }
 
 class _ShaderTargetOriginTrackerState
-    extends State<_ShaderTargetOriginTracker> {
+    extends State<_ShaderTargetOriginTracker> with WidgetsBindingObserver {
   Offset? _origin;
   bool _measurementScheduled = false;
 
@@ -1154,6 +1155,7 @@ class _ShaderTargetOriginTrackerState
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _scheduleMeasure();
   }
 
@@ -1161,6 +1163,23 @@ class _ShaderTargetOriginTrackerState
   void didChangeDependencies() {
     super.didChangeDependencies();
     _scheduleMeasure();
+  }
+
+  @override
+  void didUpdateWidget(covariant _ShaderTargetOriginTracker oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _scheduleMeasure();
+  }
+
+  @override
+  void didChangeMetrics() {
+    _scheduleMeasure();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
   }
 
   @override

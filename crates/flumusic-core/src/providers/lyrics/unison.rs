@@ -9,7 +9,8 @@ use crate::providers::youtube::resilience::parse_retry_after_ms;
 use super::lrc::{parse_lyrics_payload, parse_ttml_lyrics, timestamps_fit_duration};
 use super::lrclib::{percent_encode, LRCLIB_USER_AGENT};
 use super::normalize::{
-    fallback_non_empty, normalize_artist_for_lyrics, normalize_title_for_lyrics_with_artist,
+    fallback_non_empty, normalize_artist_for_enhanced_search, normalize_artist_for_lyrics,
+    normalize_title_for_enhanced_search, normalize_title_for_lyrics_with_artist,
 };
 use super::{LyricsProvider, DEFAULT_LYRICS_PROVIDER_TIMEOUT_MS};
 
@@ -59,25 +60,53 @@ impl UnisonLyricsProvider {
             )
     }
 
-    fn build_lyrics_url(&self, track: &Track, title: &str, artist: &str) -> String {
+    fn build_lyrics_url(
+        &self,
+        track: &Track,
+        title: &str,
+        artist: &str,
+        include_video_id: bool,
+        include_album: bool,
+    ) -> String {
         let duration_secs = (track.duration_ms as f64 / 1000.0).round() as u64;
-        let mut url = format!(
-            "{}?v={}&song={}&artist={}&duration={duration_secs}",
-            self.base_url,
-            percent_encode(track.id.external_id.trim()),
-            percent_encode(title),
-            percent_encode(artist),
-        );
+        let mut params = Vec::new();
+        if include_video_id {
+            params.push(format!("v={}", percent_encode(track.id.external_id.trim())));
+        }
+        params.push(format!("song={}", percent_encode(title)));
+        params.push(format!("artist={}", percent_encode(artist)));
+        params.push(format!("duration={duration_secs}"));
 
-        if let Some(album) = track.album.as_deref() {
-            let trimmed = album.trim();
-            if !trimmed.is_empty() {
-                url.push_str("&album=");
-                url.push_str(&percent_encode(trimmed));
+        if include_album {
+            if let Some(album) = track.album.as_deref() {
+                let trimmed = album.trim();
+                if !trimmed.is_empty() {
+                    params.push(format!("album={}", percent_encode(trimmed)));
+                }
             }
         }
 
-        url
+        format!("{}?{}", self.base_url, params.join("&"))
+    }
+
+    fn query_once(
+        &self,
+        track: &Track,
+        title: &str,
+        artist: &str,
+        include_video_id: bool,
+        include_album: bool,
+    ) -> Result<LyricsPayload, PlaybackError> {
+        let url = self.build_lyrics_url(track, title, artist, include_video_id, include_album);
+        let response = self.http.get(&self.build_request(url))?;
+
+        match response.status {
+            429 => Err(Self::rate_limited_error(track, &response)),
+            204 | 404 => Ok(empty_lyrics_payload()),
+            200 => Ok(parse_unison_body(&response.body, track.duration_ms)),
+            status if status >= 500 => Err(Self::network_error(format!("returned HTTP {status}"))),
+            _ => Ok(empty_lyrics_payload()),
+        }
     }
 
     fn rate_limited_error(track: &Track, response: &HttpResponse) -> PlaybackError {
@@ -126,16 +155,26 @@ impl LyricsProvider for UnisonLyricsProvider {
             return Ok(empty_lyrics_payload());
         }
 
-        let url = self.build_lyrics_url(track, &title, &artist);
-        let response = self.http.get(&self.build_request(url))?;
-
-        match response.status {
-            429 => Err(Self::rate_limited_error(track, &response)),
-            204 | 404 => Ok(empty_lyrics_payload()),
-            200 => Ok(parse_unison_body(&response.body, track.duration_ms)),
-            status if status >= 500 => Err(Self::network_error(format!("returned HTTP {status}"))),
-            _ => Ok(empty_lyrics_payload()),
+        let first = self.query_once(track, &title, &artist, true, true)?;
+        if first.kind != LyricsKind::None {
+            return Ok(first);
         }
+
+        // Progressive fallback: retry with primary artist (stripping &, ,, x, con, feat.)
+        // and clean title without MV videoId/album when metadata differs or title carried
+        // official-video / collaborator noise.
+        let primary_artist = fallback_non_empty(
+            &normalize_artist_for_enhanced_search(&track.artist),
+            &artist,
+        );
+        let enhanced_title =
+            fallback_non_empty(&normalize_title_for_enhanced_search(&title), &title);
+        let title_had_noise = track.title.trim() != title;
+        if primary_artist != artist || enhanced_title != title || title_had_noise {
+            return self.query_once(track, &enhanced_title, &primary_artist, false, false);
+        }
+
+        Ok(first)
     }
 }
 
@@ -545,5 +584,54 @@ mod tests {
         let plain = provider.fetch_lyrics_payload(&track).unwrap();
         assert_eq!(plain.kind, LyricsKind::Plain);
         assert_eq!(plain.lines.len(), 2);
+    }
+
+    #[test]
+    fn unison_retries_with_primary_artist_and_clean_title_on_collaborations() {
+        let ttml = r#"<tt><body><div><p begin="0:05.000" end="0:08.000"><span begin="0:05.000" end="0:06.500">Make</span> <span begin="0:06.500" end="0:08.000">me smile</span></p></div></body></tt>"#;
+        let http = Arc::new(MockHttp::new(vec![
+            Ok(HttpResponse {
+                status: 404,
+                headers: Vec::new(),
+                body: String::new(),
+            }),
+            Ok(HttpResponse {
+                status: 200,
+                headers: Vec::new(),
+                body: serde_json::json!({
+                    "success": true,
+                    "data": { "lyrics": ttml, "format": "ttml" }
+                })
+                .to_string(),
+            }),
+        ]));
+        let provider = UnisonLyricsProvider::new(http.clone());
+        let track = Track {
+            id: TrackId {
+                provider: ProviderId::YouTube,
+                external_id: "mvSmile1234".to_string(),
+            },
+            title: "Smile (con Carolina Liar)".to_string(),
+            artist: "Martin Garrix & Carolina Liar".to_string(),
+            album: Some("Smile - Single".to_string()),
+            duration_ms: 196_000,
+            artwork_url: None,
+            explicit: false,
+        };
+
+        let payload = provider.fetch_lyrics_payload(&track).unwrap();
+        assert_eq!(payload.kind, LyricsKind::Enhanced);
+        assert_eq!(payload.lines[0].text, "Make me smile");
+
+        let reqs = http.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 2);
+        // Attempt 1: full videoId + album + full artist
+        assert!(reqs[0].url.contains("v=mvSmile1234"));
+        assert!(reqs[0].url.contains("song=Smile"));
+        assert!(reqs[0].url.contains("album=Smile"));
+        // Attempt 2: primary artist ("Martin Garrix") without MV videoId
+        assert!(!reqs[1].url.contains("v="));
+        assert!(reqs[1].url.contains("song=Smile"));
+        assert!(reqs[1].url.contains("artist=Martin%20Garrix"));
     }
 }

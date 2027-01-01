@@ -804,11 +804,13 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(
           find.byKey(
-            const ValueKey<String>('settings_lyrics_preset_lrclib_first'),
+            const ValueKey<String>('settings_lyrics_prefer_wbw_switch'),
           ),
         );
         await tester.pumpAndSettle();
-        expect(updatedPrefs?.lyricsProviderOrder.first, 'lrclib');
+        expect(updatedPrefs?.preferWordByWord, isFalse);
+        await tester.tap(find.byTooltip('Cerrar'));
+        await tester.pumpAndSettle();
 
         final Finder exportRow = find.byKey(
           const ValueKey<String>('settings_export_diagnostics_row'),

@@ -240,6 +240,7 @@ class _FakeGateway implements FlumusicGateway {
     required String title,
     required String artist,
     required BigInt durationSecs,
+    String? album,
   }) async =>
       const LyricsPayload(
         kind: LyricsKind.none,

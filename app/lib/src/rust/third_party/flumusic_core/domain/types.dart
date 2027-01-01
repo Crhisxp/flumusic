@@ -97,6 +97,8 @@ class AppPreferences {
   final AudioQuality audioQualityCellular;
   final bool autoplayEnabled;
   final List<String> lyricsProviderOrder;
+  final List<String> disabledLyricsProviders;
+  final bool preferWordByWord;
   final int audioCacheLimitMb;
   final bool offlineOnlyMode;
   final bool smartDownloadEnabled;
@@ -108,6 +110,8 @@ class AppPreferences {
     required this.audioQualityCellular,
     required this.autoplayEnabled,
     required this.lyricsProviderOrder,
+    required this.disabledLyricsProviders,
+    required this.preferWordByWord,
     required this.audioCacheLimitMb,
     required this.offlineOnlyMode,
     required this.smartDownloadEnabled,
@@ -121,6 +125,8 @@ class AppPreferences {
       audioQualityCellular.hashCode ^
       autoplayEnabled.hashCode ^
       const DeepCollectionEquality().hash(lyricsProviderOrder) ^
+      const DeepCollectionEquality().hash(disabledLyricsProviders) ^
+      preferWordByWord.hashCode ^
       audioCacheLimitMb.hashCode ^
       offlineOnlyMode.hashCode ^
       smartDownloadEnabled.hashCode ^
@@ -137,6 +143,9 @@ class AppPreferences {
           autoplayEnabled == other.autoplayEnabled &&
           const DeepCollectionEquality()
               .equals(lyricsProviderOrder, other.lyricsProviderOrder) &&
+          const DeepCollectionEquality()
+              .equals(disabledLyricsProviders, other.disabledLyricsProviders) &&
+          preferWordByWord == other.preferWordByWord &&
           audioCacheLimitMb == other.audioCacheLimitMb &&
           offlineOnlyMode == other.offlineOnlyMode &&
           smartDownloadEnabled == other.smartDownloadEnabled &&

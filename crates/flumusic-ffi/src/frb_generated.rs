@@ -822,6 +822,7 @@ fn wire__crate__api__fetch_lyrics_impl(
             let api_title = <String>::sse_decode(&mut deserializer);
             let api_artist = <String>::sse_decode(&mut deserializer);
             let api_duration_secs = <u64>::sse_decode(&mut deserializer);
+            let api_album = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, PlaybackError>((move || {
@@ -830,6 +831,7 @@ fn wire__crate__api__fetch_lyrics_impl(
                         api_title,
                         api_artist,
                         api_duration_secs,
+                        api_album,
                     )?;
                     std::result::Result::Ok(output_ok)
                 })())
@@ -2916,6 +2918,8 @@ const _: fn() = || {
         let _: flumusic_core::domain::types::AudioQuality = AppPreferences.audio_quality_cellular;
         let _: bool = AppPreferences.autoplay_enabled;
         let _: Vec<String> = AppPreferences.lyrics_provider_order;
+        let _: Vec<String> = AppPreferences.disabled_lyrics_providers;
+        let _: bool = AppPreferences.prefer_word_by_word;
         let _: u32 = AppPreferences.audio_cache_limit_mb;
         let _: bool = AppPreferences.offline_only_mode;
         let _: bool = AppPreferences.smart_download_enabled;
@@ -3293,6 +3297,8 @@ impl SseDecode for flumusic_core::domain::types::AppPreferences {
             <flumusic_core::domain::types::AudioQuality>::sse_decode(deserializer);
         let mut var_autoplayEnabled = <bool>::sse_decode(deserializer);
         let mut var_lyricsProviderOrder = <Vec<String>>::sse_decode(deserializer);
+        let mut var_disabledLyricsProviders = <Vec<String>>::sse_decode(deserializer);
+        let mut var_preferWordByWord = <bool>::sse_decode(deserializer);
         let mut var_audioCacheLimitMb = <u32>::sse_decode(deserializer);
         let mut var_offlineOnlyMode = <bool>::sse_decode(deserializer);
         let mut var_smartDownloadEnabled = <bool>::sse_decode(deserializer);
@@ -3303,6 +3309,8 @@ impl SseDecode for flumusic_core::domain::types::AppPreferences {
             audio_quality_cellular: var_audioQualityCellular,
             autoplay_enabled: var_autoplayEnabled,
             lyrics_provider_order: var_lyricsProviderOrder,
+            disabled_lyrics_providers: var_disabledLyricsProviders,
+            prefer_word_by_word: var_preferWordByWord,
             audio_cache_limit_mb: var_audioCacheLimitMb,
             offline_only_mode: var_offlineOnlyMode,
             smart_download_enabled: var_smartDownloadEnabled,
@@ -4808,6 +4816,11 @@ impl flutter_rust_bridge::IntoDart for FrbWrapper<flumusic_core::domain::types::
             self.0.audio_quality_cellular.into_into_dart().into_dart(),
             self.0.autoplay_enabled.into_into_dart().into_dart(),
             self.0.lyrics_provider_order.into_into_dart().into_dart(),
+            self.0
+                .disabled_lyrics_providers
+                .into_into_dart()
+                .into_dart(),
+            self.0.prefer_word_by_word.into_into_dart().into_dart(),
             self.0.audio_cache_limit_mb.into_into_dart().into_dart(),
             self.0.offline_only_mode.into_into_dart().into_dart(),
             self.0.smart_download_enabled.into_into_dart().into_dart(),
@@ -6037,6 +6050,8 @@ impl SseEncode for flumusic_core::domain::types::AppPreferences {
         );
         <bool>::sse_encode(self.autoplay_enabled, serializer);
         <Vec<String>>::sse_encode(self.lyrics_provider_order, serializer);
+        <Vec<String>>::sse_encode(self.disabled_lyrics_providers, serializer);
+        <bool>::sse_encode(self.prefer_word_by_word, serializer);
         <u32>::sse_encode(self.audio_cache_limit_mb, serializer);
         <bool>::sse_encode(self.offline_only_mode, serializer);
         <bool>::sse_encode(self.smart_download_enabled, serializer);

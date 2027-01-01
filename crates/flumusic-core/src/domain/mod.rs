@@ -24,7 +24,22 @@ pub const DEFAULT_LYRICS_PROVIDER_ORDER: &[&str] = &[
     "netease",
     "kugou",
     "lrclib",
+    "youtube_transcript",
 ];
+
+fn is_valid_lyrics_provider_key(key: &str) -> bool {
+    matches!(
+        key,
+        "unison"
+            | "better_lyrics"
+            | "lrc_red"
+            | "lyrics_plus"
+            | "netease"
+            | "kugou"
+            | "lrclib"
+            | "youtube_transcript"
+    )
+}
 
 impl Default for AppPreferences {
     fn default() -> Self {
@@ -36,6 +51,8 @@ impl Default for AppPreferences {
                 .iter()
                 .map(|s| (*s).to_string())
                 .collect(),
+            disabled_lyrics_providers: Vec::new(),
+            prefer_word_by_word: true,
             audio_cache_limit_mb: 512,
             offline_only_mode: false,
             smart_download_enabled: false,
@@ -46,22 +63,14 @@ impl Default for AppPreferences {
 }
 
 impl AppPreferences {
-    /// Returns a normalized copy with safe numeric bounds and non-empty lyrics provider order.
+    /// Returns a normalized copy with safe numeric bounds, valid non-empty lyrics
+    /// provider order, deduplicated disabled provider list (preserving at least 1
+    /// active source), and `prefer_word_by_word`.
     pub fn sanitized(&self) -> Self {
         let mut order: Vec<String> = Vec::new();
         for raw in &self.lyrics_provider_order {
             let norm = raw.trim().to_ascii_lowercase();
-            if matches!(
-                norm.as_str(),
-                "unison"
-                    | "better_lyrics"
-                    | "lrc_red"
-                    | "lyrics_plus"
-                    | "netease"
-                    | "kugou"
-                    | "lrclib"
-            ) && !order.contains(&norm)
-            {
+            if is_valid_lyrics_provider_key(&norm) && !order.contains(&norm) {
                 order.push(norm);
             }
         }
@@ -71,11 +80,27 @@ impl AppPreferences {
                 .map(|s| (*s).to_string())
                 .collect();
         }
+        let mut disabled: Vec<String> = Vec::new();
+        for raw in &self.disabled_lyrics_providers {
+            let norm = raw.trim().to_ascii_lowercase();
+            if is_valid_lyrics_provider_key(&norm) && !disabled.contains(&norm) {
+                disabled.push(norm);
+            }
+        }
+        // Guarantee at least one provider in `order` remains enabled.
+        let has_any_enabled = order.iter().any(|k| !disabled.contains(k));
+        if !has_any_enabled {
+            if let Some(first) = order.first() {
+                disabled.retain(|k| k != first);
+            }
+        }
         Self {
             audio_quality_wifi: self.audio_quality_wifi,
             audio_quality_cellular: self.audio_quality_cellular,
             autoplay_enabled: self.autoplay_enabled,
             lyrics_provider_order: order,
+            disabled_lyrics_providers: disabled,
+            prefer_word_by_word: self.prefer_word_by_word,
             audio_cache_limit_mb: self.audio_cache_limit_mb.clamp(64, 4_096),
             offline_only_mode: self.offline_only_mode,
             smart_download_enabled: self.smart_download_enabled,
@@ -357,6 +382,8 @@ mod tests {
                 .map(|s| (*s).to_string())
                 .collect::<Vec<_>>()
         );
+        assert!(defaults.disabled_lyrics_providers.is_empty());
+        assert!(defaults.prefer_word_by_word);
         assert_eq!(defaults.audio_cache_limit_mb, 512);
         assert!(!defaults.offline_only_mode);
         assert!(!defaults.smart_download_enabled);
@@ -377,7 +404,14 @@ mod tests {
                 "NETEASE".to_string(),
                 "kugou".to_string(),
                 "lrclib".to_string(),
+                "YouTube_Transcript".to_string(),
             ],
+            disabled_lyrics_providers: vec![
+                " KUGOU ".to_string(),
+                "kugou".to_string(),
+                "unknown".to_string(),
+            ],
+            prefer_word_by_word: false,
             audio_cache_limit_mb: 16,
             offline_only_mode: true,
             smart_download_enabled: true,
@@ -395,10 +429,22 @@ mod tests {
                 "netease",
                 "kugou",
                 "lrclib",
+                "youtube_transcript",
             ]
         );
+        assert_eq!(sanitized.disabled_lyrics_providers, vec!["kugou"]);
+        assert!(!sanitized.prefer_word_by_word);
         assert_eq!(sanitized.audio_cache_limit_mb, 64);
         assert_eq!(sanitized.smart_download_limit_mb, 128);
+
+        // Disabling every provider in order automatically re-enables the first one.
+        let all_disabled = AppPreferences {
+            lyrics_provider_order: vec!["lrclib".to_string(), "unison".to_string()],
+            disabled_lyrics_providers: vec!["lrclib".to_string(), "unison".to_string()],
+            ..defaults.clone()
+        }
+        .sanitized();
+        assert_eq!(all_disabled.disabled_lyrics_providers, vec!["unison"]);
 
         let empty_and_high = AppPreferences {
             lyrics_provider_order: vec!["bogus".to_string(), "  ".to_string()],

@@ -137,7 +137,8 @@ abstract class RustLibApi extends BaseApi {
       {required String trackId,
       required String title,
       required String artist,
-      required BigInt durationSecs});
+      required BigInt durationSecs,
+      String? album});
 
   Future<AppPreferences> crateApiGetAppPreferences();
 
@@ -876,7 +877,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       {required String trackId,
       required String title,
       required String artist,
-      required BigInt durationSecs}) {
+      required BigInt durationSecs,
+      String? album}) {
     return handler.executeNormal(NormalTask(
       callFfi: (port_) {
         final serializer = SseSerializer(generalizedFrbRustBinding);
@@ -884,6 +886,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         sse_encode_String(title, serializer);
         sse_encode_String(artist, serializer);
         sse_encode_u_64(durationSecs, serializer);
+        sse_encode_opt_String(album, serializer);
         pdeCallFfi(generalizedFrbRustBinding, serializer,
             funcId: 23, port: port_);
       },
@@ -893,14 +896,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPlaybackError,
       ),
       constMeta: kCrateApiFetchLyricsConstMeta,
-      argValues: [trackId, title, artist, durationSecs],
+      argValues: [trackId, title, artist, durationSecs, album],
       apiImpl: this,
     ));
   }
 
   TaskConstMeta get kCrateApiFetchLyricsConstMeta => const TaskConstMeta(
         debugName: "fetch_lyrics",
-        argNames: ["trackId", "title", "artist", "durationSecs"],
+        argNames: ["trackId", "title", "artist", "durationSecs", "album"],
       );
 
   @override
@@ -2562,18 +2565,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   AppPreferences dco_decode_app_preferences(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 9)
-      throw Exception('unexpected arr length: expect 9 but see ${arr.length}');
+    if (arr.length != 11)
+      throw Exception('unexpected arr length: expect 11 but see ${arr.length}');
     return AppPreferences(
       audioQualityWifi: dco_decode_audio_quality(arr[0]),
       audioQualityCellular: dco_decode_audio_quality(arr[1]),
       autoplayEnabled: dco_decode_bool(arr[2]),
       lyricsProviderOrder: dco_decode_list_String(arr[3]),
-      audioCacheLimitMb: dco_decode_u_32(arr[4]),
-      offlineOnlyMode: dco_decode_bool(arr[5]),
-      smartDownloadEnabled: dco_decode_bool(arr[6]),
-      smartDownloadWifiOnly: dco_decode_bool(arr[7]),
-      smartDownloadLimitMb: dco_decode_u_32(arr[8]),
+      disabledLyricsProviders: dco_decode_list_String(arr[4]),
+      preferWordByWord: dco_decode_bool(arr[5]),
+      audioCacheLimitMb: dco_decode_u_32(arr[6]),
+      offlineOnlyMode: dco_decode_bool(arr[7]),
+      smartDownloadEnabled: dco_decode_bool(arr[8]),
+      smartDownloadWifiOnly: dco_decode_bool(arr[9]),
+      smartDownloadLimitMb: dco_decode_u_32(arr[10]),
     );
   }
 
@@ -3619,6 +3624,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_audioQualityCellular = sse_decode_audio_quality(deserializer);
     var var_autoplayEnabled = sse_decode_bool(deserializer);
     var var_lyricsProviderOrder = sse_decode_list_String(deserializer);
+    var var_disabledLyricsProviders = sse_decode_list_String(deserializer);
+    var var_preferWordByWord = sse_decode_bool(deserializer);
     var var_audioCacheLimitMb = sse_decode_u_32(deserializer);
     var var_offlineOnlyMode = sse_decode_bool(deserializer);
     var var_smartDownloadEnabled = sse_decode_bool(deserializer);
@@ -3629,6 +3636,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         audioQualityCellular: var_audioQualityCellular,
         autoplayEnabled: var_autoplayEnabled,
         lyricsProviderOrder: var_lyricsProviderOrder,
+        disabledLyricsProviders: var_disabledLyricsProviders,
+        preferWordByWord: var_preferWordByWord,
         audioCacheLimitMb: var_audioCacheLimitMb,
         offlineOnlyMode: var_offlineOnlyMode,
         smartDownloadEnabled: var_smartDownloadEnabled,
@@ -4916,6 +4925,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_audio_quality(self.audioQualityCellular, serializer);
     sse_encode_bool(self.autoplayEnabled, serializer);
     sse_encode_list_String(self.lyricsProviderOrder, serializer);
+    sse_encode_list_String(self.disabledLyricsProviders, serializer);
+    sse_encode_bool(self.preferWordByWord, serializer);
     sse_encode_u_32(self.audioCacheLimitMb, serializer);
     sse_encode_bool(self.offlineOnlyMode, serializer);
     sse_encode_bool(self.smartDownloadEnabled, serializer);

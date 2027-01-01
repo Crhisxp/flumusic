@@ -25,7 +25,7 @@ use flumusic_core::providers::{
     KuGouLyricsProvider, LrcRedProvider, LrclibProvider, LyricsPlusProvider, LyricsProvider,
     MusicGenresResolver, MusicSearchResolver, NetEaseLyricsProvider, RadioSessionState,
     ResolutionLimiter, RustlsHttpClient, UnisonLyricsProvider, YouTubeAudioSourceProvider,
-    YouTubeAuthSession, RADIO_EARLY_SKIP_THRESHOLD_MS,
+    YouTubeAuthSession, YouTubeTranscriptProvider, RADIO_EARLY_SKIP_THRESHOLD_MS,
 };
 use flumusic_core::storage::{MetadataSyncProvider, SqliteMetadataStore};
 
@@ -295,11 +295,8 @@ impl FfiRuntime {
             Arc::new(SqliteMetadataStore::open_file(trimmed)?);
         let preferences = store.load_app_preferences().unwrap_or_default();
         let http: Arc<dyn HttpClient> = Arc::new(RustlsHttpClient::new());
-        let lyrics_provider = build_lyrics_provider_with_order(
-            &http,
-            store.clone(),
-            &preferences.lyrics_provider_order,
-        );
+        let lyrics_provider =
+            build_lyrics_provider_with_preferences(&http, store.clone(), &preferences);
         let audio_source: Arc<dyn AudioSourceProvider> =
             Arc::new(YouTubeAudioSourceProvider::new(http.clone()));
         let decoder_factory: Arc<dyn DecoderFactory> =
@@ -404,7 +401,7 @@ impl FfiRuntime {
             return Ok(provider.clone());
         }
         let store = self.ensure_store()?;
-        let provider = build_default_lyrics_provider(&self.http, store);
+        let provider = build_lyrics_provider_with_preferences(&self.http, store, &self.preferences);
         self.lyrics_provider = Some(provider.clone());
         Ok(provider)
     }
@@ -829,6 +826,8 @@ impl FfiRuntime {
     ) -> Result<AppPreferences, PlaybackError> {
         let store = self.ensure_store()?;
         let prev_order = self.preferences.lyrics_provider_order.clone();
+        let prev_disabled = self.preferences.disabled_lyrics_providers.clone();
+        let prev_prefer_wbw = self.preferences.prefer_word_by_word;
         let prev_wifi = self.preferences.audio_quality_wifi;
         let prev_cell = self.preferences.audio_quality_cellular;
 
@@ -836,11 +835,13 @@ impl FfiRuntime {
         self.autoplay_enabled = saved.autoplay_enabled;
         self.preferences = saved.clone();
 
-        if saved.lyrics_provider_order != prev_order {
-            self.lyrics_provider = Some(build_lyrics_provider_with_order(
-                &self.http,
-                store,
-                &saved.lyrics_provider_order,
+        if saved.lyrics_provider_order != prev_order
+            || saved.disabled_lyrics_providers != prev_disabled
+            || saved.prefer_word_by_word != prev_prefer_wbw
+        {
+            let _ = store.clear_cache(CacheClearScope::Lyrics);
+            self.lyrics_provider = Some(build_lyrics_provider_with_preferences(
+                &self.http, store, &saved,
             ));
         }
         if saved.audio_quality_wifi != prev_wifi || saved.audio_quality_cellular != prev_cell {
@@ -1493,17 +1494,6 @@ fn create_platform_backend() -> PlatformAudioBackend {
     SimulatedAudioOutput::new()
 }
 
-fn build_default_lyrics_provider(
-    http: &Arc<dyn HttpClient>,
-    store: Arc<dyn MetadataSyncProvider>,
-) -> Arc<dyn LyricsProvider> {
-    let default_order: Vec<String> = flumusic_core::domain::DEFAULT_LYRICS_PROVIDER_ORDER
-        .iter()
-        .map(|s| (*s).to_string())
-        .collect();
-    build_lyrics_provider_with_order(http, store, &default_order)
-}
-
 fn build_lyrics_provider_by_key(
     http: &Arc<dyn HttpClient>,
     key: &str,
@@ -1516,33 +1506,47 @@ fn build_lyrics_provider_by_key(
         "netease" => Some(Arc::new(NetEaseLyricsProvider::new(Arc::clone(http)))),
         "kugou" => Some(Arc::new(KuGouLyricsProvider::new(Arc::clone(http)))),
         "lrclib" => Some(Arc::new(LrclibProvider::new(Arc::clone(http)))),
+        "youtube_transcript" => Some(Arc::new(YouTubeTranscriptProvider::new(Arc::clone(http)))),
         _ => None,
     }
 }
 
-fn build_lyrics_provider_with_order(
+fn build_lyrics_provider_with_preferences(
     http: &Arc<dyn HttpClient>,
     store: Arc<dyn MetadataSyncProvider>,
-    order: &[String],
+    prefs: &AppPreferences,
 ) -> Arc<dyn LyricsProvider> {
-    let mut normalized: Vec<String> = Vec::new();
-    for raw in order {
+    let clean = prefs.sanitized();
+    let disabled: HashSet<&str> = clean
+        .disabled_lyrics_providers
+        .iter()
+        .map(String::as_str)
+        .collect();
+
+    let mut active: Vec<String> = Vec::new();
+    for raw in &clean.lyrics_provider_order {
         let key = raw.trim().to_ascii_lowercase();
-        if !normalized.contains(&key) && build_lyrics_provider_by_key(http, &key).is_some() {
-            normalized.push(key);
+        if !disabled.contains(key.as_str())
+            && !active.contains(&key)
+            && build_lyrics_provider_by_key(http, &key).is_some()
+        {
+            active.push(key);
         }
     }
 
-    if normalized.is_empty() {
-        return Arc::new(CompositeLyricsProvider::new_parallel_waves(
-            vec![vec![Arc::new(LrclibProvider::new(Arc::clone(http)))]],
-            store,
-        ));
+    if active.is_empty() {
+        return Arc::new(
+            CompositeLyricsProvider::new_parallel_waves(
+                vec![vec![Arc::new(LrclibProvider::new(Arc::clone(http)))]],
+                store,
+            )
+            .with_prefer_word_by_word(clean.prefer_word_by_word),
+        );
     }
 
-    let is_default_order = normalized.len()
-        == flumusic_core::domain::DEFAULT_LYRICS_PROVIDER_ORDER.len()
-        && normalized
+    let is_default_order = disabled.is_empty()
+        && active.len() == flumusic_core::domain::DEFAULT_LYRICS_PROVIDER_ORDER.len()
+        && active
             .iter()
             .zip(flumusic_core::domain::DEFAULT_LYRICS_PROVIDER_ORDER.iter())
             .all(|(a, b)| a == b);
@@ -1560,18 +1564,24 @@ fn build_lyrics_provider_with_order(
         ];
         let wave3 =
             vec![Arc::new(LrclibProvider::new(Arc::clone(http))) as Arc<dyn LyricsProvider>];
-        return Arc::new(CompositeLyricsProvider::new_parallel_waves(
-            vec![wave1, wave2, wave3],
-            store,
-        ));
+        let wave4 =
+            vec![Arc::new(YouTubeTranscriptProvider::new(Arc::clone(http)))
+                as Arc<dyn LyricsProvider>];
+        return Arc::new(
+            CompositeLyricsProvider::new_parallel_waves(vec![wave1, wave2, wave3, wave4], store)
+                .with_prefer_word_by_word(clean.prefer_word_by_word),
+        );
     }
 
-    let waves: Vec<Vec<Arc<dyn LyricsProvider>>> = normalized
+    let waves: Vec<Vec<Arc<dyn LyricsProvider>>> = active
         .iter()
         .filter_map(|key| build_lyrics_provider_by_key(http, key).map(|p| vec![p]))
         .collect();
 
-    Arc::new(CompositeLyricsProvider::new_parallel_waves(waves, store))
+    Arc::new(
+        CompositeLyricsProvider::new_parallel_waves(waves, store)
+            .with_prefer_word_by_word(clean.prefer_word_by_word),
+    )
 }
 
 fn placeholder_stream_source(track: &Track) -> StreamSource {
