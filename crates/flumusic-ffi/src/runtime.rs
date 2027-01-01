@@ -18,7 +18,7 @@ use flumusic_core::domain::{
     StreamSource, Track, TrackId, YouTubeAuthStatus,
 };
 use flumusic_core::logging;
-use flumusic_core::providers::lyrics::LyricsTranslator;
+use flumusic_core::providers::lyrics::{LyricsTranslator, ProviderCooldowns};
 use flumusic_core::providers::{
     signed_out_auth_status, stream_winning_client, AlbumDetailResolver, AudioSourceProvider,
     BetterLyricsProvider, CompositeLyricsProvider, HomeFeedResolver, HttpClient,
@@ -215,6 +215,7 @@ pub struct FfiRuntime {
     decoder_factory: Arc<dyn DecoderFactory>,
     search_limiter: Arc<ResolutionLimiter>,
     lyrics_limiter: Arc<ResolutionLimiter>,
+    lyrics_cooldowns: Arc<ProviderCooldowns>,
     playlist_seq: AtomicU64,
     worker_epoch: Arc<AtomicU64>,
     worker_handle: Option<JoinHandle<()>>,
@@ -269,6 +270,7 @@ impl FfiRuntime {
             decoder_factory,
             search_limiter: Arc::new(ResolutionLimiter::new(MAX_CONCURRENT_SEARCHES)),
             lyrics_limiter: Arc::new(ResolutionLimiter::new(MAX_CONCURRENT_LYRICS)),
+            lyrics_cooldowns: Arc::new(ProviderCooldowns::default()),
             playlist_seq: AtomicU64::new(1),
             worker_epoch: Arc::new(AtomicU64::new(0)),
             worker_handle: None,
@@ -435,7 +437,8 @@ impl FfiRuntime {
         &mut self,
     ) -> Result<(LyricsTranslator, Arc<ResolutionLimiter>), PlaybackError> {
         let store = self.ensure_store()?;
-        let translator = LyricsTranslator::new(Arc::clone(&self.http), Some(store));
+        let translator = LyricsTranslator::new(Arc::clone(&self.http), Some(store))
+            .with_cooldowns(Arc::clone(&self.lyrics_cooldowns));
         Ok((translator, Arc::clone(&self.lyrics_limiter)))
     }
 

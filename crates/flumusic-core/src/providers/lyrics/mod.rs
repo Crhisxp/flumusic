@@ -41,9 +41,11 @@ pub use romanizer_local::{
 };
 pub use translate::{
     detect_script_source_lang, has_non_latin_letters, hash_lyrics_lines, is_skippable_lyric_line,
-    LyricsTranslator, DEFAULT_CHUNK_MAX_ENCODED_BYTES, DEFAULT_CHUNK_MAX_LINES,
-    DEFAULT_TRANSLATE_TIMEOUT_MS, GOOGLE_TRANSLATE_CLIENTS5_URL, GOOGLE_TRANSLATE_GTX_URL,
-    PUA_LINE_DELIMITER, UNISON_TRANSLATE_URL,
+    LyricsTranslator, ProviderCooldowns, TranslateProvider, DEFAULT_CHUNK_MAX_ENCODED_BYTES,
+    DEFAULT_CHUNK_MAX_LINES, DEFAULT_CJK_ROMANIZE_MAX_ENCODED_BYTES,
+    DEFAULT_CJK_ROMANIZE_MAX_LINES, DEFAULT_PROVIDER_COOLDOWN_MS, DEFAULT_TRANSLATE_TIMEOUT_MS,
+    GOOGLE_TRANSLATE_CLIENTS5_URL, GOOGLE_TRANSLATE_GTX_URL, PUA_LINE_DELIMITER,
+    UNISON_TRANSLATE_URL,
 };
 pub use unison::{UnisonLyricsProvider, UNISON_BASE_URL};
 pub use youtube_transcript::{parse_json3_transcript, YouTubeTranscriptProvider};
