@@ -248,6 +248,18 @@ class MethodChannelPlatformMediaBridge implements PlatformMediaBridge {
     }
   }
 
+  /// Queries Android `Build.VERSION.SDK_INT` for shader capability gating.
+  /// Returns `null` on non-Android platforms or when unsupported.
+  Future<int?> getAndroidSdkInt() async {
+    try {
+      return await _controlChannel.invokeMethod<int>('getAndroidSdkInt');
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
   /// Queries Android `PowerManager.isIgnoringBatteryOptimizations(packageName)`.
   /// Returns `null` on non-Android platforms or when unsupported.
   Future<bool?> isIgnoringBatteryOptimizations() async {

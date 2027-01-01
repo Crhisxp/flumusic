@@ -70,6 +70,7 @@ class MainActivity : FlutterActivity() {
                         result.success(null)
                     }
                     "getAppDataDir" -> result.success(filesDir.absolutePath)
+                    "getAndroidSdkInt" -> result.success(Build.VERSION.SDK_INT)
                     "stopPlaybackService" -> {
                         stopService(Intent(this, FlumusicPlaybackService::class.java))
                         result.success(null)
