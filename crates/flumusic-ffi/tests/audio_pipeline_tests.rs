@@ -1045,9 +1045,13 @@ fn producer_worker_holds_loading_during_prebuffer_emits_playing_with_buffer_and_
         .recv_timeout(Duration::from_secs(2))
         .expect("worker2 entered prebuffer loop");
 
-    // Cancel and release gate simultaneously: worker must abort without transitioning to Playing.
+    // Cancel the worker epoch before releasing the gate so it is guaranteed to observe
+    // cancellation and abort without transitioning to Playing.
+    let old_worker = handle2.with(FfiRuntime::cancel_worker).unwrap();
     gate_tx2.send(()).unwrap();
-    handle2.stop_producer().unwrap();
+    if let Some(worker) = old_worker {
+        let _ = worker.join();
+    }
 
     let state2 = handle2.with(|rt| rt.current_state()).unwrap();
     assert_eq!(state2.status, PlaybackStatus::Loading);
