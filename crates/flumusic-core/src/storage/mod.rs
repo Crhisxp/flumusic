@@ -10,6 +10,9 @@ pub use sqlite::SqliteMetadataStore;
 /// Lyrics cache time-to-live: 30 days in milliseconds (`30 * 24 * 60 * 60 * 1000`).
 pub const LYRICS_CACHE_TTL_MS: u64 = 2_592_000_000;
 
+/// Lyrics translation/romanization cache time-to-live: 28 days in milliseconds.
+pub const LYRICS_TRANSLATION_CACHE_TTL_MS: u64 = 28 * 24 * 60 * 60 * 1_000;
+
 /// Negative lyrics cache time-to-live: 7 days in milliseconds (`7 * 24 * 60 * 60 * 1000`).
 pub const LYRICS_NEGATIVE_CACHE_TTL_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
 
@@ -236,6 +239,31 @@ pub trait MetadataSyncProvider: Send + Sync {
     }
     fn list_auto_downloads_lru(&self) -> Result<Vec<DownloadedTrackInfo>, PlaybackError> {
         Ok(Vec::new())
+    }
+
+    // Lyrics translation & romanization cache (28-day TTL)
+    #[allow(clippy::too_many_arguments)]
+    fn save_lyrics_translation_cache(
+        &self,
+        _canonical_key: &str,
+        _mode: &str,
+        _target_lang: &str,
+        _lines_hash: &str,
+        _lines_json: &str,
+        _detected_lang: Option<&str>,
+        _cached_at_epoch_ms: u64,
+    ) -> Result<(), PlaybackError> {
+        Ok(())
+    }
+    fn load_lyrics_translation_cache(
+        &self,
+        _canonical_key: &str,
+        _mode: &str,
+        _target_lang: &str,
+        _lines_hash: &str,
+        _now_epoch_ms: u64,
+    ) -> Result<Option<(String, Option<String>)>, PlaybackError> {
+        Ok(None)
     }
 }
 
@@ -482,5 +510,12 @@ mod tests {
         store.touch_download_last_played(&track_id, 9_000).unwrap();
         assert!(store.list_most_played_tracks(5).unwrap().is_empty());
         assert!(store.list_auto_downloads_lru().unwrap().is_empty());
+        store
+            .save_lyrics_translation_cache("k", "translate", "es", "h1", "[]", Some("en"), 1_000)
+            .unwrap();
+        assert!(store
+            .load_lyrics_translation_cache("k", "translate", "es", "h1", 2_000)
+            .unwrap()
+            .is_none());
     }
 }

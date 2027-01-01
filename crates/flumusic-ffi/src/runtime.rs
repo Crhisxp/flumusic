@@ -18,6 +18,7 @@ use flumusic_core::domain::{
     StreamSource, Track, TrackId, YouTubeAuthStatus,
 };
 use flumusic_core::logging;
+use flumusic_core::providers::lyrics::LyricsTranslator;
 use flumusic_core::providers::{
     signed_out_auth_status, stream_winning_client, AlbumDetailResolver, AudioSourceProvider,
     BetterLyricsProvider, CompositeLyricsProvider, HomeFeedResolver, HttpClient,
@@ -422,6 +423,15 @@ impl FfiRuntime {
     ) -> Result<(Arc<dyn LyricsProvider>, Arc<ResolutionLimiter>), PlaybackError> {
         let provider = self.ensure_lyrics_provider()?;
         Ok((provider, self.lyrics_limiter.clone()))
+    }
+
+    /// Returns cloned handles for lyrics romanization/translation outside the runtime lock.
+    pub fn lyrics_translator_handle(
+        &mut self,
+    ) -> Result<(LyricsTranslator, Arc<ResolutionLimiter>), PlaybackError> {
+        let store = self.ensure_store()?;
+        let translator = LyricsTranslator::new(Arc::clone(&self.http), Some(store));
+        Ok((translator, Arc::clone(&self.lyrics_limiter)))
     }
 
     /// Returns cloned HTTP and metadata store handles for resolving artwork outside the runtime lock.
