@@ -52,6 +52,35 @@ enum AppThemeMode {
   }
 }
 
+/// Empty string means follow the device system language for lyrics translation.
+const String kSystemLyricsTranslationLang = '';
+
+/// Curated target languages for lyrics translation.
+const List<({String code, String label})> kFlumusicLyricsTranslationLanguages =
+    <({String code, String label})>[
+  (code: '', label: 'Seguir idioma del sistema'),
+  (code: 'es', label: 'Español'),
+  (code: 'en', label: 'Inglés'),
+  (code: 'pt', label: 'Portugués'),
+  (code: 'fr', label: 'Francés'),
+  (code: 'de', label: 'Alemán'),
+  (code: 'it', label: 'Italiano'),
+  (code: 'ja', label: 'Japonés'),
+  (code: 'ko', label: 'Coreano'),
+  (code: 'zh-CN', label: 'Chino'),
+];
+
+/// Returns a human-readable label for a lyrics translation language code.
+String lyricsTranslationLangLabel(String code) {
+  for (final ({String code, String label}) item
+      in kFlumusicLyricsTranslationLanguages) {
+    if (item.code == code) {
+      return item.label;
+    }
+  }
+  return code.isEmpty ? 'Seguir idioma del sistema' : code.toUpperCase();
+}
+
 /// Default ISO-3166-1 alpha-2 country code for Home recommendations.
 const String kDefaultRecommendationCountryCode = 'PE';
 
@@ -163,6 +192,9 @@ class VisualPreferencesService extends ChangeNotifier {
     AppThemeMode initialThemeMode = AppThemeMode.dark,
     bool initialDynamicAccentFromArtwork = false,
     int initialAccentColorArgb = kDefaultAccentColorArgb,
+    bool initialAutoRomanizeLyrics = false,
+    bool initialAutoTranslateLyrics = false,
+    String initialLyricsTranslationLang = kSystemLyricsTranslationLang,
   })  : _baseDirectory = storageDirectory,
         _visualStyle = initialVisualStyle,
         _playerBackgroundStyle = initialPlayerBackgroundStyle ??
@@ -174,7 +206,10 @@ class VisualPreferencesService extends ChangeNotifier {
         _countryCode = normalizeRecommendationCountryCode(initialCountryCode),
         _themeMode = initialThemeMode,
         _dynamicAccentFromArtwork = initialDynamicAccentFromArtwork,
-        _accentColorArgb = initialAccentColorArgb;
+        _accentColorArgb = initialAccentColorArgb,
+        _autoRomanizeLyrics = initialAutoRomanizeLyrics,
+        _autoTranslateLyrics = initialAutoTranslateLyrics,
+        _lyricsTranslationLang = initialLyricsTranslationLang.trim();
 
   Directory? _baseDirectory;
   FlumusicVisualStyle _visualStyle;
@@ -185,6 +220,9 @@ class VisualPreferencesService extends ChangeNotifier {
   AppThemeMode _themeMode;
   bool _dynamicAccentFromArtwork;
   int _accentColorArgb;
+  bool _autoRomanizeLyrics;
+  bool _autoTranslateLyrics;
+  String _lyricsTranslationLang;
   bool _disposed = false;
 
   FlumusicVisualStyle get visualStyle => _visualStyle;
@@ -197,6 +235,9 @@ class VisualPreferencesService extends ChangeNotifier {
   bool get dynamicAccentFromArtwork => _dynamicAccentFromArtwork;
   int get accentColorArgb => _accentColorArgb;
   Color get accentColor => Color(_accentColorArgb);
+  bool get autoRomanizeLyrics => _autoRomanizeLyrics;
+  bool get autoTranslateLyrics => _autoTranslateLyrics;
+  String get lyricsTranslationLang => _lyricsTranslationLang;
 
   File? get _prefsFile {
     final Directory? base = _baseDirectory;
@@ -255,6 +296,18 @@ class VisualPreferencesService extends ChangeNotifier {
         final Object? rawAccentArgb = decoded['accentColorArgb'];
         if (rawAccentArgb is int) {
           _accentColorArgb = rawAccentArgb;
+        }
+        final Object? rawAutoRom = decoded['autoRomanizeLyrics'];
+        if (rawAutoRom is bool) {
+          _autoRomanizeLyrics = rawAutoRom;
+        }
+        final Object? rawAutoTr = decoded['autoTranslateLyrics'];
+        if (rawAutoTr is bool) {
+          _autoTranslateLyrics = rawAutoTr;
+        }
+        final Object? rawTrLang = decoded['lyricsTranslationLang'];
+        if (rawTrLang is String) {
+          _lyricsTranslationLang = rawTrLang.trim();
         }
       }
     } catch (error) {
@@ -344,6 +397,34 @@ class VisualPreferencesService extends ChangeNotifier {
     _safeNotify();
   }
 
+  Future<void> setAutoRomanizeLyrics(bool enabled) async {
+    if (_autoRomanizeLyrics == enabled) {
+      return;
+    }
+    _autoRomanizeLyrics = enabled;
+    _persistBestEffort();
+    _safeNotify();
+  }
+
+  Future<void> setAutoTranslateLyrics(bool enabled) async {
+    if (_autoTranslateLyrics == enabled) {
+      return;
+    }
+    _autoTranslateLyrics = enabled;
+    _persistBestEffort();
+    _safeNotify();
+  }
+
+  Future<void> setLyricsTranslationLang(String code) async {
+    final String trimmed = code.trim();
+    if (_lyricsTranslationLang == trimmed) {
+      return;
+    }
+    _lyricsTranslationLang = trimmed;
+    _persistBestEffort();
+    _safeNotify();
+  }
+
   void _persistBestEffort() {
     final File? file = _prefsFile;
     if (file == null) {
@@ -361,6 +442,9 @@ class VisualPreferencesService extends ChangeNotifier {
         'themeMode': _themeMode.storageKey,
         'dynamicAccentFromArtwork': _dynamicAccentFromArtwork,
         'accentColorArgb': _accentColorArgb,
+        'autoRomanizeLyrics': _autoRomanizeLyrics,
+        'autoTranslateLyrics': _autoTranslateLyrics,
+        'lyricsTranslationLang': _lyricsTranslationLang,
       };
       file.writeAsStringSync(jsonEncode(payload), flush: true);
     } catch (error) {

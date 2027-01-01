@@ -10,6 +10,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
 import '../screens/home_screen.dart';
 import '../screens/search_screen.dart';
 import '../screens/settings_screen.dart';
+import '../src/rust/api.dart' as rust_api;
 import '../src/rust/third_party/flumusic_core/domain/error.dart';
 import '../src/rust/third_party/flumusic_core/domain/types.dart';
 import '../widgets/state_views.dart';
@@ -443,6 +444,157 @@ class FlumusicController extends ChangeNotifier {
   bool get isSwitchingMediaMode => _isSwitchingMediaMode;
   String? get videoPreviewThumbnailUrl => _videoPreviewThumbnailUrl;
   String? get mediaModeNotice => _mediaModeNotice;
+
+  List<String>? _romanizedLyricsLines;
+  List<String>? _translatedLyricsLines;
+  bool _isRomanizingLyrics = false;
+  bool _isTranslatingLyrics = false;
+  String? _lyricsTransformNotice;
+
+  List<String>? get romanizedLyricsLines => _romanizedLyricsLines;
+  List<String>? get translatedLyricsLines => _translatedLyricsLines;
+  bool get isRomanizingLyrics => _isRomanizingLyrics;
+  bool get isTranslatingLyrics => _isTranslatingLyrics;
+  String? get lyricsTransformNotice => _lyricsTransformNotice;
+
+  String resolveEffectiveLyricsTargetLang() {
+    final String configured =
+        _visualPreferencesService.lyricsTranslationLang.trim();
+    if (configured.isNotEmpty) {
+      return configured;
+    }
+    final String systemCode =
+        PlatformDispatcher.instance.locale.languageCode.trim();
+    return systemCode.isNotEmpty ? systemCode : 'es';
+  }
+
+  String _lyricsCanonicalKey() {
+    final Track? track = _playbackState.currentTrack;
+    if (track == null) return '';
+    return '${track.artist.trim().toLowerCase()}::'
+        '${track.title.trim().toLowerCase()}::'
+        '${track.durationMs.toInt() ~/ 5000}';
+  }
+
+  void _clearLyricsTransforms() {
+    _romanizedLyricsLines = null;
+    _translatedLyricsLines = null;
+    _isRomanizingLyrics = false;
+    _isTranslatingLyrics = false;
+    _lyricsTransformNotice = null;
+  }
+
+  Future<void> toggleRomanizeLyrics() async {
+    if (_disposed || _lyricsLines.isEmpty) return;
+    if (_romanizedLyricsLines != null && _romanizedLyricsLines!.isNotEmpty) {
+      _romanizedLyricsLines = null;
+      _lyricsTransformNotice = null;
+      _notifyLyricsOnly();
+      return;
+    }
+    final Track? track = _playbackState.currentTrack;
+    if (track == null) return;
+    final int gen = _trackMetadataGeneration;
+    _isRomanizingLyrics = true;
+    _lyricsTransformNotice = null;
+    _notifyLyricsOnly();
+    try {
+      final LyricsTransformResult res = await rust_api.romanizeLyrics(
+        canonicalKey: _lyricsCanonicalKey(),
+        lines: _lyricsLines.map((LyricsLine l) => l.text).toList(),
+      );
+      if (_disposed ||
+          gen != _trackMetadataGeneration ||
+          _playbackState.currentTrack?.id != track.id) {
+        return;
+      }
+      switch (res.status) {
+        case LyricsTransformStatus.ready:
+          _romanizedLyricsLines = res.lines;
+          _lyricsTransformNotice = null;
+        case LyricsTransformStatus.alreadyRomanized:
+          _romanizedLyricsLines = null;
+          _lyricsTransformNotice = 'Ya está en alfabeto latino';
+        case LyricsTransformStatus.sameLanguage:
+        case LyricsTransformStatus.unavailable:
+          _romanizedLyricsLines = null;
+          _lyricsTransformNotice = 'No se pudo romanizar';
+      }
+    } catch (_) {
+      if (_disposed || gen != _trackMetadataGeneration) return;
+      _romanizedLyricsLines = null;
+      _lyricsTransformNotice = 'No se pudo romanizar';
+    } finally {
+      if (!_disposed && gen == _trackMetadataGeneration) {
+        _isRomanizingLyrics = false;
+        _notifyLyricsOnly();
+      }
+    }
+  }
+
+  Future<void> toggleTranslateLyrics({String? targetLangOverride}) async {
+    if (_disposed || _lyricsLines.isEmpty) return;
+    if (targetLangOverride == null &&
+        _translatedLyricsLines != null &&
+        _translatedLyricsLines!.isNotEmpty) {
+      _translatedLyricsLines = null;
+      _lyricsTransformNotice = null;
+      _notifyLyricsOnly();
+      return;
+    }
+    final Track? track = _playbackState.currentTrack;
+    if (track == null) return;
+    final int gen = _trackMetadataGeneration;
+    final String targetLang =
+        (targetLangOverride != null && targetLangOverride.trim().isNotEmpty)
+            ? targetLangOverride.trim()
+            : resolveEffectiveLyricsTargetLang();
+    _isTranslatingLyrics = true;
+    _lyricsTransformNotice = null;
+    _notifyLyricsOnly();
+    try {
+      final LyricsTransformResult res = await rust_api.translateLyrics(
+        canonicalKey: _lyricsCanonicalKey(),
+        lines: _lyricsLines.map((LyricsLine l) => l.text).toList(),
+        targetLang: targetLang,
+      );
+      if (_disposed ||
+          gen != _trackMetadataGeneration ||
+          _playbackState.currentTrack?.id != track.id) {
+        return;
+      }
+      switch (res.status) {
+        case LyricsTransformStatus.ready:
+          _translatedLyricsLines = res.lines;
+          _lyricsTransformNotice = null;
+        case LyricsTransformStatus.sameLanguage:
+          _translatedLyricsLines = null;
+          _lyricsTransformNotice = 'Ya está en el idioma seleccionado';
+        case LyricsTransformStatus.alreadyRomanized:
+        case LyricsTransformStatus.unavailable:
+          _translatedLyricsLines = null;
+          _lyricsTransformNotice = 'No se pudo traducir';
+      }
+    } catch (_) {
+      if (_disposed || gen != _trackMetadataGeneration) return;
+      _translatedLyricsLines = null;
+      _lyricsTransformNotice = 'No se pudo traducir';
+    } finally {
+      if (!_disposed && gen == _trackMetadataGeneration) {
+        _isTranslatingLyrics = false;
+        _notifyLyricsOnly();
+      }
+    }
+  }
+
+  Future<void> setLyricsTranslationLangAndRefresh(String code) async {
+    await _visualPreferencesService.setLyricsTranslationLang(code);
+    if (_translatedLyricsLines != null && _translatedLyricsLines!.isNotEmpty) {
+      await toggleTranslateLyrics(
+        targetLangOverride: resolveEffectiveLyricsTargetLang(),
+      );
+    }
+  }
 
   List<LyricsLine> get lyricsLines => _lyricsLines;
   LyricsSource get lyricsSource => _lyricsSource;
@@ -3360,10 +3512,19 @@ class FlumusicController extends ChangeNotifier {
 
       _lyricsCache[track.id] = (payload.lines, payload.source, effectiveKind);
       _lyricsLines = payload.lines;
+      _clearLyricsTransforms();
       _lyricsSource = payload.source;
       _lyricsKind = effectiveKind;
       _lyricsState =
           isEmpty ? FlumusicViewState.empty : FlumusicViewState.active;
+      if (!isEmpty) {
+        if (_visualPreferencesService.autoRomanizeLyrics) {
+          unawaited(toggleRomanizeLyrics());
+        }
+        if (_visualPreferencesService.autoTranslateLyrics) {
+          unawaited(toggleTranslateLyrics());
+        }
+      }
     } catch (error) {
       if (_disposed ||
           generation != _trackMetadataGeneration ||

@@ -578,6 +578,20 @@ class _AppShellState extends State<AppShell> {
                 lines: controller.lyricsLines,
                 source: controller.lyricsSource,
                 lyricsKind: controller.lyricsKind,
+                romanizedLines: controller.romanizedLyricsLines,
+                translatedLines: controller.translatedLyricsLines,
+                isRomanizing: controller.isRomanizingLyrics,
+                isTranslating: controller.isTranslatingLyrics,
+                transformNotice: controller.lyricsTransformNotice,
+                translationLangCode:
+                    controller.visualPreferencesService.lyricsTranslationLang,
+                onToggleRomanize: () =>
+                    unawaited(controller.toggleRomanizeLyrics()),
+                onToggleTranslate: () =>
+                    unawaited(controller.toggleTranslateLyrics()),
+                onSelectTranslationLang: (String code) => unawaited(
+                  controller.setLyricsTranslationLangAndRefresh(code),
+                ),
                 positionMs: liveState.positionMs,
                 positionMsListenable: controller.positionMsListenable,
                 playbackStatus: liveState.status,
@@ -637,6 +651,19 @@ class _AppShellState extends State<AppShell> {
         onImportFont: () => controller.importLyricsFontFromDevice(),
         isPowerSaveMode: controller.isPowerSaveMode,
         lyricsSourceLabel: lyricsSourceLabel,
+        autoRomanize: controller.visualPreferencesService.autoRomanizeLyrics,
+        autoTranslate: controller.visualPreferencesService.autoTranslateLyrics,
+        translationLangCode:
+            controller.visualPreferencesService.lyricsTranslationLang,
+        onAutoRomanizeChanged: (bool enabled) => unawaited(
+          controller.visualPreferencesService.setAutoRomanizeLyrics(enabled),
+        ),
+        onAutoTranslateChanged: (bool enabled) => unawaited(
+          controller.visualPreferencesService.setAutoTranslateLyrics(enabled),
+        ),
+        onTranslationLangChanged: (String code) => unawaited(
+          controller.setLyricsTranslationLangAndRefresh(code),
+        ),
       ),
     );
   }
