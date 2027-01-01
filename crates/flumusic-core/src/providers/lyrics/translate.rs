@@ -39,6 +39,9 @@ pub const MYMEMORY_TRANSLATE_URL: &str = "https://api.mymemory.translated.net/ge
 /// Default TTL (10 minutes) for cached Bing Translator session tokens.
 const BING_SESSION_TTL_MS: u64 = 10 * 60 * 1_000;
 
+/// Default TTL (10 minutes) for per-provider cooldowns triggered by HTTP `429` or `503`.
+pub const DEFAULT_PROVIDER_COOLDOWN_MS: u64 = 10 * 60 * 1_000;
+
 /// Maximum raw character length per MyMemory query (API enforces a 500-char ceiling).
 const MYMEMORY_MAX_QUERY_CHARS: usize = 450;
 
@@ -51,6 +54,13 @@ pub const DEFAULT_CHUNK_MAX_LINES: usize = 12;
 /// Default maximum URL-encoded `q=` byte budget per HTTP `GET` chunk (≤ 900 bytes,
 /// safely preventing `HTTP 414` even for CJK/Cyrillic/Arabic multi-byte UTF-8 lyrics).
 pub const DEFAULT_CHUNK_MAX_ENCODED_BYTES: usize = 900;
+
+/// Tighter maximum unique lines per batch when romanizing CJK lyrics via Bing v3 / Google,
+/// preventing truncated or omitted `inputTransliteration` payloads on dense Kanji verses.
+pub const DEFAULT_CJK_ROMANIZE_MAX_LINES: usize = 6;
+
+/// Tighter maximum URL-encoded byte budget per batch when romanizing CJK lyrics.
+pub const DEFAULT_CJK_ROMANIZE_MAX_ENCODED_BYTES: usize = 600;
 
 /// Default HTTP connect/read timeout (10 seconds) for translation requests.
 pub const DEFAULT_TRANSLATE_TIMEOUT_MS: u64 = 10_000;
@@ -373,6 +383,89 @@ enum ChunkAttempt {
     Failed,
 }
 
+/// Identifier for a remote translation/romanization provider used by [`ProviderCooldowns`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TranslateProvider {
+    Unison,
+    GoogleGtx,
+    GoogleClients5,
+    Bing,
+    MyMemory,
+}
+
+impl TranslateProvider {
+    fn as_str(self) -> &'static str {
+        match self {
+            TranslateProvider::Unison => "unison",
+            TranslateProvider::GoogleGtx => "google_gtx",
+            TranslateProvider::GoogleClients5 => "google_clients5",
+            TranslateProvider::Bing => "bing",
+            TranslateProvider::MyMemory => "mymemory",
+        }
+    }
+}
+
+/// Thread-safe in-memory circuit breaker / cooldown table for translation providers.
+///
+/// When a provider returns HTTP `429` or `503`, it enters cooldown for at least `ttl_ms`
+/// (defaulting to [`DEFAULT_PROVIDER_COOLDOWN_MS`], 10 minutes). While in cooldown,
+/// [`LyricsTranslator`] skips it immediately with zero wasted HTTP requests.
+pub struct ProviderCooldowns {
+    until_ms: Mutex<HashMap<TranslateProvider, u64>>,
+    ttl_ms: u64,
+}
+
+impl Default for ProviderCooldowns {
+    fn default() -> Self {
+        Self::new(DEFAULT_PROVIDER_COOLDOWN_MS)
+    }
+}
+
+impl ProviderCooldowns {
+    /// Creates a new cooldown table with the given TTL in milliseconds.
+    pub fn new(ttl_ms: u64) -> Self {
+        Self {
+            until_ms: Mutex::new(HashMap::new()),
+            ttl_ms,
+        }
+    }
+
+    /// Returns `true` when `provider` is still inside its cooldown window at `now_ms`.
+    pub fn is_cooling_down(&self, provider: TranslateProvider, now_ms: u64) -> bool {
+        let mut guard = self
+            .until_ms
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(&until) = guard.get(&provider) {
+            if now_ms < until {
+                return true;
+            }
+            guard.remove(&provider);
+        }
+        false
+    }
+
+    /// Places `provider` into cooldown starting at `now_ms`.
+    pub fn trip(&self, provider: TranslateProvider, now_ms: u64, retry_after_ms: Option<u64>) {
+        let duration_ms = retry_after_ms.map_or(self.ttl_ms, |ra| ra.max(self.ttl_ms));
+        let until = now_ms.saturating_add(duration_ms);
+        let mut guard = self
+            .until_ms
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.insert(provider, until);
+    }
+
+    /// Clears any active cooldown for `provider` (e.g. after a successful last-resort attempt).
+    pub fn clear(&self, provider: TranslateProvider) {
+        let mut guard = self
+            .until_ms
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.remove(&provider);
+    }
+}
+
 #[derive(Clone, Copy)]
 enum GoogleEndpoint {
     Gtx,
@@ -384,6 +477,13 @@ impl GoogleEndpoint {
         match self {
             GoogleEndpoint::Gtx => "google_gtx",
             GoogleEndpoint::Clients5 => "google_clients5",
+        }
+    }
+
+    fn translate_provider(self) -> TranslateProvider {
+        match self {
+            GoogleEndpoint::Gtx => TranslateProvider::GoogleGtx,
+            GoogleEndpoint::Clients5 => TranslateProvider::GoogleClients5,
         }
     }
 
@@ -411,6 +511,7 @@ pub struct LyricsTranslator {
     bing_translate_url: String,
     mymemory_url: String,
     bing_session: Mutex<Option<BingSession>>,
+    cooldowns: Arc<ProviderCooldowns>,
     clock: Arc<dyn Fn() -> u64 + Send + Sync>,
 }
 
@@ -485,8 +586,22 @@ impl LyricsTranslator {
             bing_translate_url: bing_translate_url.into(),
             mymemory_url: mymemory_url.into(),
             bing_session: Mutex::new(None),
+            cooldowns: Arc::new(ProviderCooldowns::default()),
             clock,
         }
+    }
+
+    /// Attaches a shared [`ProviderCooldowns`] instance so cooldown state persists across
+    /// multiple [`LyricsTranslator`] handles (e.g. across songs in the app runtime).
+    pub fn with_cooldowns(mut self, cooldowns: Arc<ProviderCooldowns>) -> Self {
+        self.cooldowns = cooldowns;
+        self
+    }
+
+    /// Overrides the per-provider cooldown TTL (in milliseconds) for this translator.
+    pub fn with_cooldown_ttl_ms(mut self, ttl_ms: u64) -> Self {
+        self.cooldowns = Arc::new(ProviderCooldowns::new(ttl_ms));
+        self
     }
 
     /// Romanizes `lines` if they contain non-Latin letters.
@@ -608,11 +723,20 @@ impl LyricsTranslator {
         }
 
         let song_has_kana = lines.iter().any(|l| l.chars().any(is_hiragana_or_katakana));
-        let chunks = build_encoded_chunks(
-            &prepared.unique_lines,
-            DEFAULT_CHUNK_MAX_LINES,
-            DEFAULT_CHUNK_MAX_ENCODED_BYTES,
-        );
+        let song_has_cjk = lines.iter().any(|l| {
+            l.chars()
+                .any(|ch| is_cjk_ideograph(ch) || is_hiragana_or_katakana(ch) || is_hangul(ch))
+        });
+        let (max_lines, max_encoded_bytes) =
+            if mode == LyricsTransformMode::Romanize && song_has_cjk {
+                (
+                    DEFAULT_CJK_ROMANIZE_MAX_LINES,
+                    DEFAULT_CJK_ROMANIZE_MAX_ENCODED_BYTES,
+                )
+            } else {
+                (DEFAULT_CHUNK_MAX_LINES, DEFAULT_CHUNK_MAX_ENCODED_BYTES)
+            };
+        let chunks = build_encoded_chunks(&prepared.unique_lines, max_lines, max_encoded_bytes);
 
         let mut unique_outputs: Vec<String> = Vec::with_capacity(prepared.unique_lines.len());
         let mut detected_lang: Option<String> = None;
@@ -627,223 +751,96 @@ impl LyricsTranslator {
         let mut last_rate_limit: Option<PlaybackError> = None;
         let mut remote_failed = false;
 
+        let providers_order = [
+            TranslateProvider::Unison,
+            TranslateProvider::GoogleGtx,
+            TranslateProvider::GoogleClients5,
+            TranslateProvider::Bing,
+            TranslateProvider::MyMemory,
+        ];
+
         for (chunk_idx, chunk) in chunks.iter().enumerate() {
             let mut chunk_resolved = false;
+            let mut skipped_cooldown: Vec<TranslateProvider> = Vec::new();
+            let chunk_now_ms = (self.clock)();
 
-            // Tier 1: Unison JSON POST per chunk
-            if unison_healthy {
-                match self.try_unison_chunk(chunk, chunk_idx, mode, http_target) {
-                    ChunkAttempt::Ready {
-                        lines: out_chunk,
-                        detected_lang: lang,
-                    } => {
-                        let residual_non_latin = mode == LyricsTransformMode::Romanize
-                            && out_chunk.iter().any(|l| line_has_non_latin(l));
-                        if !residual_non_latin {
-                            if detected_lang.is_none() {
-                                detected_lang = lang;
-                            }
-                            all_same_language = false;
-                            unique_outputs.extend(out_chunk);
-                            chunk_resolved = true;
-                        } else {
-                            logging::warn(&format!(
-                                "lyrics_transform provider=unison mode={mode_str} chunk={chunk_idx} status=200 reason=residual_non_latin_fallback"
-                            ));
-                        }
-                    }
-                    ChunkAttempt::SameLanguage {
-                        detected_lang: lang,
-                    } => {
-                        if detected_lang.is_none() {
-                            detected_lang = lang;
-                        }
-                        unique_outputs.extend(chunk.iter().cloned());
-                        chunk_resolved = true;
-                    }
-                    ChunkAttempt::RateLimited(err) => {
-                        unison_healthy = false;
-                        last_rate_limit = Some(err);
-                    }
-                    ChunkAttempt::Failed => {
-                        unison_healthy = false;
-                    }
+            // Primary pass: try only live providers (not in cooldown), jumping directly
+            // to Bing Translator v3 when Unison / Google are cooling down.
+            for provider in providers_order {
+                let is_healthy = match provider {
+                    TranslateProvider::Unison => unison_healthy,
+                    TranslateProvider::GoogleGtx => gtx_healthy,
+                    TranslateProvider::GoogleClients5 => clients5_healthy,
+                    TranslateProvider::Bing => bing_healthy,
+                    TranslateProvider::MyMemory => mymemory_healthy,
+                };
+                if !is_healthy {
+                    continue;
                 }
-            }
+                if self.cooldowns.is_cooling_down(provider, chunk_now_ms) {
+                    if chunk_idx == 0 {
+                        logging::info(&format!(
+                            "lyrics_transform provider={} mode={mode_str} action=skip_cooldown",
+                            provider.as_str()
+                        ));
+                    }
+                    skipped_cooldown.push(provider);
+                    continue;
+                }
 
-            if chunk_resolved {
-                continue;
-            }
-
-            // Tier 2: Google Translate `gtx` chunked GET (`translate_a/single`)
-            if gtx_healthy {
-                match self.try_google_chunk_with_rescue(
-                    GoogleEndpoint::Gtx,
+                if self.run_provider_chunk(
+                    provider,
                     chunk,
                     chunk_idx,
                     mode,
                     http_target,
                     song_has_kana,
+                    bing_healthy,
+                    &mut detected_lang,
+                    &mut all_same_language,
+                    &mut unique_outputs,
+                    &mut last_rate_limit,
+                    &mut unison_healthy,
+                    &mut gtx_healthy,
+                    &mut clients5_healthy,
+                    &mut bing_healthy,
+                    &mut mymemory_healthy,
+                    false,
                 ) {
-                    ChunkAttempt::Ready {
-                        lines: out_chunk,
-                        detected_lang: lang,
-                    } => {
-                        let residual_non_latin = mode == LyricsTransformMode::Romanize
-                            && out_chunk.iter().any(|l| line_has_non_latin(l));
-                        if !residual_non_latin || !bing_healthy {
-                            if detected_lang.is_none() {
-                                detected_lang = lang;
-                            }
-                            all_same_language = false;
-                            unique_outputs.extend(out_chunk);
-                            chunk_resolved = true;
-                        } else {
-                            logging::warn(&format!(
-                                "lyrics_transform provider=google_gtx mode={mode_str} chunk={chunk_idx} status=200 reason=residual_non_latin_escalating_to_bing"
-                            ));
-                        }
-                    }
-                    ChunkAttempt::SameLanguage {
-                        detected_lang: lang,
-                    } => {
-                        if detected_lang.is_none() {
-                            detected_lang = lang;
-                        }
-                        unique_outputs.extend(chunk.iter().cloned());
-                        chunk_resolved = true;
-                    }
-                    ChunkAttempt::RateLimited(err) => {
-                        gtx_healthy = false;
-                        last_rate_limit = Some(err);
-                    }
-                    ChunkAttempt::Failed => {}
+                    chunk_resolved = true;
+                    break;
                 }
             }
 
-            if chunk_resolved {
-                continue;
-            }
-
-            // Tier 3: Google Translate `clients5` chunked GET (`translate_a/t` or `translate_a/single`)
-            if clients5_healthy {
-                match self.try_google_chunk_with_rescue(
-                    GoogleEndpoint::Clients5,
-                    chunk,
-                    chunk_idx,
-                    mode,
-                    http_target,
-                    song_has_kana,
-                ) {
-                    ChunkAttempt::Ready {
-                        lines: out_chunk,
-                        detected_lang: lang,
-                    } => {
-                        let residual_non_latin = mode == LyricsTransformMode::Romanize
-                            && out_chunk.iter().any(|l| line_has_non_latin(l));
-                        if !residual_non_latin || !bing_healthy {
-                            if detected_lang.is_none() {
-                                detected_lang = lang;
-                            }
-                            all_same_language = false;
-                            unique_outputs.extend(out_chunk);
-                            chunk_resolved = true;
-                        }
-                    }
-                    ChunkAttempt::SameLanguage {
-                        detected_lang: lang,
-                    } => {
-                        if detected_lang.is_none() {
-                            detected_lang = lang;
-                        }
-                        unique_outputs.extend(chunk.iter().cloned());
+            // Last-resort pass: if Bing v3 (and every other live provider) failed, give
+            // cooled-down providers one attempt instead of failing immediately.
+            if !chunk_resolved && !skipped_cooldown.is_empty() {
+                for provider in skipped_cooldown {
+                    logging::warn(&format!(
+                        "lyrics_transform provider={} mode={mode_str} chunk={chunk_idx} action=last_resort_retry",
+                        provider.as_str()
+                    ));
+                    if self.run_provider_chunk(
+                        provider,
+                        chunk,
+                        chunk_idx,
+                        mode,
+                        http_target,
+                        song_has_kana,
+                        bing_healthy,
+                        &mut detected_lang,
+                        &mut all_same_language,
+                        &mut unique_outputs,
+                        &mut last_rate_limit,
+                        &mut unison_healthy,
+                        &mut gtx_healthy,
+                        &mut clients5_healthy,
+                        &mut bing_healthy,
+                        &mut mymemory_healthy,
+                        true,
+                    ) {
                         chunk_resolved = true;
-                    }
-                    ChunkAttempt::RateLimited(err) => {
-                        clients5_healthy = false;
-                        last_rate_limit = Some(err);
-                    }
-                    ChunkAttempt::Failed => {}
-                }
-            }
-
-            if chunk_resolved {
-                continue;
-            }
-
-            // Tier 4: Bing Translator v3 (multi-line neural translation + full contextual
-            // multi-script `inputTransliteration` for Japanese Kanji, CJK, Hangul, Cyrillic, etc.)
-            if bing_healthy {
-                match self.try_bing_chunk_with_rescue(
-                    chunk,
-                    chunk_idx,
-                    mode,
-                    http_target,
-                    song_has_kana,
-                ) {
-                    ChunkAttempt::Ready {
-                        lines: out_chunk,
-                        detected_lang: lang,
-                    } => {
-                        if detected_lang.is_none() {
-                            detected_lang = lang;
-                        }
-                        all_same_language = false;
-                        unique_outputs.extend(out_chunk);
-                        chunk_resolved = true;
-                    }
-                    ChunkAttempt::SameLanguage {
-                        detected_lang: lang,
-                    } => {
-                        if detected_lang.is_none() {
-                            detected_lang = lang;
-                        }
-                        unique_outputs.extend(chunk.iter().cloned());
-                        chunk_resolved = true;
-                    }
-                    ChunkAttempt::RateLimited(err) => {
-                        bing_healthy = false;
-                        last_rate_limit = Some(err);
-                    }
-                    ChunkAttempt::Failed => {
-                        bing_healthy = false;
-                    }
-                }
-            }
-
-            if chunk_resolved {
-                continue;
-            }
-
-            // Tier 5 (Translate only): MyMemory public REST API
-            if mymemory_healthy {
-                match self.try_mymemory_chunk(chunk, chunk_idx, http_target) {
-                    ChunkAttempt::Ready {
-                        lines: out_chunk,
-                        detected_lang: lang,
-                    } => {
-                        if detected_lang.is_none() {
-                            detected_lang = lang;
-                        }
-                        all_same_language = false;
-                        unique_outputs.extend(out_chunk);
-                        chunk_resolved = true;
-                    }
-                    ChunkAttempt::SameLanguage {
-                        detected_lang: lang,
-                    } => {
-                        if detected_lang.is_none() {
-                            detected_lang = lang;
-                        }
-                        unique_outputs.extend(chunk.iter().cloned());
-                        chunk_resolved = true;
-                    }
-                    ChunkAttempt::RateLimited(err) => {
-                        mymemory_healthy = false;
-                        last_rate_limit = Some(err);
-                    }
-                    ChunkAttempt::Failed => {
-                        mymemory_healthy = false;
+                        break;
                     }
                 }
             }
@@ -941,6 +938,118 @@ impl LyricsTranslator {
     }
 
     #[allow(clippy::too_many_arguments)]
+    fn run_provider_chunk(
+        &self,
+        provider: TranslateProvider,
+        chunk: &[String],
+        chunk_idx: usize,
+        mode: LyricsTransformMode,
+        http_target: &str,
+        song_has_kana: bool,
+        bing_available: bool,
+        detected_lang: &mut Option<String>,
+        all_same_language: &mut bool,
+        unique_outputs: &mut Vec<String>,
+        last_rate_limit: &mut Option<PlaybackError>,
+        unison_healthy: &mut bool,
+        gtx_healthy: &mut bool,
+        clients5_healthy: &mut bool,
+        bing_healthy: &mut bool,
+        mymemory_healthy: &mut bool,
+        clear_cooldown_on_success: bool,
+    ) -> bool {
+        let mode_str = mode_key(mode);
+        let attempt = match provider {
+            TranslateProvider::Unison => self.try_unison_chunk(chunk, chunk_idx, mode, http_target),
+            TranslateProvider::GoogleGtx => self.try_google_chunk_with_rescue(
+                GoogleEndpoint::Gtx,
+                chunk,
+                chunk_idx,
+                mode,
+                http_target,
+                song_has_kana,
+            ),
+            TranslateProvider::GoogleClients5 => self.try_google_chunk_with_rescue(
+                GoogleEndpoint::Clients5,
+                chunk,
+                chunk_idx,
+                mode,
+                http_target,
+                song_has_kana,
+            ),
+            TranslateProvider::Bing => {
+                self.try_bing_chunk_with_rescue(chunk, chunk_idx, mode, http_target, song_has_kana)
+            }
+            TranslateProvider::MyMemory => self.try_mymemory_chunk(chunk, chunk_idx, http_target),
+        };
+
+        match attempt {
+            ChunkAttempt::Ready {
+                lines: out_chunk,
+                detected_lang: lang,
+            } => {
+                let residual_non_latin = mode == LyricsTransformMode::Romanize
+                    && out_chunk.iter().any(|l| line_has_non_latin(l));
+                let should_escalate = match provider {
+                    TranslateProvider::Unison => residual_non_latin,
+                    TranslateProvider::GoogleGtx | TranslateProvider::GoogleClients5 => {
+                        residual_non_latin && bing_available
+                    }
+                    TranslateProvider::Bing | TranslateProvider::MyMemory => false,
+                };
+                if should_escalate {
+                    logging::warn(&format!(
+                        "lyrics_transform provider={} mode={mode_str} chunk={chunk_idx} status=200 reason=residual_non_latin_escalating",
+                        provider.as_str()
+                    ));
+                    return false;
+                }
+                if clear_cooldown_on_success {
+                    self.cooldowns.clear(provider);
+                }
+                if detected_lang.is_none() {
+                    *detected_lang = lang;
+                }
+                *all_same_language = false;
+                unique_outputs.extend(out_chunk);
+                true
+            }
+            ChunkAttempt::SameLanguage {
+                detected_lang: lang,
+            } => {
+                if clear_cooldown_on_success {
+                    self.cooldowns.clear(provider);
+                }
+                if detected_lang.is_none() {
+                    *detected_lang = lang;
+                }
+                unique_outputs.extend(chunk.iter().cloned());
+                true
+            }
+            ChunkAttempt::RateLimited(err) => {
+                match provider {
+                    TranslateProvider::Unison => *unison_healthy = false,
+                    TranslateProvider::GoogleGtx => *gtx_healthy = false,
+                    TranslateProvider::GoogleClients5 => *clients5_healthy = false,
+                    TranslateProvider::Bing => *bing_healthy = false,
+                    TranslateProvider::MyMemory => *mymemory_healthy = false,
+                }
+                *last_rate_limit = Some(err);
+                false
+            }
+            ChunkAttempt::Failed => {
+                match provider {
+                    TranslateProvider::Unison => *unison_healthy = false,
+                    TranslateProvider::GoogleGtx | TranslateProvider::GoogleClients5 => {}
+                    TranslateProvider::Bing => *bing_healthy = false,
+                    TranslateProvider::MyMemory => *mymemory_healthy = false,
+                }
+                false
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn store_cache(
         &self,
         canonical_key: &str,
@@ -1001,10 +1110,25 @@ impl LyricsTranslator {
         };
 
         if response.status == 429 {
+            let err = rate_limit_error(&response);
+            self.cooldowns.trip(
+                TranslateProvider::Unison,
+                (self.clock)(),
+                parse_retry_after_ms(&response),
+            );
             logging::warn(&format!(
-                "lyrics_transform provider=unison mode={mode_str} chunk={chunk_idx} status=429 reason=rate_limited"
+                "lyrics_transform provider=unison mode={mode_str} chunk={chunk_idx} status=429 reason=rate_limited_cooldown"
             ));
-            return ChunkAttempt::RateLimited(rate_limit_error(&response));
+            return ChunkAttempt::RateLimited(err);
+        }
+
+        if response.status == 503 {
+            self.cooldowns
+                .trip(TranslateProvider::Unison, (self.clock)(), None);
+            logging::warn(&format!(
+                "lyrics_transform provider=unison mode={mode_str} chunk={chunk_idx} status=503 reason=service_unavailable_cooldown"
+            ));
+            return ChunkAttempt::Failed;
         }
 
         if response.status != 200 {
@@ -1357,12 +1481,25 @@ impl LyricsTranslator {
         };
 
         if response.status == 429 {
+            let err = rate_limit_error(&response);
+            self.cooldowns.trip(
+                endpoint.translate_provider(),
+                (self.clock)(),
+                parse_retry_after_ms(&response),
+            );
             logging::warn(&format!(
-                "lyrics_transform provider={provider} mode={mode_str} chunk={chunk_idx} sl={source_lang} status=429 reason=rate_limited"
+                "lyrics_transform provider={provider} mode={mode_str} chunk={chunk_idx} sl={source_lang} status=429 reason=rate_limited_cooldown"
             ));
-            return GoogleSingleOutcome::Attempt(ChunkAttempt::RateLimited(rate_limit_error(
-                &response,
-            )));
+            return GoogleSingleOutcome::Attempt(ChunkAttempt::RateLimited(err));
+        }
+
+        if response.status == 503 {
+            self.cooldowns
+                .trip(endpoint.translate_provider(), (self.clock)(), None);
+            logging::warn(&format!(
+                "lyrics_transform provider={provider} mode={mode_str} chunk={chunk_idx} sl={source_lang} status=503 reason=service_unavailable_cooldown"
+            ));
+            return GoogleSingleOutcome::Attempt(ChunkAttempt::Failed);
         }
 
         if response.status != 200 {
@@ -1396,7 +1533,13 @@ impl LyricsTranslator {
 
     fn acquire_bing_session(&self, force_refresh: bool) -> Option<(String, String, String, u32)> {
         let now_ms = (self.clock)();
-        if !force_refresh {
+        if force_refresh {
+            let mut guard = self
+                .bing_session
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *guard = None;
+        } else {
             let mut guard = self
                 .bing_session
                 .lock()
@@ -1422,6 +1565,12 @@ impl LyricsTranslator {
         let resp = match self.http.send(&req) {
             Ok(r) if r.status == 200 => r,
             Ok(r) => {
+                if r.status == 429 {
+                    self.cooldowns
+                        .trip(TranslateProvider::Bing, now_ms, parse_retry_after_ms(&r));
+                } else if r.status == 503 {
+                    self.cooldowns.trip(TranslateProvider::Bing, now_ms, None);
+                }
                 logging::warn(&format!(
                     "lyrics_transform provider=bing_init status={} reason=non_200_status",
                     r.status
@@ -1487,24 +1636,33 @@ impl LyricsTranslator {
                     continue;
                 }
                 let single = std::slice::from_ref(raw_line);
-                let line_sl =
+                let primary_sl =
                     bing_lang_from_script(detect_script_source_lang(single, song_has_kana));
-                if let ChunkAttempt::Ready {
-                    lines: mut single_out,
-                    detected_lang: single_lang,
-                } = self.try_bing_chunk_with_sl(
-                    single,
-                    chunk_idx,
-                    mode,
-                    line_sl,
-                    http_target,
-                    false,
-                ) {
-                    if let Some(rescued) = single_out.pop() {
-                        if !line_has_non_latin(&rescued) {
-                            *line_out = rescued;
-                            if detected_lang.is_none() {
-                                detected_lang = single_lang;
+                let mut candidates: Vec<&'static str> = vec![primary_sl];
+                // For pure-Kanji lines where auto/zh-Hans may leave Japanese readings unconverted,
+                // explicitly retry isolated with `fromLang=ja` before giving up.
+                if primary_sl != "ja" && raw_line.chars().any(is_cjk_ideograph) {
+                    candidates.push("ja");
+                }
+                for line_sl in candidates {
+                    if let ChunkAttempt::Ready {
+                        lines: mut single_out,
+                        detected_lang: single_lang,
+                    } = self.try_bing_chunk_with_sl(
+                        single,
+                        chunk_idx,
+                        mode,
+                        line_sl,
+                        http_target,
+                        false,
+                    ) {
+                        if let Some(rescued) = single_out.pop() {
+                            if !line_has_non_latin(&rescued) {
+                                *line_out = rescued;
+                                if detected_lang.is_none() {
+                                    detected_lang = single_lang;
+                                }
+                                break;
                             }
                         }
                     }
@@ -1540,7 +1698,15 @@ impl LyricsTranslator {
             percent_encode(&ig),
             iid
         );
-        let joined = chunk.join("\n");
+        let joined = if mode == LyricsTransformMode::Romanize {
+            chunk
+                .iter()
+                .map(|l| normalize_bing_romanize_line(l))
+                .collect::<Vec<_>>()
+                .join("\n")
+        } else {
+            chunk.join("\n")
+        };
         let form_body = format!(
             "fromLang={}&to={}&text={}&token={}&key={}",
             percent_encode(from_lang),
@@ -1569,10 +1735,40 @@ impl LyricsTranslator {
         };
 
         if response.status == 429 {
+            let err = rate_limit_error(&response);
+            self.cooldowns.trip(
+                TranslateProvider::Bing,
+                (self.clock)(),
+                parse_retry_after_ms(&response),
+            );
             logging::warn(&format!(
-                "lyrics_transform provider=bing mode={mode_str} chunk={chunk_idx} status=429 reason=rate_limited"
+                "lyrics_transform provider=bing mode={mode_str} chunk={chunk_idx} status=429 reason=rate_limited_cooldown"
             ));
-            return ChunkAttempt::RateLimited(rate_limit_error(&response));
+            return ChunkAttempt::RateLimited(err);
+        }
+
+        if response.status == 503 {
+            self.cooldowns
+                .trip(TranslateProvider::Bing, (self.clock)(), None);
+            logging::warn(&format!(
+                "lyrics_transform provider=bing mode={mode_str} chunk={chunk_idx} status=503 reason=service_unavailable_cooldown"
+            ));
+            return ChunkAttempt::Failed;
+        }
+
+        if matches!(response.status, 401 | 403) && !retried_session {
+            logging::warn(&format!(
+                "lyrics_transform provider=bing mode={mode_str} chunk={chunk_idx} status={} reason=session_expired_refreshing",
+                response.status
+            ));
+            return self.try_bing_chunk_with_sl(
+                chunk,
+                chunk_idx,
+                mode,
+                from_lang,
+                http_target,
+                true,
+            );
         }
 
         if response.status != 200 {
@@ -1642,6 +1838,40 @@ impl LyricsTranslator {
                 ChunkAttempt::Failed
             }
             BingParseOutcome::Malformed(reason) => {
+                if mode == LyricsTransformMode::Romanize
+                    && chunk.len() > 1
+                    && matches!(
+                        reason,
+                        "missing_output_field" | "empty_output" | "empty_root_array"
+                    )
+                {
+                    logging::warn(&format!(
+                        "lyrics_transform provider=bing mode={mode_str} chunk={chunk_idx} status=200 reason={reason}_bisecting"
+                    ));
+                    let mid = chunk.len() / 2;
+                    let (Some(left_chunk), Some(right_chunk)) =
+                        (chunk.get(..mid), chunk.get(mid..))
+                    else {
+                        return ChunkAttempt::Failed;
+                    };
+                    let left = self.try_bing_chunk_with_sl(
+                        left_chunk,
+                        chunk_idx,
+                        mode,
+                        from_lang,
+                        http_target,
+                        false,
+                    );
+                    let right = self.try_bing_chunk_with_sl(
+                        right_chunk,
+                        chunk_idx,
+                        mode,
+                        from_lang,
+                        http_target,
+                        false,
+                    );
+                    return merge_subchunk_attempts(left, right, left_chunk, right_chunk);
+                }
                 logging::warn(&format!(
                     "lyrics_transform provider=bing mode={mode_str} chunk={chunk_idx} status=200 reason={reason}"
                 ));
@@ -1690,10 +1920,25 @@ impl LyricsTranslator {
         };
 
         if response.status == 429 {
+            let err = rate_limit_error(&response);
+            self.cooldowns.trip(
+                TranslateProvider::MyMemory,
+                (self.clock)(),
+                parse_retry_after_ms(&response),
+            );
             logging::warn(&format!(
-                "lyrics_transform provider=mymemory mode=translate chunk={chunk_idx} status=429 reason=rate_limited"
+                "lyrics_transform provider=mymemory mode=translate chunk={chunk_idx} status=429 reason=rate_limited_cooldown"
             ));
-            return ChunkAttempt::RateLimited(rate_limit_error(&response));
+            return ChunkAttempt::RateLimited(err);
+        }
+
+        if response.status == 503 {
+            self.cooldowns
+                .trip(TranslateProvider::MyMemory, (self.clock)(), None);
+            logging::warn(&format!(
+                "lyrics_transform provider=mymemory mode=translate chunk={chunk_idx} status=503 reason=service_unavailable_cooldown"
+            ));
+            return ChunkAttempt::Failed;
         }
 
         if response.status != 200 {
@@ -1837,6 +2082,40 @@ fn parse_bing_translator_session(html: &str) -> Option<(String, String, String)>
     Some((ig.to_string(), key.to_string(), token.to_string()))
 }
 
+fn normalize_bing_romanize_line(line: &str) -> String {
+    let has_han_or_kana = line
+        .chars()
+        .any(|ch| is_cjk_ideograph(ch) || is_hiragana_or_katakana(ch));
+    if !has_han_or_kana {
+        return line.to_string();
+    }
+    line.chars()
+        .map(|ch| {
+            if ch.is_ascii_digit() {
+                char::from_u32((ch as u32) + 0xFEE0).unwrap_or(ch)
+            } else {
+                ch
+            }
+        })
+        .collect()
+}
+
+fn restore_ascii_digits(line: &str) -> String {
+    if !line.chars().any(|ch| matches!(ch as u32, 0xFF10..=0xFF19)) {
+        return line.to_string();
+    }
+    line.chars()
+        .map(|ch| {
+            let code = ch as u32;
+            if (0xFF10..=0xFF19).contains(&code) {
+                char::from_u32(code - 0xFEE0).unwrap_or(ch)
+            } else {
+                ch
+            }
+        })
+        .collect()
+}
+
 fn parse_bing_v3_response(
     body: &str,
     expected_len: usize,
@@ -1894,10 +2173,20 @@ fn parse_bing_v3_response(
         GoogleParseOutcome::Ready {
             lines,
             detected_lang,
-        } => BingParseOutcome::Ready {
-            lines,
-            detected_lang,
-        },
+        } => {
+            let lines = if mode == LyricsTransformMode::Romanize {
+                lines
+                    .into_iter()
+                    .map(|l| restore_ascii_digits(&l))
+                    .collect()
+            } else {
+                lines
+            };
+            BingParseOutcome::Ready {
+                lines,
+                detected_lang,
+            }
+        }
         GoogleParseOutcome::SameLanguage { detected_lang } => {
             BingParseOutcome::SameLanguage { detected_lang }
         }
@@ -2458,8 +2747,7 @@ mod tests {
                 ])
                 .to_string(),
             ),
-            // Second song: Unison 500 -> gtx 429 -> clients5 `/translate_a/t` GET 200
-            status_resp(500),
+            // Second song: Unison is in cooldown (0 HTTP hits) -> gtx 429 -> clients5 `/translate_a/t` GET 200
             Ok(HttpResponse {
                 status: 429,
                 headers: vec![("Retry-After".to_string(), "10".to_string())],
@@ -2504,11 +2792,12 @@ mod tests {
         assert!(reqs[1].url.contains("&q="));
         assert!(reqs[1].body.is_none());
 
-        // clients5 translate fallback MUST be GET against `/translate_a/t`
-        assert_eq!(reqs[4].method, HttpMethod::Get);
-        assert!(reqs[4].url.contains("clients5.google.com/translate_a/t"));
-        assert!(reqs[4].url.contains("client=dict-chrome-ex"));
-        assert!(reqs[4].url.contains("&q="));
+        // clients5 translate fallback MUST be GET against `/translate_a/t` (Unison skipped!)
+        assert_eq!(reqs.len(), 4);
+        assert_eq!(reqs[3].method, HttpMethod::Get);
+        assert!(reqs[3].url.contains("clients5.google.com/translate_a/t"));
+        assert!(reqs[3].url.contains("client=dict-chrome-ex"));
+        assert!(reqs[3].url.contains("&q="));
     }
 
     #[test]
@@ -2921,10 +3210,7 @@ mod tests {
             ok_json(
                 r#"[{"translations":[{"text":"The new era is this future\nChange the world","to":"en"}],"detectedLanguage":{"language":"ja"}},{"inputTransliteration":"Shin jidai wa kono mirai da\nSekaijuu no zenbu kaete","script":"Latn"}]"#.to_string(),
             ),
-            // Song 2 (Translate EN->ES): Unison 503 -> gtx 429 -> clients5 429 -> Bing 503 -> MyMemory 200
-            status_resp(503),
-            status_resp(429),
-            status_resp(429),
+            // Song 2 (Translate EN->ES): Unison/gtx/clients5 all in cooldown (0 HTTP hits!) -> Bing 503 -> MyMemory 200
             status_resp(503),
             ok_json(
                 r#"{"responseData":{"translatedText":"Sigo en pie\nComo un sobreviviente","detectedLanguage":"en"},"quotaFinished":false,"responseStatus":200}"#.to_string(),
@@ -2957,13 +3243,14 @@ mod tests {
         assert_eq!(tr.lines, svec(&["Sigo en pie", "Como un sobreviviente"]));
 
         let reqs = http.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 7);
         assert!(reqs[4].url.contains("bing.com/ttranslatev3"));
         assert!(reqs[4]
             .body
             .as_deref()
             .unwrap_or("")
             .contains("fromLang=ja"));
-        assert!(reqs[9].url.contains("api.mymemory.translated.net/get"));
+        assert!(reqs[6].url.contains("api.mymemory.translated.net/get"));
     }
 
     #[test]
@@ -3475,27 +3762,22 @@ mod tests {
             status_resp(429),
             status_resp(429),
             ok_json(r#"[["Hola","es"]]"#.to_string()),
-            // Case 3 (Translate Bing SameLanguage): Unison 503 -> gtx 503 -> clients5 503 -> Bing SameLanguage (uses cached Bing session)
-            status_resp(503),
-            status_resp(503),
+            // Case 3 (Translate Bing SameLanguage): Unison/gtx in cooldown -> clients5 503 -> Bing SameLanguage (uses cached Bing session)
             status_resp(503),
             ok_json(
                 r#"[{"translations":[{"text":"Hola","to":"es"}],"detectedLanguage":{"language":"es"}}]"#
                     .to_string(),
             ),
-            // Case 4 (Translate MyMemory SameLanguage): Unison 503 -> gtx 503 -> clients5 503 -> Bing 429 -> MyMemory SameLanguage
-            status_resp(503),
-            status_resp(503),
-            status_resp(503),
+            // Case 4 (Translate MyMemory SameLanguage): Unison/gtx/clients5 in cooldown -> Bing 429 -> MyMemory SameLanguage
             status_resp(429),
             ok_json(
                 r#"{"responseStatus":200,"responseData":{"translatedText":"Hola","detectedLanguage":"es"}}"#
                     .to_string(),
             ),
-            // Case 5 (Translate MyMemory 429): Unison 503 -> gtx 503 -> clients5 503 -> Bing 503 -> MyMemory 429
-            status_resp(503),
-            status_resp(503),
-            status_resp(503),
+            // Case 5 (Translate MyMemory 429): Unison/gtx/clients5/Bing in cooldown -> MyMemory 429 -> last-resort retries
+            status_resp(429),
+            status_resp(429),
+            status_resp(429),
             status_resp(503),
             status_resp(429),
         ]));
@@ -3521,11 +3803,254 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn provider_cooldown_skips_dead_providers_reactives_after_ttl_and_allows_last_resort_when_bing_fails(
+    ) {
+        let now = Arc::new(AtomicU64::new(1_000));
+        let now_clone = Arc::clone(&now);
+        let bing_html = r#"<html>IG:"IG_CD";var params_AbusePreventionHelper = [1710,"tok_cd",3600000];</html>"#;
+        let bing_html2 = r#"<html>IG:"IG_CD2";var params_AbusePreventionHelper = [1711,"tok_cd2",3600000];</html>"#;
+
+        let http = Arc::new(MockHttp::new(vec![
+            // Call 1 (t=1_000): Unison 503 -> gtx 429 -> clients5 429 -> Bing init + 200
+            status_resp(503),
+            status_resp(429),
+            status_resp(429),
+            ok_json(bing_html.to_string()),
+            ok_json(
+                r#"[{"translations":[{"text":"Mundo","to":"es"}],"detectedLanguage":{"language":"en"}}]"#
+                    .to_string(),
+            ),
+            // Call 2 (t=60_000, inside 10-min cooldown): MUST jump straight to Bing v3 (0 hits to Unison/Google!)
+            ok_json(
+                r#"[{"translations":[{"text":"Cielo","to":"es"}],"detectedLanguage":{"language":"en"}}]"#
+                    .to_string(),
+            ),
+            // Call 3 (t=120_000, Bing fails 500, MyMemory fails 503): no live alternative left,
+            // so last-resort retries cooled-down Unison -> succeeds and clears Unison cooldown
+            status_resp(500),
+            status_resp(503),
+            ok_json(r#"{"translation":["Sol"],"detectedLang":"en"}"#.to_string()),
+            // Call 4 (t=602_000, past 10-min cooldown for gtx/clients5): Unison fails 500 -> gtx is reactivated!
+            status_resp(500),
+            ok_json(r#"[[["Estrella","Star",null,null]],null,"en"]"#.to_string()),
+            // Also cover Bing HTTP 401 session refresh (session from t=1_000 expired at t=602_000)
+            ok_json(bing_html.to_string()),
+            Ok(HttpResponse {
+                status: 401,
+                headers: Vec::new(),
+                body: String::new(),
+            }),
+            ok_json(bing_html2.to_string()),
+            ok_json(
+                r#"[{"translations":[{"text":"Luna","to":"es"}],"detectedLanguage":{"language":"en"}}]"#
+                    .to_string(),
+            ),
+        ]));
+
+        let tr = LyricsTranslator::with_all_endpoints(
+            http.clone(),
+            None,
+            UNISON_TRANSLATE_URL,
+            GOOGLE_TRANSLATE_GTX_URL,
+            GOOGLE_TRANSLATE_CLIENTS5_URL,
+            BING_TRANSLATOR_PAGE_URL,
+            BING_TRANSLATE_V3_URL,
+            MYMEMORY_TRANSLATE_URL,
+            Arc::new(move || now_clone.load(Ordering::Relaxed)),
+        )
+        .with_cooldown_ttl_ms(600_000);
+
+        // Call 1 trips Unison (503), gtx (429), clients5 (429) and succeeds on Bing
+        let r1 = tr.translate("cd::1", &svec(&["World"]), "es").unwrap();
+        assert_eq!(r1.lines, svec(&["Mundo"]));
+        assert_eq!(http.requests.lock().unwrap().len(), 5);
+
+        // Call 2 MUST make only 1 HTTP request (straight to Bing v3, reusing cached session)
+        now.store(60_000, Ordering::Relaxed);
+        let r2 = tr.translate("cd::2", &svec(&["Sky"]), "es").unwrap();
+        assert_eq!(r2.lines, svec(&["Cielo"]));
+        {
+            let reqs = http.requests.lock().unwrap();
+            assert_eq!(reqs.len(), 6);
+            assert!(reqs[5].url.contains("bing.com/ttranslatev3"));
+        }
+
+        // Call 3: Bing fails (500) -> MyMemory fails (503) -> last-resort retries Unison and succeeds (clears Unison cooldown)
+        now.store(120_000, Ordering::Relaxed);
+        let r3 = tr.translate("cd::3", &svec(&["Sun"]), "es").unwrap();
+        assert_eq!(r3.lines, svec(&["Sol"]));
+        {
+            let reqs = http.requests.lock().unwrap();
+            assert_eq!(reqs.len(), 9);
+            assert!(reqs[6].url.contains("bing.com/ttranslatev3"));
+            assert!(reqs[7].url.contains("api.mymemory.translated.net"));
+            assert!(reqs[8].url.contains("unison.betterlyrics.org"));
+        }
+
+        // Call 4: After 10-min TTL expires, gtx is reactivated
+        now.store(602_000, Ordering::Relaxed);
+        let r4 = tr.translate("cd::4", &svec(&["Star"]), "es").unwrap();
+        assert_eq!(r4.lines, svec(&["Estrella"]));
+        {
+            let reqs = http.requests.lock().unwrap();
+            assert_eq!(reqs.len(), 11);
+            assert!(reqs[10].url.contains("translate.googleapis.com"));
+        }
+
+        // Direct Bing HTTP 401 triggers session refresh and succeeds
+        let bing_retry = tr.try_bing_chunk_with_rescue(
+            &svec(&["Moon"]),
+            0,
+            LyricsTransformMode::Translate,
+            "es",
+            false,
+        );
+        assert!(matches!(
+            bing_retry,
+            ChunkAttempt::Ready { ref lines, .. } if lines == &svec(&["Luna"])
+        ));
+    }
+
+    #[test]
+    fn long_japanese_song_60_plus_lines_romanizes_with_zero_residual_kanji_and_mid_song_session_refresh(
+    ) {
+        let now = Arc::new(AtomicU64::new(50_000));
+        let now_clone = Arc::clone(&now);
+        let shared_cooldowns = Arc::new(ProviderCooldowns::new(600_000));
+        // Pre-trip Unison + Google to simulate steady-state v0.4.1 direct-to-Bing path
+        shared_cooldowns.trip(TranslateProvider::Unison, 50_000, None);
+        shared_cooldowns.trip(TranslateProvider::GoogleGtx, 50_000, None);
+        shared_cooldowns.trip(TranslateProvider::GoogleClients5, 50_000, None);
+
+        // Build 64 unique Japanese lines with literary compound Kanji
+        let ja_lines: Vec<String> = (0..64)
+            .map(|i| format!("永遠の黎明に響く希望の旋律第{i}章"))
+            .collect();
+        let chunks = build_encoded_chunks(
+            &ja_lines,
+            DEFAULT_CJK_ROMANIZE_MAX_LINES,
+            DEFAULT_CJK_ROMANIZE_MAX_ENCODED_BYTES,
+        );
+        assert!(
+            chunks.len() >= 11,
+            "expected tighter CJK chunking for 64 lines, got {}",
+            chunks.len()
+        );
+
+        let bing_html1 = r#"<html>IG:"IG_LONG_1";var params_AbusePreventionHelper = [1800,"tok_l1",3600000];</html>"#;
+        let bing_html2 = r#"<html>IG:"IG_LONG_2";var params_AbusePreventionHelper = [1801,"tok_l2",3600000];</html>"#;
+
+        let mut responses: Vec<Result<HttpResponse, PlaybackError>> =
+            vec![ok_json(bing_html1.to_string())];
+        let mut line_counter = 0usize;
+        for (ci, ch) in chunks.iter().enumerate() {
+            if ci == 5 {
+                // Mid-song session expiration (`statusCode: 205`) -> must refresh cleanly!
+                responses.push(ok_json(r#"{"statusCode":205}"#.to_string()));
+                responses.push(ok_json(bing_html2.to_string()));
+            }
+            if ci == 8 && ch.len() > 1 {
+                // Simulate omitted `inputTransliteration` on a multi-line batch -> triggers bisection!
+                responses.push(ok_json(
+                    r#"[{"translations":[{"text":"x","to":"en"}],"detectedLanguage":{"language":"ja"}}]"#
+                        .to_string(),
+                ));
+                let mid = ch.len() / 2;
+                let left_rom = (line_counter..line_counter + mid)
+                    .map(|k| format!("Eien no reimei ni hibiku kibou no senritsu dai {k} shou"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let right_rom = (line_counter + mid..line_counter + ch.len())
+                    .map(|k| format!("Eien no reimei ni hibiku kibou no senritsu dai {k} shou"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                responses.push(ok_json(
+                    serde_json::json!([
+                        {"translations":[{"text":"t","to":"en"}],"detectedLanguage":{"language":"ja"}},
+                        {"inputTransliteration": left_rom, "script": "Latn"}
+                    ])
+                    .to_string(),
+                ));
+                responses.push(ok_json(
+                    serde_json::json!([
+                        {"translations":[{"text":"t","to":"en"}],"detectedLanguage":{"language":"ja"}},
+                        {"inputTransliteration": right_rom, "script": "Latn"}
+                    ])
+                    .to_string(),
+                ));
+                line_counter += ch.len();
+                continue;
+            }
+            let rom_lines: Vec<String> = (line_counter..line_counter + ch.len())
+                .map(|k| {
+                    if ci == 2 && k == line_counter {
+                        // Inject residual Kanji on one line to exercise isolated `fromLang=ja` retry
+                        format!("Eien no 黎明 ni hibiku kibou no senritsu dai {k} shou")
+                    } else {
+                        format!("Eien no reimei ni hibiku kibou no senritsu dai {k} shou")
+                    }
+                })
+                .collect();
+            responses.push(ok_json(
+                serde_json::json!([
+                    {"translations":[{"text":"t","to":"en"}],"detectedLanguage":{"language":"ja"}},
+                    {"inputTransliteration": rom_lines.join("\n"), "script": "Latn"}
+                ])
+                .to_string(),
+            ));
+            if ci == 2 {
+                // Isolated `fromLang=ja` rescue succeeds!
+                let rescued =
+                    format!("Eien no reimei ni hibiku kibou no senritsu dai {line_counter} shou");
+                responses.push(ok_json(
+                    serde_json::json!([
+                        {"translations":[{"text":"t","to":"en"}],"detectedLanguage":{"language":"ja"}},
+                        {"inputTransliteration": rescued, "script": "Latn"}
+                    ])
+                    .to_string(),
+                ));
+            }
+            line_counter += ch.len();
+        }
+
+        let http = Arc::new(MockHttp::new(responses));
+        let tr = LyricsTranslator::with_all_endpoints(
+            http.clone(),
+            None,
+            UNISON_TRANSLATE_URL,
+            GOOGLE_TRANSLATE_GTX_URL,
+            GOOGLE_TRANSLATE_CLIENTS5_URL,
+            BING_TRANSLATOR_PAGE_URL,
+            BING_TRANSLATE_V3_URL,
+            MYMEMORY_TRANSLATE_URL,
+            Arc::new(move || now_clone.load(Ordering::Relaxed)),
+        )
+        .with_cooldowns(shared_cooldowns);
+
+        let res = tr.romanize("ja::long64", &ja_lines).unwrap();
+        assert_eq!(res.status, LyricsTransformStatus::Ready);
+        assert_eq!(res.lines.len(), 64);
+        assert_eq!(res.detected_lang.as_deref(), Some("ja"));
+        for (i, line) in res.lines.iter().enumerate() {
+            assert!(
+                !line_has_non_latin(line),
+                "residual non-Latin at line {i}: {line:?}"
+            );
+            assert!(line.contains("reimei"));
+        }
+
+        // Verify 0 HTTP requests went to Unison or Google
+        let reqs = http.requests.lock().unwrap();
+        assert!(reqs.iter().all(|r| r.url.contains("bing.com")));
+    }
+
     #[cfg(feature = "http-client")]
     #[test]
     #[ignore = "live network probe against real Unison, Google, Bing v3, and MyMemory"]
     fn live_probe_translation_and_kanji_romanization() {
         use crate::providers::http_client::RustlsHttpClient;
+        use std::time::Instant;
 
         let http = Arc::new(RustlsHttpClient::new());
         let translator = LyricsTranslator::new(http, None);
@@ -3536,9 +4061,11 @@ mod tests {
             "•••",
             "Don't stop believing, hold on to that feeling",
         ]);
+        let t0 = Instant::now();
         let tr = translator.translate("live::en", &en_lines, "es").unwrap();
+        let first_ms = t0.elapsed().as_millis();
         println!(
-            "[LIVE] TRANSLATE EN->ES: status={:?} detected={:?} lines={:?}",
+            "[LIVE] TRANSLATE EN->ES (cold={first_ms}ms): status={:?} detected={:?} lines={:?}",
             tr.status, tr.detected_lang, tr.lines
         );
         assert_eq!(tr.status, LyricsTransformStatus::Ready);
@@ -3548,19 +4075,100 @@ mod tests {
         assert_eq!(tr.lines[2], "");
         assert!(!tr.lines[3].is_empty());
 
+        // Second unique translation call (uncached key!) should skip cooled-down providers
+        let en_lines_2 = svec(&[
+            "Running through the night with a beating heart",
+            "Waiting for the morning light to shine",
+        ]);
+        let t1 = Instant::now();
+        let tr2 = translator
+            .translate("live::en2", &en_lines_2, "es")
+            .unwrap();
+        let warm_ms = t1.elapsed().as_millis();
+        println!(
+            "[LIVE] TRANSLATE EN->ES (cooldown={warm_ms}ms): status={:?} detected={:?} lines={:?}",
+            tr2.status, tr2.detected_lang, tr2.lines
+        );
+        assert_eq!(tr2.status, LyricsTransformStatus::Ready);
+        assert_eq!(tr2.lines.len(), en_lines_2.len());
+
+        // Long Japanese block with dense literary Kanji (50+ lines)
         let ja_lines = svec(&[
             "新時代はこの未来だ",
             "世界中の全部変えてしまえば",
-            "•••",
             "夢を見たいのなら今すぐ",
+            "永遠の黎明に響く希望の旋律",
+            "孤高の月に誓った揺るぎない約束",
+            "静寂の淵で燃え上がる蒼い炎",
+            "記憶の残響が胸の奥を貫く",
+            "境界線を越えて蒼穹へ羽ばたく",
+            "刹那の閃光が闇を切り裂いてゆく",
+            "悠久の時を刻む星々の軌跡",
+            "•••",
+            "漆黒の空に浮かぶ幾千の灯火",
+            "儚い願いを抱いて歩き出す",
+            "運命の歯車が静かに回り始めた",
+            "心の奥底に眠る真実の光",
+            "揺れる水面に映る幻の面影",
+            "遠い記憶の彼方から呼ぶ声",
+            "嵐を越えた先に待つ暁の空",
+            "言葉にできない想いが溢れ出す",
+            "銀色の風が頬を撫でて通り過ぎる",
+            "凍てつく大地に芽吹く小さな命",
+            "•••",
+            "迷いの霧を払い進むべき道へ",
+            "傷跡さえも誇りに変えてゆける",
+            "終わらない物語の扉を開いて",
+            "琥珀色の夕暮れが街を染めていく",
+            "交錯する視線と高鳴る鼓動",
+            "失われた時を取り戻すために",
+            "蒼い海に溶けていく夏の残像",
+            "黄金色の稲穂が風に揺れていた",
+            "深い森の中で見つけた古い地図",
+            "夜明け前の静けさに耳を澄ます",
+            "•••",
+            "流星の尾が夜空に描く希望",
+            "誰にも奪えない自由な翼で",
+            "繰り返す季節の中で変わる景色",
+            "優しい雨が乾いた心を潤す",
+            "燃えるような夕陽に手を伸ばした",
+            "透明な涙が頬を伝って落ちた",
+            "見えない糸で結ばれた二つの影",
+            "約束の場所で再び出会える日まで",
+            "響き渡る鐘の音が朝を告げる",
+            "未来を信じて踏み出す一歩",
+            "•••",
+            "果てしない地平線の向こう側へ",
+            "幾重にも重なる想いを乗せて",
+            "奇跡を待つのではなく創り出す",
+            "嵐の夜にも消えない灯り",
+            "夢の続きを今ここから描こう",
+            "新たな時代が幕を開ける",
         ]);
-        let rom = translator.romanize("live::ja", &ja_lines).unwrap();
+
+        let t2 = Instant::now();
+        let (rom, rom_logs) = capture_logs(|| translator.romanize("live::ja_long", &ja_lines));
+        let rom = rom.unwrap();
+        let rom_ms = t2.elapsed().as_millis();
+        for (lvl, msg) in &rom_logs {
+            println!("[LIVE-LOG {lvl:?}] {msg}");
+        }
         println!(
-            "[LIVE] ROMANIZE JA KANJI: status={:?} detected={:?} lines={:?}",
-            rom.status, rom.detected_lang, rom.lines
+            "[LIVE] ROMANIZE JA LONG ({} lines, {rom_ms}ms): status={:?} detected={:?} sample={:?}",
+            ja_lines.len(),
+            rom.status,
+            rom.detected_lang,
+            rom.lines.iter().take(4).collect::<Vec<_>>()
         );
         assert_eq!(rom.status, LyricsTransformStatus::Ready);
         assert_eq!(rom.lines.len(), ja_lines.len());
+        let residual_count = rom
+            .lines
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| line_has_non_latin(line))
+            .count();
+        println!("[LIVE] ROMANIZE JA LONG residual_non_latin={residual_count}");
         for (i, line) in rom.lines.iter().enumerate() {
             assert!(
                 !line_has_non_latin(line),
@@ -3569,7 +4177,171 @@ mod tests {
         }
         assert!(rom.lines[0].to_ascii_lowercase().contains("jidai"));
         assert!(rom.lines[1].to_ascii_lowercase().contains("sekai"));
-        assert_eq!(rom.lines[2], "");
-        assert!(rom.lines[3].to_ascii_lowercase().contains("yume"));
+        assert_eq!(rom.lines[10], "");
+
+        // Test mixed ASCII digits + Japanese Kanji (the exact pattern that previously caused
+        // Bing `/ttranslatev3` to drop `inputTransliteration` on songs like Nandemonaiya)
+        let digit_lines = svec(&[
+            "叶えたい夢も 今日で100個できたよ",
+            "新時代はこの未来だ 第1章",
+            "100% 君のことが好きだよ",
+            "2026年の約束を忘れない",
+        ]);
+        let digit_rom = translator
+            .romanize("live::ja_digits", &digit_lines)
+            .unwrap();
+        println!(
+            "[LIVE] ROMANIZE JA DIGITS: status={:?} lines={:?}",
+            digit_rom.status, digit_rom.lines
+        );
+        assert_eq!(digit_rom.status, LyricsTransformStatus::Ready);
+        assert_eq!(digit_rom.lines.len(), digit_lines.len());
+        for (i, line) in digit_rom.lines.iter().enumerate() {
+            assert!(
+                !line_has_non_latin(line),
+                "residual non-Latin in digit line {i}: {line:?}"
+            );
+        }
+        assert!(digit_rom.lines[0].contains("100"));
+        assert!(digit_rom.lines[1].contains("1"));
+        assert!(digit_rom.lines[2].contains("100%"));
+        assert!(digit_rom.lines[3].contains("2026"));
+    }
+
+    #[cfg(feature = "http-client")]
+    #[test]
+    #[ignore = "live network probe fetching real Nandemonaiya lyrics and romanizing via LyricsTranslator"]
+    fn live_probe_nandemonaiya_real_lyrics() {
+        use crate::domain::{ProviderId, Track, TrackId};
+        use crate::providers::http_client::RustlsHttpClient;
+        use crate::providers::lyrics::lrclib::LrclibProvider;
+        use crate::providers::lyrics::LyricsProvider;
+        use std::time::Instant;
+
+        let http: Arc<dyn HttpClient> = Arc::new(RustlsHttpClient::new());
+        let lrclib = LrclibProvider::new(Arc::clone(&http));
+        let track = Track {
+            id: TrackId {
+                provider: ProviderId::YouTube,
+                external_id: "probe_nandemonaiya".to_string(),
+            },
+            title: "Nandemonaiya".to_string(),
+            artist: "RADWIMPS".to_string(),
+            album: Some("Your Name.".to_string()),
+            duration_ms: 344_000,
+            artwork_url: None,
+            explicit: false,
+        };
+        let (lyrics, source) = lrclib.fetch_lyrics(&track).expect("LRCLIB fetch failed");
+        let lines: Vec<String> = lyrics.into_iter().map(|l| l.text).collect();
+        println!(
+            "[LIVE] NANDEMONAIYA source={source:?} total_lines={}",
+            lines.len()
+        );
+        assert!(!lines.is_empty());
+
+        let translator = LyricsTranslator::new(Arc::clone(&http), None);
+        let t0 = Instant::now();
+        let (rom, logs) = capture_logs(|| translator.romanize("live::nandemonaiya", &lines));
+        let rom = rom.unwrap();
+        let elapsed_ms = t0.elapsed().as_millis();
+        for (lvl, msg) in &logs {
+            println!("[LIVE-LOG {lvl:?}] {msg}");
+        }
+        let residual: Vec<(usize, &str, &str)> = lines
+            .iter()
+            .zip(rom.lines.iter())
+            .enumerate()
+            .filter_map(|(i, (src, out))| {
+                if line_has_non_latin(out) {
+                    Some((i, src.as_str(), out.as_str()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        println!(
+            "[LIVE] NANDEMONAIYA ROMANIZE ({} lines, {elapsed_ms}ms): status={:?} detected={:?} residual={}",
+            lines.len(),
+            rom.status,
+            rom.detected_lang,
+            residual.len()
+        );
+        for (i, (src, out)) in lines.iter().zip(rom.lines.iter()).enumerate() {
+            if src.contains("100") || line_has_non_latin(out) {
+                println!("  [{i:02}] SRC={src:?} -> OUT={out:?}");
+            }
+        }
+        assert_eq!(rom.status, LyricsTransformStatus::Ready);
+        assert_eq!(rom.lines.len(), lines.len());
+        assert!(
+            residual.is_empty(),
+            "residual non-Latin lines: {residual:?}"
+        );
+    }
+
+    #[test]
+    fn normalizes_ascii_digits_in_cjk_lines_for_bing_romanization() {
+        assert_eq!(
+            normalize_bing_romanize_line("叶えたい夢も 今日で100個できたよ"),
+            "叶えたい夢も 今日で１００個できたよ"
+        );
+        assert_eq!(
+            normalize_bing_romanize_line("新時代はこの未来だ 第1章"),
+            "新時代はこの未来だ 第１章"
+        );
+        // Non-CJK lines remain untouched
+        assert_eq!(normalize_bing_romanize_line("Track 100"), "Track 100");
+        // Restoring full-width digits back to ASCII
+        assert_eq!(
+            restore_ascii_digits("Kanaetai yume mo kyou de １００ ko dekita yo"),
+            "Kanaetai yume mo kyou de 100 ko dekita yo"
+        );
+        assert_eq!(
+            restore_ascii_digits("Kanaetai yume mo kyou de 100 ko dekita yo"),
+            "Kanaetai yume mo kyou de 100 ko dekita yo"
+        );
+
+        // Verify Bing POST body sends full-width digits while output returns ASCII digits
+        let bing_html =
+            r#"<html>IG:"IG_D";var params_AbusePreventionHelper = [1900,"tok_d",3600000];</html>"#;
+        let cooldowns = Arc::new(ProviderCooldowns::new(600_000));
+        cooldowns.trip(TranslateProvider::Unison, 10_000, None);
+        cooldowns.trip(TranslateProvider::GoogleGtx, 10_000, None);
+        cooldowns.trip(TranslateProvider::GoogleClients5, 10_000, None);
+
+        let http = Arc::new(MockHttp::new(vec![
+            ok_json(bing_html.to_string()),
+            ok_json(
+                r#"[{"translations":[{"text":"100 dreams","to":"en"}],"detectedLanguage":{"language":"ja"}},{"inputTransliteration":"Kanaetai yume mo kyou de １００ ko dekita yo","script":"Latn"}]"#
+                    .to_string(),
+            ),
+        ]));
+        let tr = LyricsTranslator::with_all_endpoints(
+            http.clone(),
+            None,
+            UNISON_TRANSLATE_URL,
+            GOOGLE_TRANSLATE_GTX_URL,
+            GOOGLE_TRANSLATE_CLIENTS5_URL,
+            BING_TRANSLATOR_PAGE_URL,
+            BING_TRANSLATE_V3_URL,
+            MYMEMORY_TRANSLATE_URL,
+            Arc::new(|| 10_000),
+        )
+        .with_cooldowns(cooldowns);
+
+        let res = tr
+            .romanize("ja::digits", &svec(&["叶えたい夢も 今日で100個できたよ"]))
+            .unwrap();
+        assert_eq!(res.status, LyricsTransformStatus::Ready);
+        assert_eq!(
+            res.lines,
+            svec(&["Kanaetai yume mo kyou de 100 ko dekita yo"])
+        );
+
+        let reqs = http.requests.lock().unwrap();
+        let body = reqs[1].body.as_deref().unwrap_or("");
+        assert!(body.contains(&percent_encode("１００")));
+        assert!(!body.contains("=100") && !body.contains("%20100"));
     }
 }
