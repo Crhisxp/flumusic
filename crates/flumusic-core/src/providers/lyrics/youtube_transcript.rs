@@ -554,4 +554,212 @@ mod tests {
         assert_eq!(res.kind, LyricsKind::Synced);
         assert_eq!(res.lines[0].text, "ASR line");
     }
+
+    #[test]
+    fn covers_fetch_lyrics_http_errors_caption_selection_and_parser_edge_cases() {
+        let player_ok = serde_json::json!({
+            "captions": {
+                "playerCaptionsTracklistRenderer": {
+                    "captionTracks": [
+                        { "baseUrl": "   " },
+                        { "baseUrl": "https://www.youtube.com/api/timedtext?v=dQw4w9WgXcQ&tlang=es" },
+                        { "baseUrl": "https://www.youtube.com/api/timedtext" }
+                    ]
+                }
+            }
+        })
+        .to_string();
+        let player_fmt_present = serde_json::json!({
+            "captions": {
+                "playerCaptionsTracklistRenderer": {
+                    "captionTracks": [
+                        { "baseUrl": "https://www.youtube.com/api/timedtext?v=dQw4w9WgXcQ&fmt=json3" }
+                    ]
+                }
+            }
+        })
+        .to_string();
+        let player_empty_tracks = serde_json::json!({
+            "captions": {
+                "playerCaptionsTracklistRenderer": {
+                    "captionTracks": []
+                }
+            }
+        })
+        .to_string();
+        let json3_ok = serde_json::json!({
+            "events": [
+                { "segs": [{ "utf8": "Missing timestamp" }] },
+                { "tStartMs": 1000, "dDurationMs": 1000, "segs": [{ "utf8": "   " }] },
+                { "tStartMs": 2000, "dDurationMs": 1000, "segs": [{ "utf8": "... !!!" }] },
+                { "tStartMs": 5000, "dDurationMs": 2000, "segs": [{ "utf8": "Valid line" }] },
+                { "tStartMs": 5000, "dDurationMs": 2000, "segs": [{ "utf8": "Valid line" }] }
+            ]
+        })
+        .to_string();
+        let json3_empty = serde_json::json!({ "events": [] }).to_string();
+
+        let http = Arc::new(MockHttp::new(vec![
+            // 1. fetch_lyrics success (and base_url without `?` -> `?fmt=json3`)
+            Ok(HttpResponse {
+                status: 200,
+                headers: Vec::new(),
+                body: player_ok.clone(),
+            }),
+            Ok(HttpResponse {
+                status: 200,
+                headers: Vec::new(),
+                body: json3_ok,
+            }),
+            // 2. fetch_lyrics empty -> LyricsUnavailable
+            Ok(HttpResponse {
+                status: 404,
+                headers: Vec::new(),
+                body: String::new(),
+            }),
+            // 3. /player 429 -> RateLimited
+            Ok(HttpResponse {
+                status: 429,
+                headers: vec![("Retry-After".to_string(), "3".to_string())],
+                body: String::new(),
+            }),
+            // 4. /player 503 -> NetworkUnavailable
+            Ok(HttpResponse {
+                status: 503,
+                headers: Vec::new(),
+                body: String::new(),
+            }),
+            // 5. /player 418 -> empty payload
+            Ok(HttpResponse {
+                status: 418,
+                headers: Vec::new(),
+                body: String::new(),
+            }),
+            // 6. /player 200 with empty captionTracks -> empty payload
+            Ok(HttpResponse {
+                status: 200,
+                headers: Vec::new(),
+                body: player_empty_tracks,
+            }),
+            // 7. timedtext 429 -> RateLimited (with fmt= already present)
+            Ok(HttpResponse {
+                status: 200,
+                headers: Vec::new(),
+                body: player_fmt_present.clone(),
+            }),
+            Ok(HttpResponse {
+                status: 429,
+                headers: Vec::new(),
+                body: String::new(),
+            }),
+            // 8. timedtext 404 -> empty payload
+            Ok(HttpResponse {
+                status: 200,
+                headers: Vec::new(),
+                body: player_fmt_present.clone(),
+            }),
+            Ok(HttpResponse {
+                status: 404,
+                headers: Vec::new(),
+                body: String::new(),
+            }),
+            // 9. timedtext 502 -> NetworkUnavailable
+            Ok(HttpResponse {
+                status: 200,
+                headers: Vec::new(),
+                body: player_fmt_present.clone(),
+            }),
+            Ok(HttpResponse {
+                status: 502,
+                headers: Vec::new(),
+                body: String::new(),
+            }),
+            // 10. timedtext 418 -> empty payload
+            Ok(HttpResponse {
+                status: 200,
+                headers: Vec::new(),
+                body: player_fmt_present.clone(),
+            }),
+            Ok(HttpResponse {
+                status: 418,
+                headers: Vec::new(),
+                body: String::new(),
+            }),
+            // 11. timedtext 200 empty events -> empty payload
+            Ok(HttpResponse {
+                status: 200,
+                headers: Vec::new(),
+                body: player_ok,
+            }),
+            Ok(HttpResponse {
+                status: 200,
+                headers: Vec::new(),
+                body: json3_empty,
+            }),
+        ]));
+
+        let provider = YouTubeTranscriptProvider::new(http.clone());
+        let track = yt_track();
+
+        let (lines, source) = provider.fetch_lyrics(&track).unwrap();
+        assert_eq!(source, LyricsSource::Embedded);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].text, "Valid line");
+
+        assert!(matches!(
+            provider.fetch_lyrics(&track),
+            Err(PlaybackError::LyricsUnavailable { .. })
+        ));
+        assert!(matches!(
+            provider.fetch_lyrics_payload(&track),
+            Err(PlaybackError::RateLimited {
+                retry_after_ms: Some(3_000),
+                ..
+            })
+        ));
+        assert!(matches!(
+            provider.fetch_lyrics_payload(&track),
+            Err(PlaybackError::NetworkUnavailable { .. })
+        ));
+        assert_eq!(
+            provider.fetch_lyrics_payload(&track).unwrap().kind,
+            LyricsKind::None
+        );
+        assert_eq!(
+            provider.fetch_lyrics_payload(&track).unwrap().kind,
+            LyricsKind::None
+        );
+        assert!(matches!(
+            provider.fetch_lyrics_payload(&track),
+            Err(PlaybackError::RateLimited { .. })
+        ));
+        assert_eq!(
+            provider.fetch_lyrics_payload(&track).unwrap().kind,
+            LyricsKind::None
+        );
+        assert!(matches!(
+            provider.fetch_lyrics_payload(&track),
+            Err(PlaybackError::NetworkUnavailable { .. })
+        ));
+        assert_eq!(
+            provider.fetch_lyrics_payload(&track).unwrap().kind,
+            LyricsKind::None
+        );
+        assert_eq!(
+            provider.fetch_lyrics_payload(&track).unwrap().kind,
+            LyricsKind::None
+        );
+
+        assert!(parse_json3_transcript("not-valid-json").is_empty());
+
+        let reqs = http.requests.lock().unwrap();
+        assert_eq!(
+            reqs[1].url,
+            "https://www.youtube.com/api/timedtext?fmt=json3"
+        );
+        assert_eq!(
+            reqs[8].url,
+            "https://www.youtube.com/api/timedtext?v=dQw4w9WgXcQ&fmt=json3"
+        );
+    }
 }

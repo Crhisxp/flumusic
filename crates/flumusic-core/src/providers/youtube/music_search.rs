@@ -3234,6 +3234,142 @@ mod tests {
         );
     }
 
+    #[test]
+    fn covers_lookup_cached_search_lru_eviction_auth_and_parallel_fallbacks() {
+        let song_json = |id: &str| {
+            format!(
+                r#"{{
+                    "contents": {{
+                        "musicShelfRenderer": {{
+                            "title": {{"simpleText": "Songs"}},
+                            "contents": [{{
+                                "musicResponsiveListItemRenderer": {{
+                                    "playlistItemData": {{"videoId": "{id}"}},
+                                    "overlay": {{
+                                        "musicItemThumbnailOverlayRenderer": {{
+                                            "content": {{
+                                                "musicPlayButtonRenderer": {{
+                                                    "playNavigationEndpoint": {{
+                                                        "watchEndpoint": {{
+                                                            "videoId": "{id}",
+                                                            "watchEndpointMusicSupportedConfigs": {{
+                                                                "watchEndpointMusicConfig": {{
+                                                                    "musicVideoType": "MUSIC_VIDEO_TYPE_ATV"
+                                                                }}
+                                                            }}
+                                                        }}
+                                                    }}
+                                                }}
+                                            }}
+                                        }}
+                                    }},
+                                    "flexColumns": [
+                                        {{"musicResponsiveListItemFlexColumnRenderer": {{"text": {{"simpleText": "Track {id}"}}}}}},
+                                        {{"musicResponsiveListItemFlexColumnRenderer": {{"text": {{"simpleText": "Song • Artist • Album • 3:00"}}}}}}
+                                    ],
+                                    "thumbnail": {{"musicThumbnailRenderer": {{"thumbnail": {{"thumbnails": [{{"url": "https://lh3.googleusercontent.com/{id}=w120-h120-l90-rj"}}]}}}}}}
+                                }}
+                            }}]
+                        }}
+                    }}
+                }}"#
+            )
+        };
+
+        let mut responses = Vec::new();
+        // 1. Auth search + warm lookup_cached_search
+        responses.push(ok_json(&song_json("auth-1")));
+        // 2. Fill cache beyond MAX_MUSIC_SEARCH_CACHE_ENTRIES to exercise LRU eviction
+        for idx in 0..=MAX_MUSIC_SEARCH_CACHE_ENTRIES {
+            responses.push(ok_json(&song_json(&format!("lru-{idx}"))));
+        }
+        // 3. Parallel All where both All & Songs return empty -> fallback
+        responses.push(ok_json("{}"));
+        responses.push(ok_json("{}"));
+        // 4. Parallel All where All returns 503 & Songs returns 429 -> RateLimited
+        responses.push(status_response(503));
+        responses.push(status_response(429));
+
+        let http = Arc::new(MockHttpClient::with_responses(responses));
+        let audio = Arc::new(StubAudioSource::with_result(Ok(SearchResult {
+            tracks: vec![Track {
+                id: TrackId {
+                    provider: ProviderId::YouTube,
+                    external_id: "fb-all-1".to_string(),
+                },
+                title: "Fallback Song".to_string(),
+                artist: "Fallback Artist".to_string(),
+                album: Some("Album".to_string()),
+                duration_ms: 180_000,
+                artwork_url: None,
+                explicit: false,
+            }],
+            albums: Vec::new(),
+            artists: Vec::new(),
+        })));
+
+        let resolver = MusicSearchResolver::new(http.clone(), audio).with_locale("es", "PE");
+
+        // Empty query returns None from lookup_cached_search
+        assert!(resolver
+            .lookup_cached_search("   ", MusicSearchFilter::Songs, None)
+            .is_none());
+        assert!(resolver
+            .lookup_cached_search("miss", MusicSearchFilter::Songs, None)
+            .is_none());
+
+        let auth = YouTubeAuthSession::parse("SAPISID=test_sapisid; SID=test_sid")
+            .expect("valid auth session");
+        let auth_res = resolver
+            .search_music_with_auth("auth query", MusicSearchFilter::Songs, Some(&auth))
+            .unwrap();
+        assert_eq!(auth_res.songs.len(), 1);
+        let warm = resolver
+            .lookup_cached_search("auth query", MusicSearchFilter::Songs, Some(&auth))
+            .expect("warm cache hit");
+        assert_eq!(warm.songs[0].id.external_id, "auth-1");
+        // Second search_music_with_auth hits internal cache directly
+        let warm2 = resolver
+            .search_music_with_auth("auth query", MusicSearchFilter::Songs, Some(&auth))
+            .unwrap();
+        assert_eq!(warm2.songs[0].id.external_id, "auth-1");
+
+        // Trigger LRU eviction across MAX_MUSIC_SEARCH_CACHE_ENTRIES + 1 unique queries
+        for idx in 0..=MAX_MUSIC_SEARCH_CACHE_ENTRIES {
+            let res = resolver
+                .search_music(&format!("q-{idx}"), MusicSearchFilter::Songs)
+                .unwrap();
+            assert_eq!(res.songs.len(), 1);
+        }
+
+        // set_locale clears/rotates cache key and normalizes "ZZ" -> "US"
+        resolver.set_locale("en", "ZZ");
+        let fb = resolver
+            .search_music("empty all", MusicSearchFilter::All)
+            .unwrap();
+        assert_eq!(fb.songs.len(), 1);
+        assert_eq!(fb.songs[0].id.external_id, "fb-all-1");
+
+        assert!(matches!(
+            resolver.search_music("rate limited all", MusicSearchFilter::All),
+            Err(PlaybackError::RateLimited { .. })
+        ));
+
+        // TTL=0 disables lookup_cached_search
+        let mut no_cache = MusicSearchResolver::new(
+            Arc::new(MockHttpClient::with_responses(Vec::new())),
+            Arc::new(StubAudioSource::with_result(Ok(SearchResult {
+                tracks: Vec::new(),
+                albums: Vec::new(),
+                artists: Vec::new(),
+            }))),
+        );
+        no_cache.cache_ttl_ms = 0;
+        assert!(no_cache
+            .lookup_cached_search("anything", MusicSearchFilter::Songs, None)
+            .is_none());
+    }
+
     #[cfg(feature = "http-client")]
     #[test]
     #[ignore = "live network probe against real YouTube Music InnerTube /search"]

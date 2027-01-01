@@ -666,4 +666,131 @@ mod tests {
         // Pure Hanzi without kana/hangul/cyrillic/greek has zero local transliteration.
         assert!(romanize_lines_local(&["新時代".to_string()]).is_none());
     }
+
+    #[test]
+    fn covers_all_kana_hangul_cyrillic_greek_tables_and_edge_cases() {
+        // Every kana digraph in `kana_digraph_romaji`
+        let all_digraphs = [
+            ("きゃ", "kya"),
+            ("きゅ", "kyu"),
+            ("きょ", "kyo"),
+            ("ぎゃ", "gya"),
+            ("ぎゅ", "gyu"),
+            ("ぎょ", "gyo"),
+            ("しゃ", "sha"),
+            ("しゅ", "shu"),
+            ("しょ", "sho"),
+            ("しぇ", "she"),
+            ("じゃ", "ja"),
+            ("じゅ", "ju"),
+            ("じょ", "jo"),
+            ("じぇ", "je"),
+            ("ちゃ", "cha"),
+            ("ちゅ", "chu"),
+            ("ちょ", "cho"),
+            ("ちぇ", "che"),
+            ("ぢゃ", "ja"),
+            ("ぢゅ", "ju"),
+            ("ぢょ", "jo"),
+            ("にゃ", "nya"),
+            ("にゅ", "nyu"),
+            ("にょ", "nyo"),
+            ("ひゃ", "hya"),
+            ("ひゅ", "hyu"),
+            ("ひょ", "hyo"),
+            ("びゃ", "bya"),
+            ("びゅ", "byu"),
+            ("びょ", "byo"),
+            ("ぴゃ", "pya"),
+            ("ぴゅ", "pyu"),
+            ("ぴょ", "pyo"),
+            ("みゃ", "mya"),
+            ("みゅ", "myu"),
+            ("みょ", "myo"),
+            ("りゃ", "rya"),
+            ("りゅ", "ryu"),
+            ("りょ", "ryo"),
+            ("ふぁ", "fa"),
+            ("ふぃ", "fi"),
+            ("ふぇ", "fe"),
+            ("ふぉ", "fo"),
+            ("ふゅ", "fyu"),
+            ("てぃ", "ti"),
+            ("てゅ", "tyu"),
+            ("でぃ", "di"),
+            ("でゅ", "dyu"),
+            ("とぅ", "tu"),
+            ("どぅ", "du"),
+            ("うぃ", "wi"),
+            ("うぇ", "we"),
+            ("うぉ", "wo"),
+            ("つぁ", "tsa"),
+            ("つぃ", "tsi"),
+            ("つぇ", "tse"),
+            ("つぉ", "tso"),
+            ("ゔぁ", "va"),
+            ("ゔぃ", "vi"),
+            ("ゔぇ", "ve"),
+            ("ゔぉ", "vo"),
+            ("ゔゅ", "vyu"),
+        ];
+        for (kana, expected) in all_digraphs {
+            assert_eq!(romanize_line_local(kana), expected, "digraph {kana}");
+        }
+
+        // Every single kana in `kana_single_romaji` + edge cases (chōonpu without vowel,
+        // sokuon before vowel/EOF, nasal before y/consonant/EOF)
+        let all_single_kana = concat!(
+            "あいうえおぁぃぅぇぉかきくけこゕゖがぎぐげご",
+            "さしすせそざじずぜぞたちつてとだぢづでど",
+            "なにぬねのはひふへほばびぶべぼぱぴぷぺぽ",
+            "まみむめもやゆよゃゅょらりるれろわゎゐゑをんゔ"
+        );
+        let rom_kana = romanize_line_local(all_single_kana);
+        assert!(rom_kana.is_ascii() && rom_kana.starts_with("aiueo"));
+        assert_eq!(romanize_line_local("ー"), "");
+        assert_eq!(romanize_line_local("っあ"), "a");
+        assert_eq!(romanize_line_local("っ"), "");
+        assert_eq!(romanize_line_local("んや"), "n'ya");
+        assert_eq!(romanize_line_local("んか"), "nka");
+        assert_eq!(romanize_line_local("ん"), "n");
+
+        // Every Hangul compatibility jamo
+        let all_jamo =
+            "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎㅏㅐㅑㅒㅓㅔㅕㅖㅗㅘㅙㅚㅛㅜㅝㅞㅟㅠㅡㅢㅣ";
+        let rom_jamo = romanize_line_local(all_jamo);
+        assert!(rom_jamo.is_ascii() && rom_jamo.starts_with("gkkndtt"));
+
+        // Every Cyrillic character (upper & lower + Ukrainian)
+        let all_cyrillic = concat!(
+            "АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯЄІЇҐ",
+            "абвгдеёжзийклмнопрстуфхцчшщъыьэюяєіїґ"
+        );
+        let rom_cyr = romanize_line_local(all_cyrillic);
+        assert!(rom_cyr.is_ascii() && rom_cyr.contains("Shch") && rom_cyr.contains("shch"));
+
+        // Every Greek character (upper & lower + accented + final sigma)
+        let all_greek = concat!(
+            "ΑΆΒΓΔΕΈΖΗΉΘΙΊΪΚΛΜΝΞΟΌΠΡΣΤΥΎΫΦΧΨΩΏ",
+            "αάβγδεέζηήθιίϊΐκλμνξοόπρσςτυύϋΰφχψωώ"
+        );
+        let rom_grk = romanize_line_local(all_greek);
+        assert!(rom_grk.is_ascii() && rom_grk.contains("Th") && rom_grk.contains("ps"));
+
+        // `romanize_lines_local` language detection for Cyrillic, Greek, Hangul jamo,
+        // plus skipping Latin-only lines in mixed songs.
+        let cyr_out = romanize_lines_local(&["Hello world".to_string(), "Привет мир".to_string()])
+            .expect("cyrillic lines");
+        assert!(cyr_out.is_complete);
+        assert_eq!(cyr_out.detected_lang.as_deref(), Some("ru"));
+        assert_eq!(cyr_out.lines, vec![String::new(), "Privet mir".to_string()]);
+
+        let grk_out = romanize_lines_local(&["Καλημέρα".to_string()]).expect("greek lines");
+        assert!(grk_out.is_complete);
+        assert_eq!(grk_out.detected_lang.as_deref(), Some("el"));
+
+        let jamo_out = romanize_lines_local(&["ㅋㅋㅋ".to_string()]).expect("jamo lines");
+        assert!(jamo_out.is_complete);
+        assert_eq!(jamo_out.detected_lang.as_deref(), Some("ko"));
+    }
 }

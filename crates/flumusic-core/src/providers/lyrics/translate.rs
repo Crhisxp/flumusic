@@ -2966,6 +2966,561 @@ mod tests {
         assert!(reqs[9].url.contains("api.mymemory.translated.net/get"));
     }
 
+    #[test]
+    fn covers_bing_session_errors_expiry_retry_split_and_romanize_rescue() {
+        // Script detection & Bing language code helpers
+        assert_eq!(
+            detect_script_source_lang(&svec(&["שלום"]), false),
+            Some("iw")
+        );
+        assert_eq!(
+            detect_script_source_lang(&svec(&["नमस्ते"]), false),
+            Some("hi")
+        );
+        assert_eq!(
+            detect_script_source_lang(&svec(&["สวัสดี"]), false),
+            Some("th")
+        );
+        assert_eq!(
+            detect_script_source_lang(&svec(&["Привет"]), false),
+            Some("ru")
+        );
+        assert_eq!(
+            detect_script_source_lang(&svec(&["Αθήνα"]), false),
+            Some("el")
+        );
+        assert_eq!(
+            detect_script_source_lang(&svec(&["مرحبا"]), false),
+            Some("ar")
+        );
+        assert_eq!(
+            detect_script_source_lang(&svec(&["世界"]), false),
+            Some("zh-CN")
+        );
+        assert_eq!(
+            detect_script_source_lang(&svec(&["世界"]), true),
+            Some("ja")
+        );
+        assert_eq!(detect_script_source_lang(&svec(&["Hello"]), false), None);
+
+        assert_eq!(bing_lang_from_script(Some("zh-CN")), "zh-Hans");
+        assert_eq!(bing_lang_from_script(Some("iw")), "he");
+        assert_eq!(bing_lang_from_script(Some("ja")), "ja");
+        assert_eq!(bing_lang_from_script(None), "auto-detect");
+        assert_eq!(bing_target_lang("zh-CN"), "zh-Hans");
+        assert_eq!(bing_target_lang("zh-TW"), "zh-Hant");
+        assert_eq!(bing_target_lang("iw"), "he");
+        assert_eq!(bing_target_lang("es"), "es");
+
+        // `parse_bing_v3_response` edge cases
+        assert!(matches!(
+            parse_bing_v3_response(
+                "not-json",
+                1,
+                LyricsTransformMode::Translate,
+                "auto-detect",
+                "es"
+            ),
+            BingParseOutcome::Malformed("invalid_json")
+        ));
+        assert!(matches!(
+            parse_bing_v3_response(
+                r#"{"statusCode":205}"#,
+                1,
+                LyricsTransformMode::Translate,
+                "auto-detect",
+                "es"
+            ),
+            BingParseOutcome::SessionExpired
+        ));
+        assert!(matches!(
+            parse_bing_v3_response(
+                r#"{"statusCode":500}"#,
+                1,
+                LyricsTransformMode::Translate,
+                "auto-detect",
+                "es"
+            ),
+            BingParseOutcome::Malformed("error_object")
+        ));
+        assert!(matches!(
+            parse_bing_v3_response(
+                "123",
+                1,
+                LyricsTransformMode::Translate,
+                "auto-detect",
+                "es"
+            ),
+            BingParseOutcome::Malformed("missing_root_array")
+        ));
+        assert!(matches!(
+            parse_bing_v3_response("[]", 1, LyricsTransformMode::Translate, "auto-detect", "es"),
+            BingParseOutcome::Malformed("empty_root_array")
+        ));
+        assert!(matches!(
+            parse_bing_v3_response(
+                "[{}]",
+                1,
+                LyricsTransformMode::Translate,
+                "auto-detect",
+                "es"
+            ),
+            BingParseOutcome::Malformed("missing_output_field")
+        ));
+        assert!(matches!(
+            parse_bing_v3_response(
+                r#"[{"translations":[{"text":"Hola","to":"es"}],"detectedLanguage":{"language":"es"}}]"#,
+                1,
+                LyricsTransformMode::Translate,
+                "auto-detect",
+                "es"
+            ),
+            BingParseOutcome::SameLanguage { .. }
+        ));
+        assert!(matches!(
+            parse_bing_v3_response(
+                r#"[{"translations":[{"text":"A\nB\nC","to":"es"}],"detectedLanguage":{"language":"en"}}]"#,
+                2,
+                LyricsTransformMode::Translate,
+                "auto-detect",
+                "es"
+            ),
+            BingParseOutcome::CountMismatch { got: 3 }
+        ));
+        assert!(matches!(
+            parse_bing_v3_response(
+                r#"[{"translations":[{"text":"Hola","to":"es"}]}]"#,
+                1,
+                LyricsTransformMode::Translate,
+                "en",
+                "es"
+            ),
+            BingParseOutcome::Ready {
+                detected_lang: Some(ref lang),
+                ..
+            } if lang == "en"
+        ));
+        assert!(parse_bing_translator_session("no-ig-here").is_none());
+        assert!(parse_bing_translator_session(r#"IG:"ABC";no-params"#).is_none());
+        assert!(parse_bing_translator_session(
+            r#"IG:"";params_AbusePreventionHelper = [123,"tok"]"#
+        )
+        .is_none());
+        assert!(parse_bing_translator_session(
+            r#"IG:"ABC";params_AbusePreventionHelper = [abc,"tok"]"#
+        )
+        .is_none());
+        assert!(parse_bing_translator_session(
+            r#"IG:"ABC";params_AbusePreventionHelper = [123,""]"#
+        )
+        .is_none());
+
+        let bing_html =
+            r#"<html>IG:"IG1";var params_AbusePreventionHelper = [1700,"tok1",3600000];</html>"#;
+        let bing_html2 =
+            r#"<html>IG:"IG2";var params_AbusePreventionHelper = [1701,"tok2",3600000];</html>"#;
+        let net_err = || {
+            Err(PlaybackError::NetworkUnavailable {
+                detail: "offline".to_string(),
+                recoverable: true,
+            })
+        };
+
+        let http = Arc::new(MockHttp::new(vec![
+            // acquire_bing_session: 500, transport error, missing token, valid HTML
+            status_resp(500),
+            net_err(),
+            ok_json("<html>no tokens</html>".to_string()),
+            ok_json(bing_html.to_string()),
+            // try_bing_chunk_with_sl: session expired -> refresh HTML -> success
+            ok_json(r#"{"statusCode":205}"#.to_string()),
+            ok_json(bing_html2.to_string()),
+            ok_json(
+                r#"[{"translations":[{"text":"Hola","to":"es"}],"detectedLanguage":{"language":"en"}}]"#
+                    .to_string(),
+            ),
+            // session expired twice -> Failed
+            ok_json(r#"{"statusCode":401}"#.to_string()),
+            ok_json(bing_html2.to_string()),
+            ok_json(r#"{"statusCode":401}"#.to_string()),
+            // Bing 429 -> RateLimited
+            status_resp(429),
+            // Bing transport error -> Failed
+            net_err(),
+            // Bing malformed JSON -> Failed
+            ok_json("bad-json".to_string()),
+            // Bing SameLanguage
+            ok_json(
+                r#"[{"translations":[{"text":"Hola","to":"es"}],"detectedLanguage":{"language":"es"}}]"#
+                    .to_string(),
+            ),
+            // Bing CountMismatch on 2 lines -> binary split into 1+1
+            ok_json(
+                r#"[{"translations":[{"text":"Solo una linea","to":"es"}],"detectedLanguage":{"language":"en"}}]"#
+                    .to_string(),
+            ),
+            ok_json(
+                r#"[{"translations":[{"text":"Uno","to":"es"}],"detectedLanguage":{"language":"en"}}]"#
+                    .to_string(),
+            ),
+            ok_json(
+                r#"[{"translations":[{"text":"Dos","to":"es"}],"detectedLanguage":{"language":"en"}}]"#
+                    .to_string(),
+            ),
+            // Bing Romanize residual kanji on line 2 -> single-line rescue succeeds
+            ok_json(
+                r#"[{"translations":[{"text":"A\nB","to":"en"}]},{"inputTransliteration":"Shin jidai\n世界","script":"Latn"}]"#
+                    .to_string(),
+            ),
+            ok_json(
+                r#"[{"translations":[{"text":"World","to":"en"}],"detectedLanguage":{"language":"ja"}},{"inputTransliteration":"Sekai","script":"Latn"}]"#
+                    .to_string(),
+            ),
+        ]));
+
+        let translator = LyricsTranslator::new(http, None);
+        assert!(translator.acquire_bing_session(true).is_none());
+        assert!(translator.acquire_bing_session(true).is_none());
+        assert!(translator.acquire_bing_session(true).is_none());
+        assert!(translator.acquire_bing_session(true).is_some());
+        // Cached reuse without extra HTTP call
+        assert!(translator.acquire_bing_session(false).is_some());
+
+        assert!(matches!(
+            translator.try_bing_chunk_with_rescue(&svec(&["Hello"]), 0, LyricsTransformMode::Translate, "es", false),
+            ChunkAttempt::Ready { ref lines, .. } if lines == &svec(&["Hola"])
+        ));
+        assert!(matches!(
+            translator.try_bing_chunk_with_rescue(
+                &svec(&["Hello"]),
+                0,
+                LyricsTransformMode::Translate,
+                "es",
+                false
+            ),
+            ChunkAttempt::Failed
+        ));
+        assert!(matches!(
+            translator.try_bing_chunk_with_rescue(
+                &svec(&["Hello"]),
+                0,
+                LyricsTransformMode::Translate,
+                "es",
+                false
+            ),
+            ChunkAttempt::RateLimited(_)
+        ));
+        assert!(matches!(
+            translator.try_bing_chunk_with_rescue(
+                &svec(&["Hello"]),
+                0,
+                LyricsTransformMode::Translate,
+                "es",
+                false
+            ),
+            ChunkAttempt::Failed
+        ));
+        assert!(matches!(
+            translator.try_bing_chunk_with_rescue(
+                &svec(&["Hello"]),
+                0,
+                LyricsTransformMode::Translate,
+                "es",
+                false
+            ),
+            ChunkAttempt::Failed
+        ));
+        assert!(matches!(
+            translator.try_bing_chunk_with_rescue(
+                &svec(&["Hola"]),
+                0,
+                LyricsTransformMode::Translate,
+                "es",
+                false
+            ),
+            ChunkAttempt::SameLanguage { .. }
+        ));
+        assert!(matches!(
+            translator.try_bing_chunk_with_rescue(&svec(&["One", "Two"]), 0, LyricsTransformMode::Translate, "es", false),
+            ChunkAttempt::Ready { ref lines, .. } if lines == &svec(&["Uno", "Dos"])
+        ));
+        assert!(matches!(
+            translator.try_bing_chunk_with_rescue(&svec(&["新時代", "世界"]), 0, LyricsTransformMode::Romanize, "en", true),
+            ChunkAttempt::Ready { ref lines, .. } if lines == &svec(&["Shin jidai", "Sekai"])
+        ));
+    }
+
+    #[test]
+    fn covers_mymemory_edge_cases_subchunk_merges_and_google_clients5_rescues() {
+        let net_err = || {
+            Err(PlaybackError::NetworkUnavailable {
+                detail: "offline".to_string(),
+                recoverable: true,
+            })
+        };
+
+        // `merge_subchunk_attempts` matrix
+        let sl = |l: &str| ChunkAttempt::SameLanguage {
+            detected_lang: Some(l.to_string()),
+        };
+        let ready = |xs: &[&str]| ChunkAttempt::Ready {
+            lines: svec(xs),
+            detected_lang: Some("en".to_string()),
+        };
+        assert!(matches!(
+            merge_subchunk_attempts(sl("es"), sl("es"), &svec(&["a"]), &svec(&["b"])),
+            ChunkAttempt::SameLanguage { .. }
+        ));
+        assert!(matches!(
+            merge_subchunk_attempts(ready(&["A"]), sl("es"), &svec(&["a"]), &svec(&["b"])),
+            ChunkAttempt::Ready { ref lines, .. } if lines == &svec(&["A", "b"])
+        ));
+        assert!(matches!(
+            merge_subchunk_attempts(sl("es"), ready(&["B"]), &svec(&["a"]), &svec(&["b"])),
+            ChunkAttempt::Ready { ref lines, .. } if lines == &svec(&["a", "B"])
+        ));
+        assert!(matches!(
+            merge_subchunk_attempts(
+                ChunkAttempt::RateLimited(PlaybackError::RateLimited {
+                    provider: ProviderId::YouTube,
+                    retry_after_ms: None,
+                    recoverable: true,
+                }),
+                ChunkAttempt::Failed,
+                &svec(&["a"]),
+                &svec(&["b"]),
+            ),
+            ChunkAttempt::RateLimited(_)
+        ));
+        assert!(matches!(
+            merge_subchunk_attempts(
+                ChunkAttempt::Failed,
+                ready(&["B"]),
+                &svec(&["a"]),
+                &svec(&["b"])
+            ),
+            ChunkAttempt::Failed
+        ));
+
+        // MyMemory edge cases
+        let long_a = "a".repeat(260);
+        let long_b = "b".repeat(260);
+        let http_mm = Arc::new(MockHttp::new(vec![
+            // Over 450 chars -> auto-split into 2 requests
+            ok_json(r#"{"responseData":{"translatedText":"uno","detectedLanguage":"en"},"responseStatus":200}"#.to_string()),
+            ok_json(r#"{"responseData":{"translatedText":"dos","detectedLanguage":"en"},"responseStatus":200}"#.to_string()),
+            // transport error, 429, 500, invalid json, quotaFinished, api_error, missing translatedText
+            net_err(),
+            status_resp(429),
+            status_resp(500),
+            ok_json("not-json".to_string()),
+            ok_json(r#"{"quotaFinished":true,"responseStatus":200}"#.to_string()),
+            ok_json(r#"{"responseStatus":403,"responseData":{"translatedText":"err"}}"#.to_string()),
+            ok_json(r#"{"responseStatus":200,"responseData":{}}"#.to_string()),
+            // SameLanguage
+            ok_json(r#"{"responseStatus":200,"responseData":{"translatedText":"Hola","detectedLanguage":"es"}}"#.to_string()),
+            // CountMismatch on 2 lines -> binary split
+            ok_json(r#"{"responseStatus":200,"responseData":{"translatedText":"Solo uno","detectedLanguage":"en"}}"#.to_string()),
+            ok_json(r#"{"responseStatus":200,"responseData":{"translatedText":"Uno","detectedLanguage":"en"}}"#.to_string()),
+            ok_json(r#"{"responseStatus":200,"responseData":{"translatedText":"Dos","detectedLanguage":"en"}}"#.to_string()),
+        ]));
+        let tr_mm = LyricsTranslator::new(http_mm, None);
+        assert!(matches!(
+            tr_mm.try_mymemory_chunk(&[long_a, long_b], 0, "es"),
+            ChunkAttempt::Ready { ref lines, .. } if lines == &svec(&["uno", "dos"])
+        ));
+        assert!(matches!(
+            tr_mm.try_mymemory_chunk(&svec(&["x"]), 0, "es"),
+            ChunkAttempt::Failed
+        ));
+        assert!(matches!(
+            tr_mm.try_mymemory_chunk(&svec(&["x"]), 0, "es"),
+            ChunkAttempt::RateLimited(_)
+        ));
+        assert!(matches!(
+            tr_mm.try_mymemory_chunk(&svec(&["x"]), 0, "es"),
+            ChunkAttempt::Failed
+        ));
+        assert!(matches!(
+            tr_mm.try_mymemory_chunk(&svec(&["x"]), 0, "es"),
+            ChunkAttempt::Failed
+        ));
+        assert!(matches!(
+            tr_mm.try_mymemory_chunk(&svec(&["x"]), 0, "es"),
+            ChunkAttempt::Failed
+        ));
+        assert!(matches!(
+            tr_mm.try_mymemory_chunk(&svec(&["x"]), 0, "es"),
+            ChunkAttempt::Failed
+        ));
+        assert!(matches!(
+            tr_mm.try_mymemory_chunk(&svec(&["x"]), 0, "es"),
+            ChunkAttempt::Failed
+        ));
+        assert!(matches!(
+            tr_mm.try_mymemory_chunk(&svec(&["Hola"]), 0, "es"),
+            ChunkAttempt::SameLanguage { .. }
+        ));
+        assert!(matches!(
+            tr_mm.try_mymemory_chunk(&svec(&["One", "Two"]), 0, "es"),
+            ChunkAttempt::Ready { ref lines, .. } if lines == &svec(&["Uno", "Dos"])
+        ));
+
+        // Empty / skippable-only lyrics return Unavailable; Latin-only Romanize returns AlreadyRomanized
+        let empty_only = svec(&["", "•••", "   "]);
+        let rom_empty = tr_mm.romanize("k::empty_rom", &empty_only).unwrap();
+        assert_eq!(rom_empty.status, LyricsTransformStatus::Unavailable);
+        let tr_empty = tr_mm.translate("k::empty_tr", &empty_only, "es").unwrap();
+        assert_eq!(tr_empty.status, LyricsTransformStatus::Unavailable);
+        let rom_latin = tr_mm
+            .romanize("k::latin_rom", &svec(&["Hello world"]))
+            .unwrap();
+        assert_eq!(rom_latin.status, LyricsTransformStatus::AlreadyRomanized);
+
+        // Unison errors (transport, 429, missing field, SameLanguage) + Google whole-chunk
+        // script_sl retry + single-line rescue + clients5 string-array response
+        let http_ug = Arc::new(MockHttp::new(vec![
+            // Unison transport, 429, missing field, SameLanguage
+            net_err(),
+            status_resp(429),
+            ok_json(r#"{"detectedLang":"en"}"#.to_string()),
+            ok_json(r#"{"translation":["Hola"],"detectedLang":"es"}"#.to_string()),
+            // Google gtx Romanize 2 lines: sl=auto leaves both kanji -> retry sl=ja fixes line 1 -> single-line rescue fixes line 2
+            ok_json(r#"[[[null,null,null,"新時代\n世界"]],null,"ja"]"#.to_string()),
+            ok_json(r#"[[[null,null,null,"Shin jidai\n世界"]],null,"ja"]"#.to_string()),
+            // rescue_single_romanize_line tries "ja" (still kanji) then "zh-CN" (clean!)
+            ok_json(r#"[[[null,null,null,"世界"]],null,"ja"]"#.to_string()),
+            ok_json(r#"[[[null,null,null,"Shijie"]],null,"zh-CN"]"#.to_string()),
+            // Google gtx transport error
+            net_err(),
+            // clients5 string-array response
+            ok_json(r#"["Hola","Mundo"]"#.to_string()),
+        ]));
+        let tr_ug = LyricsTranslator::new(http_ug, None);
+        assert!(matches!(
+            tr_ug.try_unison_chunk(&svec(&["Hi"]), 0, LyricsTransformMode::Translate, "es"),
+            ChunkAttempt::Failed
+        ));
+        assert!(matches!(
+            tr_ug.try_unison_chunk(&svec(&["Hi"]), 0, LyricsTransformMode::Translate, "es"),
+            ChunkAttempt::RateLimited(_)
+        ));
+        assert!(matches!(
+            tr_ug.try_unison_chunk(&svec(&["Hi"]), 0, LyricsTransformMode::Translate, "es"),
+            ChunkAttempt::Failed
+        ));
+        assert!(matches!(
+            tr_ug.try_unison_chunk(&svec(&["Hola"]), 0, LyricsTransformMode::Translate, "es"),
+            ChunkAttempt::SameLanguage { .. }
+        ));
+        assert!(matches!(
+            tr_ug.try_google_chunk_with_rescue(
+                GoogleEndpoint::Gtx,
+                &svec(&["新時代", "世界"]),
+                0,
+                LyricsTransformMode::Romanize,
+                "en",
+                true
+            ),
+            ChunkAttempt::Ready { ref lines, .. } if lines == &svec(&["Shin jidai", "Shijie"])
+        ));
+        assert!(matches!(
+            tr_ug.try_google_chunk_with_sl(
+                GoogleEndpoint::Gtx,
+                &svec(&["Hi"]),
+                0,
+                LyricsTransformMode::Translate,
+                "auto",
+                "es"
+            ),
+            ChunkAttempt::Failed
+        ));
+        assert!(matches!(
+            tr_ug.try_google_chunk_with_sl(
+                GoogleEndpoint::Clients5,
+                &svec(&["Hello", "World"]),
+                0,
+                LyricsTransformMode::Translate,
+                "auto",
+                "es"
+            ),
+            ChunkAttempt::Ready { ref lines, .. } if lines == &svec(&["Hola", "Mundo"])
+        ));
+        assert!(extract_google_text_and_lang(
+            &serde_json::json!(123),
+            LyricsTransformMode::Translate
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn covers_tier_cascade_residual_escalation_same_language_and_rate_limits() {
+        let bing_html =
+            r#"<html>IG:"IGX";var params_AbusePreventionHelper = [1705,"tokX",3600000];</html>"#;
+        let http = Arc::new(MockHttp::new(vec![
+            // Case 1 (Romanize residual escalation): Unison residual kanji -> gtx (auto + ja + zh-CN) residual -> clients5 (auto + ja + zh-CN) residual -> Bing init + clean romaji
+            ok_json(r#"{"romanization":["世界"],"detectedLang":"ja"}"#.to_string()),
+            ok_json(r#"[[[null,null,null,"世界"]],null,"ja"]"#.to_string()),
+            ok_json(r#"[[[null,null,null,"世界"]],null,"ja"]"#.to_string()),
+            ok_json(r#"[[[null,null,null,"世界"]],null,"zh-CN"]"#.to_string()),
+            ok_json(r#"[[[null,null,null,"世界"]],null,"ja"]"#.to_string()),
+            ok_json(r#"[[[null,null,null,"世界"]],null,"ja"]"#.to_string()),
+            ok_json(r#"[[[null,null,null,"世界"]],null,"zh-CN"]"#.to_string()),
+            ok_json(bing_html.to_string()),
+            ok_json(
+                r#"[{"translations":[{"text":"World","to":"en"}],"detectedLanguage":{"language":"ja"}},{"inputTransliteration":"Sekai","script":"Latn"}]"#
+                    .to_string(),
+            ),
+            // Case 2 (Translate clients5 SameLanguage): Unison 429 -> gtx 429 -> clients5 SameLanguage
+            status_resp(429),
+            status_resp(429),
+            ok_json(r#"[["Hola","es"]]"#.to_string()),
+            // Case 3 (Translate Bing SameLanguage): Unison 503 -> gtx 503 -> clients5 503 -> Bing SameLanguage (uses cached Bing session)
+            status_resp(503),
+            status_resp(503),
+            status_resp(503),
+            ok_json(
+                r#"[{"translations":[{"text":"Hola","to":"es"}],"detectedLanguage":{"language":"es"}}]"#
+                    .to_string(),
+            ),
+            // Case 4 (Translate MyMemory SameLanguage): Unison 503 -> gtx 503 -> clients5 503 -> Bing 429 -> MyMemory SameLanguage
+            status_resp(503),
+            status_resp(503),
+            status_resp(503),
+            status_resp(429),
+            ok_json(
+                r#"{"responseStatus":200,"responseData":{"translatedText":"Hola","detectedLanguage":"es"}}"#
+                    .to_string(),
+            ),
+            // Case 5 (Translate MyMemory 429): Unison 503 -> gtx 503 -> clients5 503 -> Bing 503 -> MyMemory 429
+            status_resp(503),
+            status_resp(503),
+            status_resp(503),
+            status_resp(503),
+            status_resp(429),
+        ]));
+
+        let tr = LyricsTranslator::new(http, None);
+
+        let rom = tr.romanize("esc::ja", &svec(&["世界"])).unwrap();
+        assert_eq!(rom.status, LyricsTransformStatus::Ready);
+        assert_eq!(rom.lines, svec(&["Sekai"]));
+
+        let same_c5 = tr.translate("same::c5", &svec(&["Hola"]), "es").unwrap();
+        assert_eq!(same_c5.status, LyricsTransformStatus::SameLanguage);
+
+        let same_bing = tr.translate("same::bing", &svec(&["Hola"]), "es").unwrap();
+        assert_eq!(same_bing.status, LyricsTransformStatus::SameLanguage);
+
+        let same_mm = tr.translate("same::mm", &svec(&["Hola"]), "es").unwrap();
+        assert_eq!(same_mm.status, LyricsTransformStatus::SameLanguage);
+
+        assert!(matches!(
+            tr.translate("rl::mm", &svec(&["Hello"]), "es"),
+            Err(PlaybackError::RateLimited { .. })
+        ));
+    }
+
     #[cfg(feature = "http-client")]
     #[test]
     #[ignore = "live network probe against real Unison, Google, Bing v3, and MyMemory"]
