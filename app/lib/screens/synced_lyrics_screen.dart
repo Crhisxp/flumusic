@@ -656,9 +656,11 @@ class SyncedLyricsScreen extends StatefulWidget {
     this.isTranslating = false,
     this.transformNotice,
     this.translationLangCode = '',
+    this.romanizationDisplayMode = LyricsRomanizationDisplayMode.stacked,
     this.onToggleRomanize,
     this.onToggleTranslate,
     this.onSelectTranslationLang,
+    this.onRomanizationDisplayModeChanged,
   });
 
   final FlumusicViewState state;
@@ -673,9 +675,12 @@ class SyncedLyricsScreen extends StatefulWidget {
   final bool isTranslating;
   final String? transformNotice;
   final String translationLangCode;
+  final LyricsRomanizationDisplayMode romanizationDisplayMode;
   final VoidCallback? onToggleRomanize;
   final VoidCallback? onToggleTranslate;
   final ValueChanged<String>? onSelectTranslationLang;
+  final ValueChanged<LyricsRomanizationDisplayMode>?
+      onRomanizationDisplayModeChanged;
   final BigInt? positionMs;
   final ValueListenable<int>? positionMsListenable;
   final PlaybackStatus playbackStatus;
@@ -1527,11 +1532,79 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
     );
   }
 
+  Future<void> _showRomanizationModeSheet(BuildContext context) {
+    return showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (BuildContext sheetContext) {
+        return ForceDarkContent(
+          child: SafeArea(
+            top: false,
+            child: Container(
+              margin: const EdgeInsets.all(FlumusicSpacing.sm),
+              padding: const EdgeInsets.symmetric(vertical: FlumusicSpacing.sm),
+              decoration: BoxDecoration(
+                color: FlumusicColors.surfaceContainer,
+                borderRadius: BorderRadius.circular(FlumusicRadius.xl),
+                border: Border.all(color: FlumusicColors.glassBorder),
+              ),
+              child: Material(
+                type: MaterialType.transparency,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    const Padding(
+                      padding: EdgeInsets.fromLTRB(
+                        FlumusicSpacing.md,
+                        FlumusicSpacing.xs,
+                        FlumusicSpacing.md,
+                        FlumusicSpacing.sm,
+                      ),
+                      child: Text(
+                        'Modo de romanización',
+                        style: FlumusicTypography.titleMd,
+                      ),
+                    ),
+                    for (final LyricsRomanizationDisplayMode mode
+                        in LyricsRomanizationDisplayMode.values)
+                      ListTile(
+                        key: ValueKey<String>(
+                          'lyrics_rom_mode_option_${mode.storageKey}',
+                        ),
+                        title: Text(
+                          mode.label,
+                          style: FlumusicTypography.bodyMd,
+                        ),
+                        trailing: widget.romanizationDisplayMode == mode
+                            ? const Icon(
+                                CupertinoIcons.check_mark,
+                                size: 18.0,
+                                color: FlumusicColors.accent,
+                              )
+                            : null,
+                        onTap: () {
+                          Navigator.of(sheetContext).pop();
+                          widget.onRomanizationDisplayModeChanged?.call(mode);
+                        },
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   Widget _buildTransformBar(BuildContext context) {
     final bool romActive =
         widget.romanizedLines != null && widget.romanizedLines!.isNotEmpty;
     final bool trActive =
         widget.translatedLines != null && widget.translatedLines!.isNotEmpty;
+    final bool isRomanizedOnly = widget.romanizationDisplayMode ==
+        LyricsRomanizationDisplayMode.romanizedOnly;
     return Padding(
       padding: const EdgeInsets.fromLTRB(
         FlumusicSpacing.pageMargin,
@@ -1542,7 +1615,9 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Row(
+          Wrap(
+            spacing: FlumusicSpacing.sm,
+            runSpacing: FlumusicSpacing.xs,
             children: <Widget>[
               if (widget.onToggleRomanize != null)
                 _LyricsTransformChip(
@@ -1552,10 +1627,25 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
                   active: romActive,
                   loading: widget.isRomanizing,
                   onTap: widget.onToggleRomanize!,
+                  onLongPress: widget.onRomanizationDisplayModeChanged != null
+                      ? () => unawaited(_showRomanizationModeSheet(context))
+                      : null,
                 ),
-              if (widget.onToggleRomanize != null &&
-                  widget.onToggleTranslate != null)
-                const SizedBox(width: FlumusicSpacing.sm),
+              if (romActive && widget.onRomanizationDisplayModeChanged != null)
+                _LyricsTransformChip(
+                  key: const ValueKey<String>('lyrics_romanization_mode_button'),
+                  icon: isRomanizedOnly
+                      ? CupertinoIcons.eye
+                      : CupertinoIcons.layers_alt,
+                  label: isRomanizedOnly ? 'Solo romanizado' : 'Original + Rom.',
+                  active: isRomanizedOnly,
+                  loading: false,
+                  onTap: () => widget.onRomanizationDisplayModeChanged!(
+                    isRomanizedOnly
+                        ? LyricsRomanizationDisplayMode.stacked
+                        : LyricsRomanizationDisplayMode.romanizedOnly,
+                  ),
+                ),
               if (widget.onToggleTranslate != null)
                 _LyricsTransformChip(
                   key: const ValueKey<String>('lyrics_toggle_translate_button'),
@@ -1761,13 +1851,69 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
                     }
                     final _LyricLineEntry lineEntry =
                         _entries[index] as _LyricLineEntry;
+                    final String? romText = _sublineAt(
+                      widget.romanizedLines,
+                      lineEntry.lineIndex,
+                    );
+                    final String? trText = _sublineAt(
+                      widget.translatedLines,
+                      lineEntry.lineIndex,
+                    );
+                    final bool replaceWithRomanized = romText != null &&
+                        widget.romanizationDisplayMode ==
+                            LyricsRomanizationDisplayMode.romanizedOnly;
+                    final String primaryText =
+                        replaceWithRomanized ? romText : lineEntry.plainText;
                     return Padding(
                       padding: const EdgeInsets.symmetric(
                         vertical: FlumusicSpacing.sm,
                       ),
-                      child: Text(
-                        lineEntry.plainText,
-                        style: verseBase,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Text(
+                            primaryText,
+                            key: replaceWithRomanized
+                                ? ValueKey<String>(
+                                    'lyric_romanized_line_${lineEntry.lineIndex}',
+                                  )
+                                : null,
+                            style: verseBase,
+                          ),
+                          if (romText != null && !replaceWithRomanized) ...<Widget>[
+                            const SizedBox(height: 3.0),
+                            Text(
+                              romText,
+                              key: ValueKey<String>(
+                                'lyric_romanized_line_${lineEntry.lineIndex}',
+                              ),
+                              style: FlumusicTypography.bodyMd.copyWith(
+                                color: FlumusicColors.onSurface
+                                    .withValues(alpha: 0.72),
+                                fontFamily: widget.lyricsFontFamily,
+                                fontSize: 14.5 * scale,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ],
+                          if (trText != null) ...<Widget>[
+                            const SizedBox(height: 2.0),
+                            Text(
+                              trText,
+                              key: ValueKey<String>(
+                                'lyric_translated_line_${lineEntry.lineIndex}',
+                              ),
+                              style: FlumusicTypography.bodyMd.copyWith(
+                                color: FlumusicColors.onSurface
+                                    .withValues(alpha: 0.58),
+                                fontFamily: widget.lyricsFontFamily,
+                                fontSize: 14.0 * scale,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
                     );
                   },
@@ -1854,6 +2000,7 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
                         widget.translatedLines,
                         lineEntry.lineIndex,
                       ),
+                      romanizationDisplayMode: widget.romanizationDisplayMode,
                       activeIndexListenable: _activeIndexNotifier,
                       positionMsListenable: _effectivePositionMsNotifier,
                       reduceEffects: _reduceEffects,
@@ -2703,6 +2850,7 @@ class _ReactiveLyricLineTile extends StatefulWidget {
     required this.entry,
     this.romanizedText,
     this.translatedText,
+    this.romanizationDisplayMode = LyricsRomanizationDisplayMode.stacked,
     required this.activeIndexListenable,
     required this.positionMsListenable,
     required this.reduceEffects,
@@ -2714,6 +2862,7 @@ class _ReactiveLyricLineTile extends StatefulWidget {
   final _LyricLineEntry entry;
   final String? romanizedText;
   final String? translatedText;
+  final LyricsRomanizationDisplayMode romanizationDisplayMode;
   final ValueListenable<int> activeIndexListenable;
   final ValueListenable<int> positionMsListenable;
   final bool reduceEffects;
@@ -2788,6 +2937,7 @@ class _ReactiveLyricLineTileState extends State<_ReactiveLyricLineTile> {
       entry: widget.entry,
       romanizedText: widget.romanizedText,
       translatedText: widget.translatedText,
+      romanizationDisplayMode: widget.romanizationDisplayMode,
       isActive: _isActive,
       distanceFromActive: _distanceBucket,
       positionMsListenable: widget.positionMsListenable,
@@ -2804,6 +2954,7 @@ class _LyricLineTile extends StatelessWidget {
     required this.entry,
     this.romanizedText,
     this.translatedText,
+    this.romanizationDisplayMode = LyricsRomanizationDisplayMode.stacked,
     required this.isActive,
     required this.distanceFromActive,
     required this.positionMsListenable,
@@ -2816,6 +2967,7 @@ class _LyricLineTile extends StatelessWidget {
   final _LyricLineEntry entry;
   final String? romanizedText;
   final String? translatedText;
+  final LyricsRomanizationDisplayMode romanizationDisplayMode;
   final bool isActive;
   final int distanceFromActive;
   final ValueListenable<int> positionMsListenable;
@@ -2826,6 +2978,13 @@ class _LyricLineTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final String? romText = romanizedText?.trim();
+    final String? trText = translatedText?.trim();
+    final bool hasRom = romText != null && romText.isNotEmpty;
+    final bool hasTr = trText != null && trText.isNotEmpty;
+    final bool isRomanizedOnly = hasRom &&
+        romanizationDisplayMode == LyricsRomanizationDisplayMode.romanizedOnly;
+
     final bool isBackingVocal = isBackingVocalLine(entry.plainText);
     final double targetOpacity = isBackingVocal
         ? (isActive ? 0.86 : (distanceFromActive == 1 ? 0.42 : 0.26))
@@ -2850,7 +3009,15 @@ class _LyricLineTile extends StatelessWidget {
 
     final List<ParsedLyricWord>? enhancedWords = entry.enhancedWords;
     final Widget contentWidget;
-    if (isActive && enhancedWords != null && enhancedWords.isNotEmpty) {
+    if (isRomanizedOnly) {
+      contentWidget = Text(
+        romText,
+        key: ValueKey<String>('lyric_romanized_line_${entry.lineIndex}'),
+        textDirection:
+            _isRtlLyricsText(romText) ? TextDirection.rtl : TextDirection.ltr,
+        style: textStyle,
+      );
+    } else if (isActive && enhancedWords != null && enhancedWords.isNotEmpty) {
       final FontWeight sweepWeight =
           isBackingVocal ? FontWeight.w600 : FontWeight.w700;
       final TextStyle dimmedStyle = textStyle.copyWith(
@@ -2884,17 +3051,14 @@ class _LyricLineTile extends StatelessWidget {
       );
     }
 
-    final String? romText = romanizedText?.trim();
-    final String? trText = translatedText?.trim();
-    final bool hasRom = romText != null && romText.isNotEmpty;
-    final bool hasTr = trText != null && trText.isNotEmpty;
-    final Widget stackedContent = (hasRom || hasTr)
+    final bool showStackedRom = hasRom && !isRomanizedOnly;
+    final Widget stackedContent = (showStackedRom || hasTr)
         ? Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
               contentWidget,
-              if (hasRom) ...<Widget>[
+              if (showStackedRom) ...<Widget>[
                 const SizedBox(height: 3.0),
                 Text(
                   romText,

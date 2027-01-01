@@ -55,6 +55,33 @@ enum AppThemeMode {
 /// Empty string means follow the device system language for lyrics translation.
 const String kSystemLyricsTranslationLang = '';
 
+/// Display mode for romanized lyrics inside `SyncedLyricsScreen`:
+/// - [stacked]: Shows original lyric line with romanization underneath.
+/// - [romanizedOnly]: Replaces the main synchronized line with the romanized
+///   text for direct singing while preserving active-line synchronization.
+enum LyricsRomanizationDisplayMode {
+  stacked('stacked', 'Original + Romanizado'),
+  romanizedOnly('romanized_only', 'Solo Romanizado');
+
+  const LyricsRomanizationDisplayMode(this.storageKey, this.label);
+
+  final String storageKey;
+  final String label;
+
+  static LyricsRomanizationDisplayMode fromStorageKey(Object? raw) {
+    if (raw is String) {
+      switch (raw) {
+        case 'romanized_only':
+        case 'romanizedOnly':
+          return LyricsRomanizationDisplayMode.romanizedOnly;
+        case 'stacked':
+          return LyricsRomanizationDisplayMode.stacked;
+      }
+    }
+    return LyricsRomanizationDisplayMode.stacked;
+  }
+}
+
 /// Curated target languages for lyrics translation.
 const List<({String code, String label})> kFlumusicLyricsTranslationLanguages =
     <({String code, String label})>[
@@ -195,6 +222,8 @@ class VisualPreferencesService extends ChangeNotifier {
     bool initialAutoRomanizeLyrics = false,
     bool initialAutoTranslateLyrics = false,
     String initialLyricsTranslationLang = kSystemLyricsTranslationLang,
+    LyricsRomanizationDisplayMode initialLyricsRomanizationDisplayMode =
+        LyricsRomanizationDisplayMode.stacked,
   })  : _baseDirectory = storageDirectory,
         _visualStyle = initialVisualStyle,
         _playerBackgroundStyle = initialPlayerBackgroundStyle ??
@@ -209,7 +238,8 @@ class VisualPreferencesService extends ChangeNotifier {
         _accentColorArgb = initialAccentColorArgb,
         _autoRomanizeLyrics = initialAutoRomanizeLyrics,
         _autoTranslateLyrics = initialAutoTranslateLyrics,
-        _lyricsTranslationLang = initialLyricsTranslationLang.trim();
+        _lyricsTranslationLang = initialLyricsTranslationLang.trim(),
+        _lyricsRomanizationDisplayMode = initialLyricsRomanizationDisplayMode;
 
   Directory? _baseDirectory;
   FlumusicVisualStyle _visualStyle;
@@ -223,6 +253,7 @@ class VisualPreferencesService extends ChangeNotifier {
   bool _autoRomanizeLyrics;
   bool _autoTranslateLyrics;
   String _lyricsTranslationLang;
+  LyricsRomanizationDisplayMode _lyricsRomanizationDisplayMode;
   bool _disposed = false;
 
   FlumusicVisualStyle get visualStyle => _visualStyle;
@@ -238,6 +269,8 @@ class VisualPreferencesService extends ChangeNotifier {
   bool get autoRomanizeLyrics => _autoRomanizeLyrics;
   bool get autoTranslateLyrics => _autoTranslateLyrics;
   String get lyricsTranslationLang => _lyricsTranslationLang;
+  LyricsRomanizationDisplayMode get lyricsRomanizationDisplayMode =>
+      _lyricsRomanizationDisplayMode;
 
   File? get _prefsFile {
     final Directory? base = _baseDirectory;
@@ -308,6 +341,11 @@ class VisualPreferencesService extends ChangeNotifier {
         final Object? rawTrLang = decoded['lyricsTranslationLang'];
         if (rawTrLang is String) {
           _lyricsTranslationLang = rawTrLang.trim();
+        }
+        final Object? rawRomMode = decoded['lyricsRomanizationDisplayMode'];
+        if (rawRomMode is String) {
+          _lyricsRomanizationDisplayMode =
+              LyricsRomanizationDisplayMode.fromStorageKey(rawRomMode);
         }
       }
     } catch (error) {
@@ -425,6 +463,17 @@ class VisualPreferencesService extends ChangeNotifier {
     _safeNotify();
   }
 
+  Future<void> setLyricsRomanizationDisplayMode(
+    LyricsRomanizationDisplayMode mode,
+  ) async {
+    if (_lyricsRomanizationDisplayMode == mode) {
+      return;
+    }
+    _lyricsRomanizationDisplayMode = mode;
+    _persistBestEffort();
+    _safeNotify();
+  }
+
   void _persistBestEffort() {
     final File? file = _prefsFile;
     if (file == null) {
@@ -445,6 +494,8 @@ class VisualPreferencesService extends ChangeNotifier {
         'autoRomanizeLyrics': _autoRomanizeLyrics,
         'autoTranslateLyrics': _autoTranslateLyrics,
         'lyricsTranslationLang': _lyricsTranslationLang,
+        'lyricsRomanizationDisplayMode':
+            _lyricsRomanizationDisplayMode.storageKey,
       };
       file.writeAsStringSync(jsonEncode(payload), flush: true);
     } catch (error) {

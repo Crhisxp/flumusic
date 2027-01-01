@@ -586,12 +586,19 @@ class _AppShellState extends State<AppShell> {
                 transformNotice: controller.lyricsTransformNotice,
                 translationLangCode:
                     controller.visualPreferencesService.lyricsTranslationLang,
+                romanizationDisplayMode: controller
+                    .visualPreferencesService.lyricsRomanizationDisplayMode,
                 onToggleRomanize: () =>
                     unawaited(controller.toggleRomanizeLyrics()),
                 onToggleTranslate: () =>
                     unawaited(controller.toggleTranslateLyrics()),
                 onSelectTranslationLang: (String code) => unawaited(
                   controller.setLyricsTranslationLangAndRefresh(code),
+                ),
+                onRomanizationDisplayModeChanged:
+                    (LyricsRomanizationDisplayMode mode) => unawaited(
+                  controller.visualPreferencesService
+                      .setLyricsRomanizationDisplayMode(mode),
                 ),
                 positionMs: liveState.positionMs,
                 positionMsListenable: controller.positionMsListenable,

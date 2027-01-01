@@ -511,16 +511,30 @@ class FlumusicController extends ChangeNotifier {
       switch (res.status) {
         case LyricsTransformStatus.ready:
           _romanizedLyricsLines = res.lines;
-          _lyricsTransformNotice = null;
+          final bool hasUnresolvedCjk = res.lines.any(
+            (String line) =>
+                RegExp(r'[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]')
+                    .hasMatch(line),
+          );
+          _lyricsTransformNotice = hasUnresolvedCjk
+              ? 'Romanización local (kana; sin conexión para kanji)'
+              : null;
         case LyricsTransformStatus.alreadyRomanized:
           _romanizedLyricsLines = null;
           _lyricsTransformNotice = 'Ya está en alfabeto latino';
         case LyricsTransformStatus.sameLanguage:
         case LyricsTransformStatus.unavailable:
+          debugPrint(
+            '[Flumusic][LyricsTransform] romanize status=${res.status.name} '
+            'lines=${_lyricsLines.length}',
+          );
           _romanizedLyricsLines = null;
           _lyricsTransformNotice = 'No se pudo romanizar';
       }
-    } catch (_) {
+    } catch (error) {
+      debugPrint(
+        '[Flumusic][LyricsTransform] romanize failed: $error',
+      );
       if (_disposed || gen != _trackMetadataGeneration) return;
       _romanizedLyricsLines = null;
       _lyricsTransformNotice = 'No se pudo romanizar';
@@ -572,10 +586,17 @@ class FlumusicController extends ChangeNotifier {
           _lyricsTransformNotice = 'Ya está en el idioma seleccionado';
         case LyricsTransformStatus.alreadyRomanized:
         case LyricsTransformStatus.unavailable:
+          debugPrint(
+            '[Flumusic][LyricsTransform] translate target=$targetLang '
+            'status=${res.status.name} lines=${_lyricsLines.length}',
+          );
           _translatedLyricsLines = null;
           _lyricsTransformNotice = 'No se pudo traducir';
       }
-    } catch (_) {
+    } catch (error) {
+      debugPrint(
+        '[Flumusic][LyricsTransform] translate target=$targetLang failed: $error',
+      );
       if (_disposed || gen != _trackMetadataGeneration) return;
       _translatedLyricsLines = null;
       _lyricsTransformNotice = 'No se pudo traducir';
