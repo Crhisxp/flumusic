@@ -226,6 +226,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   LyricsSource dco_decode_lyrics_source(dynamic raw);
 
   @protected
+  LyricsTransformMode dco_decode_lyrics_transform_mode(dynamic raw);
+
+  @protected
+  LyricsTransformResult dco_decode_lyrics_transform_result(dynamic raw);
+
+  @protected
+  LyricsTransformStatus dco_decode_lyrics_transform_status(dynamic raw);
+
+  @protected
   LyricsWord dco_decode_lyrics_word(dynamic raw);
 
   @protected
@@ -592,6 +601,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   LyricsSource sse_decode_lyrics_source(SseDeserializer deserializer);
+
+  @protected
+  LyricsTransformMode sse_decode_lyrics_transform_mode(
+      SseDeserializer deserializer);
+
+  @protected
+  LyricsTransformResult sse_decode_lyrics_transform_result(
+      SseDeserializer deserializer);
+
+  @protected
+  LyricsTransformStatus sse_decode_lyrics_transform_status(
+      SseDeserializer deserializer);
 
   @protected
   LyricsWord sse_decode_lyrics_word(SseDeserializer deserializer);
@@ -996,6 +1017,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_lyrics_source(LyricsSource self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_lyrics_transform_mode(
+      LyricsTransformMode self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_lyrics_transform_result(
+      LyricsTransformResult self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_lyrics_transform_status(
+      LyricsTransformStatus self, SseSerializer serializer);
 
   @protected
   void sse_encode_lyrics_word(LyricsWord self, SseSerializer serializer);

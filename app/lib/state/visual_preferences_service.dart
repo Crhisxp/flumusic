@@ -6,6 +6,81 @@ import 'package:flutter/widgets.dart';
 /// Default Clear ↔ Tinted interpolation level (`0.0` = Clear, `1.0` = Tinted).
 const double kDefaultGlassTintLevel = 0.45;
 
+/// Default ARGB accent color (matches `FlumusicColors.accent`).
+const int kDefaultAccentColorArgb = 0xFFFF375F;
+
+/// Curated accent color swatches selectable in Settings.
+const List<({String id, String label, int argb})> kFlumusicAccentSwatches =
+    <({String id, String label, int argb})>[
+  (id: 'coral', label: 'Coral', argb: 0xFFFF375F),
+  (id: 'green', label: 'Verde', argb: 0xFF1ED760),
+  (id: 'blue', label: 'Azul', argb: 0xFF3B82F6),
+  (id: 'violet', label: 'Violeta', argb: 0xFFA855F7),
+  (id: 'orange', label: 'Naranja', argb: 0xFFF97316),
+  (id: 'teal', label: 'Turquesa', argb: 0xFF14B8A6),
+  (id: 'amber', label: 'Ámbar', argb: 0xFFEAB308),
+  (id: 'rose', label: 'Rosa', argb: 0xFFE11D48),
+];
+
+/// Global theme brightness & surface mode selectable in Settings.
+enum AppThemeMode {
+  system('system', 'Sistema'),
+  dark('dark', 'Oscuro'),
+  amoled('amoled', 'AMOLED (Negro puro)'),
+  light('light', 'Claro');
+
+  const AppThemeMode(this.storageKey, this.label);
+
+  final String storageKey;
+  final String label;
+
+  static AppThemeMode fromStorageKey(Object? raw) {
+    if (raw is String) {
+      switch (raw) {
+        case 'system':
+          return AppThemeMode.system;
+        case 'dark':
+          return AppThemeMode.dark;
+        case 'amoled':
+        case 'pure_black':
+          return AppThemeMode.amoled;
+        case 'light':
+          return AppThemeMode.light;
+      }
+    }
+    return AppThemeMode.dark;
+  }
+}
+
+/// Empty string means follow the device system language for lyrics translation.
+const String kSystemLyricsTranslationLang = '';
+
+/// Curated target languages for lyrics translation.
+const List<({String code, String label})> kFlumusicLyricsTranslationLanguages =
+    <({String code, String label})>[
+  (code: '', label: 'Seguir idioma del sistema'),
+  (code: 'es', label: 'Español'),
+  (code: 'en', label: 'Inglés'),
+  (code: 'pt', label: 'Portugués'),
+  (code: 'fr', label: 'Francés'),
+  (code: 'de', label: 'Alemán'),
+  (code: 'it', label: 'Italiano'),
+  (code: 'ja', label: 'Japonés'),
+  (code: 'ko', label: 'Coreano'),
+  (code: 'zh-CN', label: 'Chino'),
+];
+
+/// Returns a human-readable label for a lyrics translation language code.
+String lyricsTranslationLangLabel(String code) {
+  for (final ({String code, String label}) item
+      in kFlumusicLyricsTranslationLanguages) {
+    if (item.code == code) {
+      return item.label;
+    }
+  }
+  return code.isEmpty ? 'Seguir idioma del sistema' : code.toUpperCase();
+}
+
 /// Default ISO-3166-1 alpha-2 country code for Home recommendations.
 const String kDefaultRecommendationCountryCode = 'PE';
 
@@ -114,6 +189,12 @@ class VisualPreferencesService extends ChangeNotifier {
     double initialGlassTintLevel = kDefaultGlassTintLevel,
     bool initialScrollLongText = true,
     String initialCountryCode = kDefaultRecommendationCountryCode,
+    AppThemeMode initialThemeMode = AppThemeMode.dark,
+    bool initialDynamicAccentFromArtwork = false,
+    int initialAccentColorArgb = kDefaultAccentColorArgb,
+    bool initialAutoRomanizeLyrics = false,
+    bool initialAutoTranslateLyrics = false,
+    String initialLyricsTranslationLang = kSystemLyricsTranslationLang,
   })  : _baseDirectory = storageDirectory,
         _visualStyle = initialVisualStyle,
         _playerBackgroundStyle = initialPlayerBackgroundStyle ??
@@ -122,7 +203,13 @@ class VisualPreferencesService extends ChangeNotifier {
                 : PlayerBackgroundStyle.square),
         _glassTintLevel = initialGlassTintLevel.clamp(0.0, 1.0),
         _scrollLongText = initialScrollLongText,
-        _countryCode = normalizeRecommendationCountryCode(initialCountryCode);
+        _countryCode = normalizeRecommendationCountryCode(initialCountryCode),
+        _themeMode = initialThemeMode,
+        _dynamicAccentFromArtwork = initialDynamicAccentFromArtwork,
+        _accentColorArgb = initialAccentColorArgb,
+        _autoRomanizeLyrics = initialAutoRomanizeLyrics,
+        _autoTranslateLyrics = initialAutoTranslateLyrics,
+        _lyricsTranslationLang = initialLyricsTranslationLang.trim();
 
   Directory? _baseDirectory;
   FlumusicVisualStyle _visualStyle;
@@ -130,6 +217,12 @@ class VisualPreferencesService extends ChangeNotifier {
   double _glassTintLevel;
   bool _scrollLongText;
   String _countryCode;
+  AppThemeMode _themeMode;
+  bool _dynamicAccentFromArtwork;
+  int _accentColorArgb;
+  bool _autoRomanizeLyrics;
+  bool _autoTranslateLyrics;
+  String _lyricsTranslationLang;
   bool _disposed = false;
 
   FlumusicVisualStyle get visualStyle => _visualStyle;
@@ -138,6 +231,13 @@ class VisualPreferencesService extends ChangeNotifier {
   double get glassTintLevel => _glassTintLevel;
   bool get scrollLongText => _scrollLongText;
   String get countryCode => _countryCode;
+  AppThemeMode get themeMode => _themeMode;
+  bool get dynamicAccentFromArtwork => _dynamicAccentFromArtwork;
+  int get accentColorArgb => _accentColorArgb;
+  Color get accentColor => Color(_accentColorArgb);
+  bool get autoRomanizeLyrics => _autoRomanizeLyrics;
+  bool get autoTranslateLyrics => _autoTranslateLyrics;
+  String get lyricsTranslationLang => _lyricsTranslationLang;
 
   File? get _prefsFile {
     final Directory? base = _baseDirectory;
@@ -184,6 +284,30 @@ class VisualPreferencesService extends ChangeNotifier {
         final Object? rawCountry = decoded['countryCode'];
         if (rawCountry is String) {
           _countryCode = normalizeRecommendationCountryCode(rawCountry);
+        }
+        final Object? rawThemeMode = decoded['themeMode'];
+        if (rawThemeMode is String) {
+          _themeMode = AppThemeMode.fromStorageKey(rawThemeMode);
+        }
+        final Object? rawDynamicAccent = decoded['dynamicAccentFromArtwork'];
+        if (rawDynamicAccent is bool) {
+          _dynamicAccentFromArtwork = rawDynamicAccent;
+        }
+        final Object? rawAccentArgb = decoded['accentColorArgb'];
+        if (rawAccentArgb is int) {
+          _accentColorArgb = rawAccentArgb;
+        }
+        final Object? rawAutoRom = decoded['autoRomanizeLyrics'];
+        if (rawAutoRom is bool) {
+          _autoRomanizeLyrics = rawAutoRom;
+        }
+        final Object? rawAutoTr = decoded['autoTranslateLyrics'];
+        if (rawAutoTr is bool) {
+          _autoTranslateLyrics = rawAutoTr;
+        }
+        final Object? rawTrLang = decoded['lyricsTranslationLang'];
+        if (rawTrLang is String) {
+          _lyricsTranslationLang = rawTrLang.trim();
         }
       }
     } catch (error) {
@@ -245,6 +369,62 @@ class VisualPreferencesService extends ChangeNotifier {
     _safeNotify();
   }
 
+  Future<void> setThemeMode(AppThemeMode mode) async {
+    if (_themeMode == mode) {
+      return;
+    }
+    _themeMode = mode;
+    _persistBestEffort();
+    _safeNotify();
+  }
+
+  Future<void> setDynamicAccentFromArtwork(bool enabled) async {
+    if (_dynamicAccentFromArtwork == enabled) {
+      return;
+    }
+    _dynamicAccentFromArtwork = enabled;
+    _persistBestEffort();
+    _safeNotify();
+  }
+
+  Future<void> setAccentColorArgb(int argb) async {
+    if (_accentColorArgb == argb && !_dynamicAccentFromArtwork) {
+      return;
+    }
+    _accentColorArgb = argb;
+    _dynamicAccentFromArtwork = false;
+    _persistBestEffort();
+    _safeNotify();
+  }
+
+  Future<void> setAutoRomanizeLyrics(bool enabled) async {
+    if (_autoRomanizeLyrics == enabled) {
+      return;
+    }
+    _autoRomanizeLyrics = enabled;
+    _persistBestEffort();
+    _safeNotify();
+  }
+
+  Future<void> setAutoTranslateLyrics(bool enabled) async {
+    if (_autoTranslateLyrics == enabled) {
+      return;
+    }
+    _autoTranslateLyrics = enabled;
+    _persistBestEffort();
+    _safeNotify();
+  }
+
+  Future<void> setLyricsTranslationLang(String code) async {
+    final String trimmed = code.trim();
+    if (_lyricsTranslationLang == trimmed) {
+      return;
+    }
+    _lyricsTranslationLang = trimmed;
+    _persistBestEffort();
+    _safeNotify();
+  }
+
   void _persistBestEffort() {
     final File? file = _prefsFile;
     if (file == null) {
@@ -259,6 +439,12 @@ class VisualPreferencesService extends ChangeNotifier {
         'glassTintLevel': _glassTintLevel,
         'scrollLongText': _scrollLongText,
         'countryCode': _countryCode,
+        'themeMode': _themeMode.storageKey,
+        'dynamicAccentFromArtwork': _dynamicAccentFromArtwork,
+        'accentColorArgb': _accentColorArgb,
+        'autoRomanizeLyrics': _autoRomanizeLyrics,
+        'autoTranslateLyrics': _autoTranslateLyrics,
+        'lyricsTranslationLang': _lyricsTranslationLang,
       };
       file.writeAsStringSync(jsonEncode(payload), flush: true);
     } catch (error) {
@@ -288,12 +474,16 @@ class FlumusicVisualStyleScope extends InheritedWidget {
     required this.style,
     this.glassTintLevel = kDefaultGlassTintLevel,
     this.scrollLongText = true,
+    this.themeMode = AppThemeMode.dark,
+    this.accentColor = const Color(kDefaultAccentColorArgb),
     required super.child,
   });
 
   final FlumusicVisualStyle style;
   final double glassTintLevel;
   final bool scrollLongText;
+  final AppThemeMode themeMode;
+  final Color accentColor;
 
   static FlumusicVisualStyle of(BuildContext context) {
     final FlumusicVisualStyleScope? scope =
@@ -313,10 +503,24 @@ class FlumusicVisualStyleScope extends InheritedWidget {
     return scope?.scrollLongText ?? true;
   }
 
+  static AppThemeMode themeModeOf(BuildContext context) {
+    final FlumusicVisualStyleScope? scope =
+        context.dependOnInheritedWidgetOfExactType<FlumusicVisualStyleScope>();
+    return scope?.themeMode ?? AppThemeMode.dark;
+  }
+
+  static Color accentColorOf(BuildContext context) {
+    final FlumusicVisualStyleScope? scope =
+        context.dependOnInheritedWidgetOfExactType<FlumusicVisualStyleScope>();
+    return scope?.accentColor ?? const Color(kDefaultAccentColorArgb);
+  }
+
   @override
   bool updateShouldNotify(covariant FlumusicVisualStyleScope oldWidget) {
     return style != oldWidget.style ||
         (glassTintLevel - oldWidget.glassTintLevel).abs() >= 0.001 ||
-        scrollLongText != oldWidget.scrollLongText;
+        scrollLongText != oldWidget.scrollLongText ||
+        themeMode != oldWidget.themeMode ||
+        accentColor != oldWidget.accentColor;
   }
 }

@@ -7,6 +7,7 @@ pub mod lrclib;
 pub mod lyrics_plus;
 pub mod netease;
 pub mod normalize;
+pub mod translate;
 pub mod unison;
 
 use crate::domain::{LyricsKind, LyricsLine, LyricsPayload, LyricsSource, PlaybackError, Track};
@@ -32,6 +33,11 @@ pub use normalize::{
     normalize_artist, normalize_artist_for_enhanced_search, normalize_artist_for_lyrics,
     normalize_title, normalize_title_for_enhanced_search, normalize_title_for_lyrics,
     normalize_title_for_lyrics_with_artist, DURATION_TOLERANCE_MS,
+};
+pub use translate::{
+    has_non_latin_letters, hash_lyrics_lines, LyricsTranslator, DEFAULT_TRANSLATE_TIMEOUT_MS,
+    GOOGLE_TRANSLATE_CLIENTS5_URL, GOOGLE_TRANSLATE_GTX_URL, PUA_LINE_DELIMITER,
+    UNISON_TRANSLATE_URL,
 };
 pub use unison::{UnisonLyricsProvider, UNISON_BASE_URL};
 

@@ -160,6 +160,43 @@ pub fn set_lyrics_offset_ms(offset_ms: i32) -> Result<i32, PlaybackError> {
     )
 }
 
+/// Romanizes non-Latin lyrics lines using Unison primary, Google Translate `gtx` fallback,
+/// `clients5` fallback on HTTP `429`, and SQLite 28-day caching.
+pub fn romanize_lyrics(
+    canonical_key: String,
+    lines: Vec<String>,
+) -> Result<flumusic_core::domain::types::LyricsTransformResult, PlaybackError> {
+    crate::logger::ensure_initialized();
+    let (translator, limiter) = observe_api(
+        "romanize_lyrics",
+        with_runtime_result(FfiRuntime::lyrics_translator_handle),
+    )?;
+    let _permit = limiter.acquire();
+    observe_api(
+        "romanize_lyrics",
+        translator.romanize(&canonical_key, &lines),
+    )
+}
+
+/// Translates lyrics lines into `target_lang` using Unison primary, Google Translate `gtx`
+/// fallback, `clients5` fallback on HTTP `429`, and SQLite 28-day caching.
+pub fn translate_lyrics(
+    canonical_key: String,
+    lines: Vec<String>,
+    target_lang: String,
+) -> Result<flumusic_core::domain::types::LyricsTransformResult, PlaybackError> {
+    crate::logger::ensure_initialized();
+    let (translator, limiter) = observe_api(
+        "translate_lyrics",
+        with_runtime_result(FfiRuntime::lyrics_translator_handle),
+    )?;
+    let _permit = limiter.acquire();
+    observe_api(
+        "translate_lyrics",
+        translator.translate(&canonical_key, &lines, &target_lang),
+    )
+}
+
 /// Resolves real square album/single artwork for `track` without holding the runtime mutex across network I/O.
 pub fn resolve_track_artwork(track: Track) -> Result<Option<String>, PlaybackError> {
     crate::logger::ensure_initialized();

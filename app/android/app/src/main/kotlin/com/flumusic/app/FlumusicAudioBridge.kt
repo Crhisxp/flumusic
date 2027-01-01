@@ -114,6 +114,9 @@ class FlumusicAudioBridge(private val appContext: Context) {
     private var lastErrorRecoverable = false
     private var tickerRunning = false
     private var suppressStateEmit = false
+    private var userVolume: Float = 1f
+    private var isFadingOut = false
+    private var fadeOutRunnable: Runnable? = null
 
     private val positionTicker = object : Runnable {
         override fun run() {
@@ -206,6 +209,7 @@ class FlumusicAudioBridge(private val appContext: Context) {
             }
             "loadAndPlay" -> handleLoadAndPlay(call, result)
             "play" -> {
+                cancelFadeOutInternal(restoreVolume = true)
                 val player = ensurePlayer()
                 if (hasLoadedMedia && player.playbackState != Player.STATE_IDLE) {
                     player.play()
@@ -215,12 +219,14 @@ class FlumusicAudioBridge(private val appContext: Context) {
                 result.success(null)
             }
             "pause" -> {
+                cancelFadeOutInternal(restoreVolume = true)
                 exoPlayer?.pause()
                 stopTicker()
                 emitCurrentState()
                 result.success(null)
             }
             "stop" -> {
+                cancelFadeOutInternal(restoreVolume = true)
                 stopTicker()
                 suppressStateEmit = true
                 try {
@@ -261,7 +267,20 @@ class FlumusicAudioBridge(private val appContext: Context) {
             }
             "setVolume" -> {
                 val volume = (call.argument<Number>("volume")?.toFloat() ?: 1f).coerceIn(0f, 1f)
+                cancelFadeOutInternal(restoreVolume = false)
+                userVolume = volume
                 ensurePlayer().volume = volume
+                result.success(null)
+            }
+            "fadeOutAndPause" -> {
+                val durationMs =
+                    (call.argument<Number>("durationMs")?.toLong() ?: 12_000L)
+                        .coerceIn(1_000L, 60_000L)
+                startFadeOutAndPause(durationMs)
+                result.success(null)
+            }
+            "cancelFadeOut" -> {
+                cancelFadeOutInternal(restoreVolume = true)
                 result.success(null)
             }
             "getAudioCacheStats" -> {
@@ -720,8 +739,53 @@ class FlumusicAudioBridge(private val appContext: Context) {
         return "Audio playback error (${error.errorCodeName})"
     }
 
+    private fun startFadeOutAndPause(durationMs: Long) {
+        cancelFadeOutInternal(restoreVolume = false)
+        val player = exoPlayer ?: return
+        val startVolume = player.volume.coerceIn(0f, 1f)
+        userVolume = if (startVolume > 0f) startVolume else userVolume
+        val startedAtMs = android.os.SystemClock.elapsedRealtime()
+        isFadingOut = true
+        val stepRunnable = object : Runnable {
+            override fun run() {
+                if (isReleased || !isFadingOut) return
+                val activePlayer = exoPlayer ?: run {
+                    isFadingOut = false
+                    fadeOutRunnable = null
+                    return
+                }
+                val elapsed = android.os.SystemClock.elapsedRealtime() - startedAtMs
+                val fraction = (elapsed.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                activePlayer.volume = (startVolume * (1f - fraction)).coerceIn(0f, 1f)
+                if (fraction >= 1f) {
+                    isFadingOut = false
+                    fadeOutRunnable = null
+                    activePlayer.pause()
+                    activePlayer.volume = userVolume
+                    stopTicker()
+                    emitCurrentState()
+                } else {
+                    mainHandler.postDelayed(this, 100L)
+                }
+            }
+        }
+        fadeOutRunnable = stepRunnable
+        mainHandler.post(stepRunnable)
+    }
+
+    private fun cancelFadeOutInternal(restoreVolume: Boolean) {
+        fadeOutRunnable?.let { mainHandler.removeCallbacks(it) }
+        fadeOutRunnable = null
+        val wasFading = isFadingOut
+        isFadingOut = false
+        if (restoreVolume && wasFading) {
+            exoPlayer?.volume = userVolume
+        }
+    }
+
     fun release() {
         isReleased = true
+        cancelFadeOutInternal(restoreVolume = false)
         stopTicker()
         cacheInitExecutor.shutdownNow()
         eventSink = null

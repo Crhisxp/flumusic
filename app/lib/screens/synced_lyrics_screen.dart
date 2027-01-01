@@ -650,6 +650,15 @@ class SyncedLyricsScreen extends StatefulWidget {
     this.onPlayPause,
     this.onLineTap,
     this.onOpenAppearance,
+    this.romanizedLines,
+    this.translatedLines,
+    this.isRomanizing = false,
+    this.isTranslating = false,
+    this.transformNotice,
+    this.translationLangCode = '',
+    this.onToggleRomanize,
+    this.onToggleTranslate,
+    this.onSelectTranslationLang,
   });
 
   final FlumusicViewState state;
@@ -658,6 +667,15 @@ class SyncedLyricsScreen extends StatefulWidget {
   final LyricsSource source;
   final String? providerLabel;
   final LyricsKind? lyricsKind;
+  final List<String>? romanizedLines;
+  final List<String>? translatedLines;
+  final bool isRomanizing;
+  final bool isTranslating;
+  final String? transformNotice;
+  final String translationLangCode;
+  final VoidCallback? onToggleRomanize;
+  final VoidCallback? onToggleTranslate;
+  final ValueChanged<String>? onSelectTranslationLang;
   final BigInt? positionMs;
   final ValueListenable<int>? positionMsListenable;
   final PlaybackStatus playbackStatus;
@@ -1424,39 +1442,186 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
     );
   }
 
+  bool get _hasTransformControls =>
+      widget.onToggleRomanize != null || widget.onToggleTranslate != null;
+
+  String? _sublineAt(List<String>? lines, int index) {
+    if (lines == null || index < 0 || index >= lines.length) {
+      return null;
+    }
+    final String value = lines[index].trim();
+    return value.isEmpty ? null : value;
+  }
+
+  Future<void> _showTranslationLanguageSheet(BuildContext context) {
+    return showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (BuildContext sheetContext) {
+        return ForceDarkContent(
+          child: SafeArea(
+            top: false,
+            child: Container(
+              margin: const EdgeInsets.all(FlumusicSpacing.sm),
+              padding: const EdgeInsets.symmetric(vertical: FlumusicSpacing.sm),
+              decoration: BoxDecoration(
+                color: FlumusicColors.surfaceContainer,
+                borderRadius: BorderRadius.circular(FlumusicRadius.xl),
+                border: Border.all(color: FlumusicColors.glassBorder),
+              ),
+              child: Material(
+                type: MaterialType.transparency,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    const Padding(
+                      padding: EdgeInsets.fromLTRB(
+                        FlumusicSpacing.md,
+                        FlumusicSpacing.xs,
+                        FlumusicSpacing.md,
+                        FlumusicSpacing.sm,
+                      ),
+                      child: Text(
+                        'Idioma de traducción',
+                        style: FlumusicTypography.titleMd,
+                      ),
+                    ),
+                    Flexible(
+                      child: ListView(
+                        shrinkWrap: true,
+                        children: <Widget>[
+                          for (final ({String code, String label}) item
+                              in kFlumusicLyricsTranslationLanguages)
+                            ListTile(
+                              key: ValueKey<String>(
+                                'lyrics_lang_option_${item.code.isEmpty ? 'system' : item.code}',
+                              ),
+                              title: Text(
+                                item.label,
+                                style: FlumusicTypography.bodyMd,
+                              ),
+                              trailing: widget.translationLangCode == item.code
+                                  ? const Icon(
+                                      CupertinoIcons.check_mark,
+                                      size: 18.0,
+                                      color: FlumusicColors.accent,
+                                    )
+                                  : null,
+                              onTap: () {
+                                Navigator.of(sheetContext).pop();
+                                widget.onSelectTranslationLang?.call(item.code);
+                              },
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildTransformBar(BuildContext context) {
+    final bool romActive =
+        widget.romanizedLines != null && widget.romanizedLines!.isNotEmpty;
+    final bool trActive =
+        widget.translatedLines != null && widget.translatedLines!.isNotEmpty;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        FlumusicSpacing.pageMargin,
+        FlumusicSpacing.xs,
+        FlumusicSpacing.pageMargin,
+        0.0,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              if (widget.onToggleRomanize != null)
+                _LyricsTransformChip(
+                  key: const ValueKey<String>('lyrics_toggle_romanize_button'),
+                  icon: CupertinoIcons.globe,
+                  label: 'Romanizar',
+                  active: romActive,
+                  loading: widget.isRomanizing,
+                  onTap: widget.onToggleRomanize!,
+                ),
+              if (widget.onToggleRomanize != null &&
+                  widget.onToggleTranslate != null)
+                const SizedBox(width: FlumusicSpacing.sm),
+              if (widget.onToggleTranslate != null)
+                _LyricsTransformChip(
+                  key: const ValueKey<String>('lyrics_toggle_translate_button'),
+                  icon: CupertinoIcons.textformat_abc,
+                  label: 'Traducir',
+                  active: trActive,
+                  loading: widget.isTranslating,
+                  onTap: widget.onToggleTranslate!,
+                  onLongPress: widget.onSelectTranslationLang != null
+                      ? () => unawaited(_showTranslationLanguageSheet(context))
+                      : null,
+                ),
+            ],
+          ),
+          if (widget.transformNotice != null &&
+              widget.transformNotice!.trim().isNotEmpty) ...<Widget>[
+            const SizedBox(height: FlumusicSpacing.xs),
+            Text(
+              widget.transformNotice!,
+              key: const ValueKey<String>('lyrics_transform_notice'),
+              style: FlumusicTypography.labelSm.copyWith(
+                color: FlumusicColors.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final bool isRouteCurrent = ModalRoute.of(context)?.isCurrent ?? true;
     final bool useRotatingBg = widget.backgroundStyle?.isRotating ??
         widget.dynamicBackgroundEnabled;
-    return Scaffold(
-      backgroundColor: FlumusicColors.obsidian,
-      body: DynamicArtworkBackground(
-        artworkUrl: widget.track?.artworkUrl,
-        imageProvider: widget.backgroundImageProvider,
-        accentColor: widget.ambientColor,
-        palette: widget.ambientPalette,
-        enabled: useRotatingBg,
-        isPlaying: widget.playbackStatus == PlaybackStatus.playing,
-        isActive: isRouteCurrent,
-        isPowerSaveMode: widget.isPowerSaveMode,
-        child: SafeArea(
-          child: Column(
-            children: <Widget>[
-              _CompactHeader(
-                track: widget.track,
-                isPlaying: widget.playbackStatus == PlaybackStatus.playing,
-                isPowerSaveMode: widget.isPowerSaveMode,
-                onClose: () => _handleClose(context),
-                onPlayPause: widget.onPlayPause,
-                onOpenAppearance: widget.onOpenAppearance,
-                onVerticalDragEnd: (DragEndDetails details) =>
-                    _handleHeaderVerticalDragEnd(context, details),
-              ),
-              Expanded(
-                child: _buildBody(context),
-              ),
-            ],
+    return ForceDarkContent(
+      child: Scaffold(
+        backgroundColor: FlumusicColors.obsidian,
+        body: DynamicArtworkBackground(
+          artworkUrl: widget.track?.artworkUrl,
+          imageProvider: widget.backgroundImageProvider,
+          accentColor: widget.ambientColor,
+          palette: widget.ambientPalette,
+          enabled: useRotatingBg,
+          isPlaying: widget.playbackStatus == PlaybackStatus.playing,
+          isActive: isRouteCurrent,
+          isPowerSaveMode: widget.isPowerSaveMode,
+          child: SafeArea(
+            child: Column(
+              children: <Widget>[
+                _CompactHeader(
+                  track: widget.track,
+                  isPlaying: widget.playbackStatus == PlaybackStatus.playing,
+                  isPowerSaveMode: widget.isPowerSaveMode,
+                  onClose: () => _handleClose(context),
+                  onPlayPause: widget.onPlayPause,
+                  onOpenAppearance: widget.onOpenAppearance,
+                  onVerticalDragEnd: (DragEndDetails details) =>
+                      _handleHeaderVerticalDragEnd(context, details),
+                ),
+                if (_hasTransformControls) _buildTransformBar(context),
+                Expanded(
+                  child: _buildBody(context),
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -1681,6 +1846,14 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
                     child: _ReactiveLyricLineTile(
                       key: _keyForLine(lineEntry.lineIndex),
                       entry: lineEntry,
+                      romanizedText: _sublineAt(
+                        widget.romanizedLines,
+                        lineEntry.lineIndex,
+                      ),
+                      translatedText: _sublineAt(
+                        widget.translatedLines,
+                        lineEntry.lineIndex,
+                      ),
                       activeIndexListenable: _activeIndexNotifier,
                       positionMsListenable: _effectivePositionMsNotifier,
                       reduceEffects: _reduceEffects,
@@ -2449,10 +2622,87 @@ class _KaraokeSubLineSweepState extends State<_KaraokeSubLineSweep> {
 
 /// Subscribes only to the active line index and rebuilds this single tile only
 /// when its own visual bucket (active / adjacent / distant) changes.
+class _LyricsTransformChip extends StatelessWidget {
+  const _LyricsTransformChip({
+    super.key,
+    required this.icon,
+    required this.label,
+    required this.active,
+    required this.loading,
+    required this.onTap,
+    this.onLongPress,
+  });
+
+  final IconData icon;
+  final String label;
+  final bool active;
+  final bool loading;
+  final VoidCallback onTap;
+  final VoidCallback? onLongPress;
+
+  @override
+  Widget build(BuildContext context) {
+    final Color bg = active
+        ? FlumusicColors.accent.withValues(alpha: 0.24)
+        : FlumusicColors.onSurface.withValues(alpha: 0.09);
+    final Color border = active
+        ? FlumusicColors.accent.withValues(alpha: 0.65)
+        : FlumusicColors.glassBorder;
+    return Material(
+      color: bg,
+      shape: StadiumBorder(side: BorderSide(color: border)),
+      child: InkWell(
+        onTap: loading ? null : onTap,
+        onLongPress: loading ? null : onLongPress,
+        customBorder: const StadiumBorder(),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 11.0, vertical: 6.0),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              if (loading)
+                const SizedBox(
+                  width: 13.0,
+                  height: 13.0,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 1.8,
+                    color: FlumusicColors.onSurface,
+                  ),
+                )
+              else
+                Icon(
+                  icon,
+                  size: 14.0,
+                  color: active
+                      ? FlumusicColors.accent
+                      : FlumusicColors.onSurface,
+                ),
+              const SizedBox(width: 5.0),
+              Text(
+                label,
+                style: FlumusicTypography.labelSm.copyWith(
+                  color: FlumusicColors.onSurface,
+                  fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+bool _isRtlLyricsText(String text) {
+  return RegExp(r'[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFC]').hasMatch(text);
+}
+
 class _ReactiveLyricLineTile extends StatefulWidget {
   const _ReactiveLyricLineTile({
     super.key,
     required this.entry,
+    this.romanizedText,
+    this.translatedText,
     required this.activeIndexListenable,
     required this.positionMsListenable,
     required this.reduceEffects,
@@ -2462,6 +2712,8 @@ class _ReactiveLyricLineTile extends StatefulWidget {
   });
 
   final _LyricLineEntry entry;
+  final String? romanizedText;
+  final String? translatedText;
   final ValueListenable<int> activeIndexListenable;
   final ValueListenable<int> positionMsListenable;
   final bool reduceEffects;
@@ -2534,6 +2786,8 @@ class _ReactiveLyricLineTileState extends State<_ReactiveLyricLineTile> {
   Widget build(BuildContext context) {
     return _LyricLineTile(
       entry: widget.entry,
+      romanizedText: widget.romanizedText,
+      translatedText: widget.translatedText,
       isActive: _isActive,
       distanceFromActive: _distanceBucket,
       positionMsListenable: widget.positionMsListenable,
@@ -2548,6 +2802,8 @@ class _ReactiveLyricLineTileState extends State<_ReactiveLyricLineTile> {
 class _LyricLineTile extends StatelessWidget {
   const _LyricLineTile({
     required this.entry,
+    this.romanizedText,
+    this.translatedText,
     required this.isActive,
     required this.distanceFromActive,
     required this.positionMsListenable,
@@ -2558,6 +2814,8 @@ class _LyricLineTile extends StatelessWidget {
   });
 
   final _LyricLineEntry entry;
+  final String? romanizedText;
+  final String? translatedText;
   final bool isActive;
   final int distanceFromActive;
   final ValueListenable<int> positionMsListenable;
@@ -2626,6 +2884,56 @@ class _LyricLineTile extends StatelessWidget {
       );
     }
 
+    final String? romText = romanizedText?.trim();
+    final String? trText = translatedText?.trim();
+    final bool hasRom = romText != null && romText.isNotEmpty;
+    final bool hasTr = trText != null && trText.isNotEmpty;
+    final Widget stackedContent = (hasRom || hasTr)
+        ? Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              contentWidget,
+              if (hasRom) ...<Widget>[
+                const SizedBox(height: 3.0),
+                Text(
+                  romText,
+                  key: ValueKey<String>(
+                    'lyric_romanized_line_${entry.lineIndex}',
+                  ),
+                  textDirection: _isRtlLyricsText(romText)
+                      ? TextDirection.rtl
+                      : TextDirection.ltr,
+                  style: FlumusicTypography.bodyMd.copyWith(
+                    color: FlumusicColors.onSurface.withValues(alpha: 0.72),
+                    fontFamily: fontFamily,
+                    fontSize: 14.5 * fontScale,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ],
+              if (hasTr) ...<Widget>[
+                const SizedBox(height: 2.0),
+                Text(
+                  trText,
+                  key: ValueKey<String>(
+                    'lyric_translated_line_${entry.lineIndex}',
+                  ),
+                  textDirection: _isRtlLyricsText(trText)
+                      ? TextDirection.rtl
+                      : TextDirection.ltr,
+                  style: FlumusicTypography.bodyMd.copyWith(
+                    color: FlumusicColors.onSurface.withValues(alpha: 0.58),
+                    fontFamily: fontFamily,
+                    fontSize: 14.0 * fontScale,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ],
+            ],
+          )
+        : contentWidget;
+
     final Widget transformed;
     if (reduceEffects) {
       transformed = Opacity(
@@ -2633,7 +2941,7 @@ class _LyricLineTile extends StatelessWidget {
         child: Transform.scale(
           scale: targetScale,
           alignment: Alignment.centerLeft,
-          child: contentWidget,
+          child: stackedContent,
         ),
       );
     } else {
@@ -2647,7 +2955,7 @@ class _LyricLineTile extends StatelessWidget {
           alignment: Alignment.centerLeft,
           duration: animDuration,
           curve: Curves.easeOutCubic,
-          child: contentWidget,
+          child: stackedContent,
         ),
       );
     }

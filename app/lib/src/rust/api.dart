@@ -65,6 +65,22 @@ Future<int> getLyricsOffsetMs() =>
 Future<int> setLyricsOffsetMs({required int offsetMs}) =>
     RustLib.instance.api.crateApiSetLyricsOffsetMs(offsetMs: offsetMs);
 
+/// Romanizes non-Latin lyrics lines using Unison primary, Google Translate `gtx` fallback,
+/// `clients5` fallback on HTTP `429`, and SQLite 28-day caching.
+Future<LyricsTransformResult> romanizeLyrics(
+        {required String canonicalKey, required List<String> lines}) =>
+    RustLib.instance.api
+        .crateApiRomanizeLyrics(canonicalKey: canonicalKey, lines: lines);
+
+/// Translates lyrics lines into `target_lang` using Unison primary, Google Translate `gtx`
+/// fallback, `clients5` fallback on HTTP `429`, and SQLite 28-day caching.
+Future<LyricsTransformResult> translateLyrics(
+        {required String canonicalKey,
+        required List<String> lines,
+        required String targetLang}) =>
+    RustLib.instance.api.crateApiTranslateLyrics(
+        canonicalKey: canonicalKey, lines: lines, targetLang: targetLang);
+
 /// Resolves real square album/single artwork for `track` without holding the runtime mutex across network I/O.
 Future<String?> resolveTrackArtwork({required Track track}) =>
     RustLib.instance.api.crateApiResolveTrackArtwork(track: track);

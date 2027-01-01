@@ -1,5 +1,9 @@
+import 'dart:async';
+import 'dart:io' show Platform;
 import 'dart:ui';
 
+import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
+import 'package:flutter/services.dart' show MethodChannel, MissingPluginException, PlatformException;
 import 'package:flutter/widgets.dart';
 
 import '../state/visual_preferences_service.dart';
@@ -77,22 +81,160 @@ double interpolateGlassFillAlpha(
       : lerpDouble(0.18, 0.64, t)!;
 }
 
+/// Strict capability gate for the experimental `liquid_glass.frag` shader:
+/// enables the shader ONLY on Android 13+ (`SDK >= 33`) when Impeller/Skia
+/// reports `ImageFilter.isShaderFilterSupported`, power-save and reduced-motion
+/// are off, visual style is `liquidGlass`, and the surface is primary floating
+/// chrome ([GlassSurfaceVariant.regular]).
+bool shouldUseLiquidGlassShader({
+  required int? androidSdkInt,
+  required bool isShaderFilterSupported,
+  required bool isPowerSaveMode,
+  required bool disableAnimations,
+  required FlumusicVisualStyle style,
+  required GlassSurfaceVariant variant,
+}) {
+  return androidSdkInt != null &&
+      androidSdkInt >= 33 &&
+      isShaderFilterSupported &&
+      !isPowerSaveMode &&
+      !disableAnimations &&
+      style == FlumusicVisualStyle.liquidGlass &&
+      variant == GlassSurfaceVariant.regular;
+}
+
+/// Manages lazy, fault-tolerant loading of `shaders/liquid_glass.frag` and
+/// Android SDK probing so unsupported GPUs or Android 10–12 silently fall back
+/// to the standard `BackdropFilter`.
+abstract final class LiquidGlassShaderSupport {
+  static const String shaderAsset = 'shaders/liquid_glass.frag';
+  static const MethodChannel _controlChannel =
+      MethodChannel('com.flumusic.app/media_control');
+
+  static FragmentProgram? _cachedProgram;
+  static bool _loadAttempted = false;
+  static bool _sdkProbeAttempted = false;
+  static int? _cachedAndroidSdkInt;
+
+  @visibleForTesting
+  static int? debugAndroidSdkIntOverride;
+
+  @visibleForTesting
+  static bool? debugIsShaderFilterSupportedOverride;
+
+  @visibleForTesting
+  static Future<FragmentProgram> Function(String asset)? debugProgramLoader;
+
+  @visibleForTesting
+  static void debugReset() {
+    _cachedProgram = null;
+    _loadAttempted = false;
+    _sdkProbeAttempted = false;
+    _cachedAndroidSdkInt = null;
+    debugAndroidSdkIntOverride = null;
+    debugIsShaderFilterSupportedOverride = null;
+    debugProgramLoader = null;
+  }
+
+  static int? get androidSdkInt =>
+      debugAndroidSdkIntOverride ?? _cachedAndroidSdkInt;
+
+  static bool get isShaderFilterSupported =>
+      debugIsShaderFilterSupportedOverride ??
+      ImageFilter.isShaderFilterSupported;
+
+  static FragmentProgram? get loadedProgram => _cachedProgram;
+
+  static bool get loadAttempted => _loadAttempted;
+
+  /// Lazily queries Android SDK version once via `com.flumusic.app/media_control`.
+  static Future<int?> ensureAndroidSdkInt() async {
+    if (debugAndroidSdkIntOverride != null) {
+      return debugAndroidSdkIntOverride;
+    }
+    if (_sdkProbeAttempted) {
+      return _cachedAndroidSdkInt;
+    }
+    _sdkProbeAttempted = true;
+    if (kIsWeb || !Platform.isAndroid) {
+      return null;
+    }
+    try {
+      _cachedAndroidSdkInt =
+          await _controlChannel.invokeMethod<int>('getAndroidSdkInt');
+    } on MissingPluginException {
+      _cachedAndroidSdkInt = null;
+    } on PlatformException {
+      _cachedAndroidSdkInt = null;
+    } catch (_) {
+      _cachedAndroidSdkInt = null;
+    }
+    return _cachedAndroidSdkInt;
+  }
+
+  /// Attempts to load `shaders/liquid_glass.frag` safely inside `try/catch`,
+  /// returning `null` on any failure so callers fall back silently to `BackdropFilter`.
+  static Future<FragmentProgram?> ensureProgramLoaded() async {
+    if (_loadAttempted) {
+      return _cachedProgram;
+    }
+    _loadAttempted = true;
+    try {
+      final Future<FragmentProgram> Function(String asset) loader =
+          debugProgramLoader ?? FragmentProgram.fromAsset;
+      _cachedProgram = await loader(shaderAsset);
+    } catch (_) {
+      _cachedProgram = null;
+    }
+    return _cachedProgram;
+  }
+}
+
 ImageFilter _buildGlassBackdropFilter({
   required double sigma,
   required bool withSaturation,
+  required bool applyShaderPrototype,
+  required double borderRadius,
+  required double tintLevel,
+  Size? surfaceSize,
 }) {
   final ImageFilter blur = ImageFilter.blur(
     sigmaX: sigma,
     sigmaY: sigma,
     tileMode: TileMode.clamp,
   );
-  if (!withSaturation) {
-    return blur;
+  final ImageFilter saturated = withSaturation
+      ? ImageFilter.compose(
+          outer: const ColorFilter.matrix(kLiquidGlassSaturationMatrix),
+          inner: blur,
+        )
+      : blur;
+
+  if (!applyShaderPrototype) {
+    return saturated;
   }
-  return ImageFilter.compose(
-    outer: const ColorFilter.matrix(kLiquidGlassSaturationMatrix),
-    inner: blur,
-  );
+
+  final FragmentProgram? program = LiquidGlassShaderSupport.loadedProgram;
+  if (program == null ||
+      surfaceSize == null ||
+      surfaceSize.width <= 0.0 ||
+      surfaceSize.height <= 0.0) {
+    return saturated;
+  }
+
+  try {
+    final FragmentShader shader = program.fragmentShader();
+    shader.setFloat(0, surfaceSize.width);
+    shader.setFloat(1, surfaceSize.height);
+    shader.setFloat(2, borderRadius);
+    shader.setFloat(3, 0.35 + (1.0 - tintLevel) * 0.45);
+    return ImageFilter.compose(
+      outer: ImageFilter.shader(shader),
+      inner: saturated,
+    );
+  } catch (_) {
+    return saturated;
+  }
 }
 
 /// Resolves the effective [FlumusicVisualStyle] honoring power-save mode and
@@ -133,6 +275,7 @@ class GlassSurface extends StatelessWidget {
     this.useBlur = true,
     this.variant,
     this.useLiquidBackdrop = false,
+    this.enableLiquidGlassShader,
     this.showOuterShadow = false,
     this.isPowerSaveMode = false,
     this.visualStyle,
@@ -151,6 +294,7 @@ class GlassSurface extends StatelessWidget {
   final bool useBlur;
   final GlassSurfaceVariant? variant;
   final bool useLiquidBackdrop;
+  final bool? enableLiquidGlassShader;
   final bool showOuterShadow;
   final bool isPowerSaveMode;
   final FlumusicVisualStyle? visualStyle;
@@ -170,6 +314,23 @@ class GlassSurface extends StatelessWidget {
       (useLiquidBackdrop
           ? GlassSurfaceVariant.regular
           : GlassSurfaceVariant.none);
+
+  /// Whether this surface is eligible for the optional `liquid_glass.frag`
+  /// prototype shader (restricted to `MiniPlayer`, bottom dock pill, and the
+  /// circular `Search` button unless explicitly overridden).
+  bool get isShaderPrototypeTarget {
+    final bool? explicit = enableLiquidGlassShader;
+    if (explicit != null) {
+      return explicit;
+    }
+    if (key == const ValueKey<String>('app_shell_floating_nav_pill') ||
+        key == const ValueKey<String>('app_shell_floating_search_button')) {
+      return true;
+    }
+    return resolvedVariant == GlassSurfaceVariant.regular &&
+        showOuterShadow &&
+        borderRadius >= 26.0;
+  }
 
   Widget _wrapMargin(Widget surface) {
     if (margin == null) {
@@ -230,6 +391,7 @@ class GlassSurface extends StatelessWidget {
     BorderRadius resolvedRadius, {
     required GlassSurfaceVariant activeVariant,
     required double tintLevel,
+    required bool disableAnimations,
   }) {
     final bool isClear = activeVariant == GlassSurfaceVariant.clear;
     final Color baseColor = backgroundColor ?? FlumusicColors.obsidian;
@@ -244,6 +406,24 @@ class GlassSurface extends StatelessWidget {
       style: FlumusicVisualStyle.liquidGlass,
       variant: activeVariant,
     );
+    final bool wantsShader = isShaderPrototypeTarget &&
+        shouldUseLiquidGlassShader(
+          androidSdkInt: LiquidGlassShaderSupport.androidSdkInt,
+          isShaderFilterSupported:
+              LiquidGlassShaderSupport.isShaderFilterSupported,
+          isPowerSaveMode: isPowerSaveMode,
+          disableAnimations: disableAnimations,
+          style: FlumusicVisualStyle.liquidGlass,
+          variant: activeVariant,
+        );
+    if (wantsShader && !LiquidGlassShaderSupport.loadAttempted) {
+      unawaited(LiquidGlassShaderSupport.ensureProgramLoaded());
+    } else if (isShaderPrototypeTarget &&
+        LiquidGlassShaderSupport.androidSdkInt == null &&
+        !isPowerSaveMode &&
+        !disableAnimations) {
+      unawaited(LiquidGlassShaderSupport.ensureAndroidSdkInt());
+    }
 
     final Widget content =
         padding != null ? Padding(padding: padding!, child: child) : child;
@@ -291,13 +471,36 @@ class GlassSurface extends StatelessWidget {
       key: const ValueKey<String>('liquid_glass_backdrop_boundary'),
       child: ClipRRect(
         borderRadius: resolvedRadius,
-        child: BackdropFilter(
-          filter: _buildGlassBackdropFilter(
-            sigma: sigma,
-            withSaturation: true,
-          ),
-          child: painted,
-        ),
+        child: wantsShader && LiquidGlassShaderSupport.loadedProgram != null
+            ? LayoutBuilder(
+                builder: (BuildContext context, BoxConstraints constraints) {
+                  final Size size = constraints.hasBoundedWidth &&
+                          constraints.hasBoundedHeight
+                      ? Size(constraints.maxWidth, constraints.maxHeight)
+                      : Size.zero;
+                  return BackdropFilter(
+                    filter: _buildGlassBackdropFilter(
+                      sigma: sigma,
+                      withSaturation: true,
+                      applyShaderPrototype: true,
+                      borderRadius: borderRadius,
+                      tintLevel: tintLevel,
+                      surfaceSize: size,
+                    ),
+                    child: painted,
+                  );
+                },
+              )
+            : BackdropFilter(
+                filter: _buildGlassBackdropFilter(
+                  sigma: sigma,
+                  withSaturation: true,
+                  applyShaderPrototype: false,
+                  borderRadius: borderRadius,
+                  tintLevel: tintLevel,
+                ),
+                child: painted,
+              ),
       ),
     );
 
@@ -349,6 +552,7 @@ class GlassSurface extends StatelessWidget {
         resolvedRadius,
         activeVariant: activeVariant,
         tintLevel: resolvedTintLevel,
+        disableAnimations: disableAnimations,
       );
     }
 

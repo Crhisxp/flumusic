@@ -10,6 +10,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
 import '../screens/home_screen.dart';
 import '../screens/search_screen.dart';
 import '../screens/settings_screen.dart';
+import '../src/rust/api.dart' as rust_api;
 import '../src/rust/third_party/flumusic_core/domain/error.dart';
 import '../src/rust/third_party/flumusic_core/domain/types.dart';
 import '../widgets/state_views.dart';
@@ -178,9 +179,11 @@ class FlumusicController extends ChangeNotifier {
   static const List<String> kDefaultLyricsProviderOrder = <String>[
     'unison',
     'better_lyrics',
-    'lrclib',
-    'musixmatch',
+    'lrc_red',
+    'lyrics_plus',
+    'netease',
     'kugou',
+    'lrclib',
   ];
 
   StreamingQualityOption _selectedQuality = StreamingQualityOption.high;
@@ -232,6 +235,110 @@ class FlumusicController extends ChangeNotifier {
 
   ValueListenable<int> get playbackListenable => _playbackStateRevision;
   ValueListenable<int> get lyricsListenable => _lyricsRevision;
+
+  static const int kSleepTimerFadeOutSeconds = 12;
+  Timer? _sleepTimer;
+  int _sleepTimerRemainingSeconds = 0;
+  bool _sleepTimerEndOfTrack = false;
+  bool _sleepTimerFadeStarted = false;
+  final ValueNotifier<String?> _sleepTimerLabelNotifier =
+      ValueNotifier<String?>(null);
+
+  ValueListenable<String?> get sleepTimerLabelListenable =>
+      _sleepTimerLabelNotifier;
+  String? get sleepTimerLabel => _sleepTimerLabelNotifier.value;
+  bool get isSleepTimerActive =>
+      _sleepTimerEndOfTrack || _sleepTimerRemainingSeconds > 0;
+  bool get isSleepTimerEndOfTrack => _sleepTimerEndOfTrack;
+  int get sleepTimerRemainingSeconds => _sleepTimerRemainingSeconds;
+
+  String _formatSleepTimerDuration(int totalSeconds) {
+    final int clamped = totalSeconds < 0 ? 0 : totalSeconds;
+    final int mins = clamped ~/ 60;
+    final int secs = clamped % 60;
+    final String mm = mins.toString().padLeft(2, '0');
+    final String ss = secs.toString().padLeft(2, '0');
+    return '$mm:$ss';
+  }
+
+  void setSleepTimerMinutes(int minutes) {
+    if (_disposed || minutes <= 0) {
+      cancelSleepTimer();
+      return;
+    }
+    _clearSleepTimerState(cancelNativeFade: true);
+    _sleepTimerRemainingSeconds = minutes * 60;
+    _sleepTimerLabelNotifier.value =
+        _formatSleepTimerDuration(_sleepTimerRemainingSeconds);
+    _sleepTimer = Timer.periodic(
+      const Duration(seconds: 1),
+      (_) => _handleSleepTimerTick(),
+    );
+    _safeNotify();
+  }
+
+  void setSleepTimerEndOfTrack() {
+    if (_disposed) return;
+    _clearSleepTimerState(cancelNativeFade: true);
+    _sleepTimerEndOfTrack = true;
+    _sleepTimerLabelNotifier.value = 'Fin de pista';
+    _safeNotify();
+  }
+
+  void cancelSleepTimer() {
+    if (!isSleepTimerActive && !_sleepTimerFadeStarted) return;
+    _clearSleepTimerState(cancelNativeFade: true);
+    _safeNotify();
+  }
+
+  void _clearSleepTimerState({required bool cancelNativeFade}) {
+    _sleepTimer?.cancel();
+    _sleepTimer = null;
+    _sleepTimerRemainingSeconds = 0;
+    _sleepTimerEndOfTrack = false;
+    final bool hadFade = _sleepTimerFadeStarted;
+    _sleepTimerFadeStarted = false;
+    _sleepTimerLabelNotifier.value = null;
+    if (cancelNativeFade &&
+        hadFade &&
+        _audioPlayer is MethodChannelNativeAudioPlayerBridge) {
+      unawaited(_audioPlayer.cancelFadeOut());
+    }
+  }
+
+  void _handleSleepTimerTick() {
+    if (_disposed) return;
+    if (_sleepTimerRemainingSeconds <= 0) {
+      _clearSleepTimerState(cancelNativeFade: false);
+      unawaited(pause());
+      _safeNotify();
+      return;
+    }
+    _sleepTimerRemainingSeconds -= 1;
+    _sleepTimerLabelNotifier.value =
+        _formatSleepTimerDuration(_sleepTimerRemainingSeconds);
+
+    if (_sleepTimerRemainingSeconds == kSleepTimerFadeOutSeconds &&
+        !_sleepTimerFadeStarted &&
+        _playbackState.status == PlaybackStatus.playing &&
+        _audioPlayer is MethodChannelNativeAudioPlayerBridge) {
+      _sleepTimerFadeStarted = true;
+      unawaited(
+        _audioPlayer.fadeOutAndPause(
+          durationMs: kSleepTimerFadeOutSeconds * 1000,
+        ),
+      );
+    }
+
+    if (_sleepTimerRemainingSeconds <= 0) {
+      final bool nativeFading = _sleepTimerFadeStarted;
+      _clearSleepTimerState(cancelNativeFade: false);
+      if (!nativeFading) {
+        unawaited(pause());
+      }
+      _safeNotify();
+    }
+  }
 
   PlaybackState get playbackState => _playbackState;
 
@@ -337,6 +444,157 @@ class FlumusicController extends ChangeNotifier {
   bool get isSwitchingMediaMode => _isSwitchingMediaMode;
   String? get videoPreviewThumbnailUrl => _videoPreviewThumbnailUrl;
   String? get mediaModeNotice => _mediaModeNotice;
+
+  List<String>? _romanizedLyricsLines;
+  List<String>? _translatedLyricsLines;
+  bool _isRomanizingLyrics = false;
+  bool _isTranslatingLyrics = false;
+  String? _lyricsTransformNotice;
+
+  List<String>? get romanizedLyricsLines => _romanizedLyricsLines;
+  List<String>? get translatedLyricsLines => _translatedLyricsLines;
+  bool get isRomanizingLyrics => _isRomanizingLyrics;
+  bool get isTranslatingLyrics => _isTranslatingLyrics;
+  String? get lyricsTransformNotice => _lyricsTransformNotice;
+
+  String resolveEffectiveLyricsTargetLang() {
+    final String configured =
+        _visualPreferencesService.lyricsTranslationLang.trim();
+    if (configured.isNotEmpty) {
+      return configured;
+    }
+    final String systemCode =
+        PlatformDispatcher.instance.locale.languageCode.trim();
+    return systemCode.isNotEmpty ? systemCode : 'es';
+  }
+
+  String _lyricsCanonicalKey() {
+    final Track? track = _playbackState.currentTrack;
+    if (track == null) return '';
+    return '${track.artist.trim().toLowerCase()}::'
+        '${track.title.trim().toLowerCase()}::'
+        '${track.durationMs.toInt() ~/ 5000}';
+  }
+
+  void _clearLyricsTransforms() {
+    _romanizedLyricsLines = null;
+    _translatedLyricsLines = null;
+    _isRomanizingLyrics = false;
+    _isTranslatingLyrics = false;
+    _lyricsTransformNotice = null;
+  }
+
+  Future<void> toggleRomanizeLyrics() async {
+    if (_disposed || _lyricsLines.isEmpty) return;
+    if (_romanizedLyricsLines != null && _romanizedLyricsLines!.isNotEmpty) {
+      _romanizedLyricsLines = null;
+      _lyricsTransformNotice = null;
+      _notifyLyricsOnly();
+      return;
+    }
+    final Track? track = _playbackState.currentTrack;
+    if (track == null) return;
+    final int gen = _trackMetadataGeneration;
+    _isRomanizingLyrics = true;
+    _lyricsTransformNotice = null;
+    _notifyLyricsOnly();
+    try {
+      final LyricsTransformResult res = await rust_api.romanizeLyrics(
+        canonicalKey: _lyricsCanonicalKey(),
+        lines: _lyricsLines.map((LyricsLine l) => l.text).toList(),
+      );
+      if (_disposed ||
+          gen != _trackMetadataGeneration ||
+          _playbackState.currentTrack?.id != track.id) {
+        return;
+      }
+      switch (res.status) {
+        case LyricsTransformStatus.ready:
+          _romanizedLyricsLines = res.lines;
+          _lyricsTransformNotice = null;
+        case LyricsTransformStatus.alreadyRomanized:
+          _romanizedLyricsLines = null;
+          _lyricsTransformNotice = 'Ya está en alfabeto latino';
+        case LyricsTransformStatus.sameLanguage:
+        case LyricsTransformStatus.unavailable:
+          _romanizedLyricsLines = null;
+          _lyricsTransformNotice = 'No se pudo romanizar';
+      }
+    } catch (_) {
+      if (_disposed || gen != _trackMetadataGeneration) return;
+      _romanizedLyricsLines = null;
+      _lyricsTransformNotice = 'No se pudo romanizar';
+    } finally {
+      if (!_disposed && gen == _trackMetadataGeneration) {
+        _isRomanizingLyrics = false;
+        _notifyLyricsOnly();
+      }
+    }
+  }
+
+  Future<void> toggleTranslateLyrics({String? targetLangOverride}) async {
+    if (_disposed || _lyricsLines.isEmpty) return;
+    if (targetLangOverride == null &&
+        _translatedLyricsLines != null &&
+        _translatedLyricsLines!.isNotEmpty) {
+      _translatedLyricsLines = null;
+      _lyricsTransformNotice = null;
+      _notifyLyricsOnly();
+      return;
+    }
+    final Track? track = _playbackState.currentTrack;
+    if (track == null) return;
+    final int gen = _trackMetadataGeneration;
+    final String targetLang =
+        (targetLangOverride != null && targetLangOverride.trim().isNotEmpty)
+            ? targetLangOverride.trim()
+            : resolveEffectiveLyricsTargetLang();
+    _isTranslatingLyrics = true;
+    _lyricsTransformNotice = null;
+    _notifyLyricsOnly();
+    try {
+      final LyricsTransformResult res = await rust_api.translateLyrics(
+        canonicalKey: _lyricsCanonicalKey(),
+        lines: _lyricsLines.map((LyricsLine l) => l.text).toList(),
+        targetLang: targetLang,
+      );
+      if (_disposed ||
+          gen != _trackMetadataGeneration ||
+          _playbackState.currentTrack?.id != track.id) {
+        return;
+      }
+      switch (res.status) {
+        case LyricsTransformStatus.ready:
+          _translatedLyricsLines = res.lines;
+          _lyricsTransformNotice = null;
+        case LyricsTransformStatus.sameLanguage:
+          _translatedLyricsLines = null;
+          _lyricsTransformNotice = 'Ya está en el idioma seleccionado';
+        case LyricsTransformStatus.alreadyRomanized:
+        case LyricsTransformStatus.unavailable:
+          _translatedLyricsLines = null;
+          _lyricsTransformNotice = 'No se pudo traducir';
+      }
+    } catch (_) {
+      if (_disposed || gen != _trackMetadataGeneration) return;
+      _translatedLyricsLines = null;
+      _lyricsTransformNotice = 'No se pudo traducir';
+    } finally {
+      if (!_disposed && gen == _trackMetadataGeneration) {
+        _isTranslatingLyrics = false;
+        _notifyLyricsOnly();
+      }
+    }
+  }
+
+  Future<void> setLyricsTranslationLangAndRefresh(String code) async {
+    await _visualPreferencesService.setLyricsTranslationLang(code);
+    if (_translatedLyricsLines != null && _translatedLyricsLines!.isNotEmpty) {
+      await toggleTranslateLyrics(
+        targetLangOverride: resolveEffectiveLyricsTargetLang(),
+      );
+    }
+  }
 
   List<LyricsLine> get lyricsLines => _lyricsLines;
   LyricsSource get lyricsSource => _lyricsSource;
@@ -1382,7 +1640,11 @@ class FlumusicController extends ChangeNotifier {
     if (event.status == PlaybackStatus.ended &&
         prevStatus != PlaybackStatus.ended &&
         currentTrack != null) {
-      if (_playbackState.repeatMode == RepeatMode.one) {
+      if (_sleepTimerEndOfTrack) {
+        _clearSleepTimerState(cancelNativeFade: true);
+        _safeNotify();
+        unawaited(pause());
+      } else if (_playbackState.repeatMode == RepeatMode.one) {
         unawaited(_restartCurrentTrackNative());
       } else {
         unawaited(_autoAdvanceAfterEnded());
@@ -2176,6 +2438,12 @@ class FlumusicController extends ChangeNotifier {
   }
 
   Future<void> play() async {
+    if (_sleepTimerFadeStarted) {
+      _sleepTimerFadeStarted = false;
+      if (_audioPlayer is MethodChannelNativeAudioPlayerBridge) {
+        unawaited(_audioPlayer.cancelFadeOut());
+      }
+    }
     if (_useNativeAudioPlayer) {
       final PlaybackStatus status = _playbackState.status;
       final Track? current = _playbackState.currentTrack;
@@ -3244,10 +3512,19 @@ class FlumusicController extends ChangeNotifier {
 
       _lyricsCache[track.id] = (payload.lines, payload.source, effectiveKind);
       _lyricsLines = payload.lines;
+      _clearLyricsTransforms();
       _lyricsSource = payload.source;
       _lyricsKind = effectiveKind;
       _lyricsState =
           isEmpty ? FlumusicViewState.empty : FlumusicViewState.active;
+      if (!isEmpty) {
+        if (_visualPreferencesService.autoRomanizeLyrics) {
+          unawaited(toggleRomanizeLyrics());
+        }
+        if (_visualPreferencesService.autoTranslateLyrics) {
+          unawaited(toggleTranslateLyrics());
+        }
+      }
     } catch (error) {
       if (_disposed ||
           generation != _trackMetadataGeneration ||
@@ -3774,9 +4051,11 @@ class FlumusicController extends ChangeNotifier {
     _searchDebounceTimer?.cancel();
     _deferredMetadataTimer?.cancel();
     _nextTrackPrefetchTimer?.cancel();
+    _sleepTimer?.cancel();
     _positionMsNotifier.dispose();
     _playbackStateRevision.dispose();
     _lyricsRevision.dispose();
+    _sleepTimerLabelNotifier.dispose();
     unawaited(_playbackSub?.cancel());
     unawaited(_nativeAudioSub?.cancel());
     unawaited(_bridgeEventsSub?.cancel());

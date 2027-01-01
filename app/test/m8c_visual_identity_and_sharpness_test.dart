@@ -148,7 +148,7 @@ void main() {
     );
 
     testWidgets(
-      'SettingsScreen muestra Sistema con versión v0.2.0 y diálogo de licencia/créditos',
+      'SettingsScreen muestra Sistema con versión v0.3.1 y diálogo de licencia/créditos',
       (WidgetTester tester) async {
         await tester.pumpWidget(
           _wrapApp(
@@ -163,7 +163,7 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text('SISTEMA'), findsOneWidget);
-        expect(find.text('v0.2.0'), findsOneWidget);
+        expect(find.text('v0.3.1'), findsOneWidget);
         expect(find.text('GPL-3.0'), findsOneWidget);
 
         await tester.tap(creditsRow);

@@ -5,6 +5,7 @@ import 'package:flutter/cupertino.dart' show CupertinoIcons;
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
+import 'package:flutter/services.dart';
 
 import '../src/rust/third_party/flumusic_core/domain/types.dart';
 import '../state/album_palette_service.dart';
@@ -112,10 +113,40 @@ class _AppShellState extends State<AppShell> {
     }
   }
 
-  void _showComingSoon(BuildContext context) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Coming soon')),
-    );
+  static const MethodChannel _mediaControlChannel =
+      MethodChannel('com.flumusic.app/media_control');
+
+  Future<void> _shareTrack(BuildContext context, Track track) async {
+    final String externalId = track.id.externalId.trim();
+    if (externalId.isEmpty) {
+      return;
+    }
+    final String url =
+        'https://music.youtube.com/watch?v=${Uri.encodeQueryComponent(externalId)}';
+    final String subject = '${track.title} — ${track.artist}';
+    bool shared = false;
+    try {
+      shared = await _mediaControlChannel.invokeMethod<bool>(
+            'shareText',
+            <String, String>{
+              'text': url,
+              'subject': subject,
+            },
+          ) ??
+          false;
+    } on MissingPluginException {
+      shared = false;
+    } on PlatformException {
+      shared = false;
+    }
+    if (!shared && context.mounted) {
+      await Clipboard.setData(ClipboardData(text: url));
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Enlace copiado al portapapeles')),
+        );
+      }
+    }
   }
 
   void _handleOpenNowPlaying(
@@ -262,7 +293,16 @@ class _AppShellState extends State<AppShell> {
                             currentTrack,
                           );
                         },
-                  onShare: () => _showComingSoon(sheetContext),
+                  onShare: currentTrack == null
+                      ? null
+                      : () => unawaited(
+                            _shareTrack(sheetContext, currentTrack),
+                          ),
+                  sleepTimerLabelListenable:
+                      controller.sleepTimerLabelListenable,
+                  onSetSleepTimerMinutes: controller.setSleepTimerMinutes,
+                  onSetSleepTimerEndOfTrack: controller.setSleepTimerEndOfTrack,
+                  onCancelSleepTimer: controller.cancelSleepTimer,
                 ),
               );
             },
@@ -538,6 +578,20 @@ class _AppShellState extends State<AppShell> {
                 lines: controller.lyricsLines,
                 source: controller.lyricsSource,
                 lyricsKind: controller.lyricsKind,
+                romanizedLines: controller.romanizedLyricsLines,
+                translatedLines: controller.translatedLyricsLines,
+                isRomanizing: controller.isRomanizingLyrics,
+                isTranslating: controller.isTranslatingLyrics,
+                transformNotice: controller.lyricsTransformNotice,
+                translationLangCode:
+                    controller.visualPreferencesService.lyricsTranslationLang,
+                onToggleRomanize: () =>
+                    unawaited(controller.toggleRomanizeLyrics()),
+                onToggleTranslate: () =>
+                    unawaited(controller.toggleTranslateLyrics()),
+                onSelectTranslationLang: (String code) => unawaited(
+                  controller.setLyricsTranslationLangAndRefresh(code),
+                ),
                 positionMs: liveState.positionMs,
                 positionMsListenable: controller.positionMsListenable,
                 playbackStatus: liveState.status,
@@ -597,6 +651,19 @@ class _AppShellState extends State<AppShell> {
         onImportFont: () => controller.importLyricsFontFromDevice(),
         isPowerSaveMode: controller.isPowerSaveMode,
         lyricsSourceLabel: lyricsSourceLabel,
+        autoRomanize: controller.visualPreferencesService.autoRomanizeLyrics,
+        autoTranslate: controller.visualPreferencesService.autoTranslateLyrics,
+        translationLangCode:
+            controller.visualPreferencesService.lyricsTranslationLang,
+        onAutoRomanizeChanged: (bool enabled) => unawaited(
+          controller.visualPreferencesService.setAutoRomanizeLyrics(enabled),
+        ),
+        onAutoTranslateChanged: (bool enabled) => unawaited(
+          controller.visualPreferencesService.setAutoTranslateLyrics(enabled),
+        ),
+        onTranslationLangChanged: (String code) => unawaited(
+          controller.setLyricsTranslationLangAndRefresh(code),
+        ),
       ),
     );
   }
@@ -672,6 +739,11 @@ class _AppShellState extends State<AppShell> {
               downloadedTrackCount: controller.downloadedTrackCount,
               initialAppIcon: controller.selectedAppIcon,
               initialVisualStyle: controller.visualStyle,
+              initialThemeMode: controller.visualPreferencesService.themeMode,
+              initialDynamicAccentFromArtwork: controller
+                  .visualPreferencesService.dynamicAccentFromArtwork,
+              initialAccentColorArgb:
+                  controller.visualPreferencesService.accentColorArgb,
               initialPlayerBackgroundStyle: controller.playerBackgroundStyle,
               initialDynamicLyricsBackground:
                   controller.dynamicLyricsBackground,
@@ -691,6 +763,16 @@ class _AppShellState extends State<AppShell> {
                   unawaited(controller.setAppIcon(icon)),
               onVisualStyleChanged: (FlumusicVisualStyle style) =>
                   unawaited(controller.setVisualStyle(style)),
+              onThemeModeChanged: (AppThemeMode mode) => unawaited(
+                controller.visualPreferencesService.setThemeMode(mode),
+              ),
+              onDynamicAccentChanged: (bool enabled) => unawaited(
+                controller.visualPreferencesService
+                    .setDynamicAccentFromArtwork(enabled),
+              ),
+              onAccentColorChanged: (int argb) => unawaited(
+                controller.visualPreferencesService.setAccentColorArgb(argb),
+              ),
               onPlayerBackgroundStyleChanged: (PlayerBackgroundStyle style) =>
                   unawaited(controller.setPlayerBackgroundStyle(style)),
               onGlassTintLevelChanged: (double level) =>
@@ -795,7 +877,11 @@ class _AppShellState extends State<AppShell> {
                 albumId: albumId,
               )
           : null,
-      onShare: () => _showComingSoon(context),
+      sleepTimerLabel: controller.sleepTimerLabel,
+      onSetSleepTimerMinutes: controller.setSleepTimerMinutes,
+      onSetSleepTimerEndOfTrack: controller.setSleepTimerEndOfTrack,
+      onCancelSleepTimer: controller.cancelSleepTimer,
+      onShare: () => unawaited(_shareTrack(context, track)),
     );
   }
 
@@ -1250,6 +1336,13 @@ class _AppShellState extends State<AppShell> {
       style: controller?.visualStyle ?? FlumusicVisualStyle.liquidGlass,
       glassTintLevel: controller?.glassTintLevel ?? kDefaultGlassTintLevel,
       scrollLongText: controller?.scrollLongText ?? true,
+      themeMode:
+          controller?.visualPreferencesService.themeMode ?? AppThemeMode.dark,
+      accentColor: controller == null
+          ? const Color(kDefaultAccentColorArgb)
+          : (controller.visualPreferencesService.dynamicAccentFromArtwork
+              ? controller.currentPalette.primary
+              : controller.visualPreferencesService.accentColor),
       child: PopScope(
         canPop: _nestedRouteDepth == 0,
         onPopInvokedWithResult: (bool didPop, Object? result) {
@@ -1258,7 +1351,7 @@ class _AppShellState extends State<AppShell> {
           }
         },
         child: Scaffold(
-          backgroundColor: FlumusicColors.obsidian,
+          backgroundColor: Theme.of(context).scaffoldBackgroundColor,
           body: _buildScopedAmbientBody(
             controller: controller,
             activePalette: activePalette,
@@ -1331,6 +1424,10 @@ class _AppShellState extends State<AppShell> {
                                 ambientPalette: controller.currentPalette,
                                 onPlayPause: () =>
                                     unawaited(controller.togglePlayPause()),
+                                onNextTrack: () =>
+                                    unawaited(controller.nextTrack()),
+                                onPreviousTrack: () =>
+                                    unawaited(controller.previousTrack()),
                                 onTap: () => _handleOpenNowPlaying(
                                   context,
                                   liveState,

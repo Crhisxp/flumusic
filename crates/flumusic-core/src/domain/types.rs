@@ -132,6 +132,32 @@ pub struct LyricsLine {
     pub words: Option<Vec<LyricsWord>>,
 }
 
+/// Transformation mode supported by the lyrics romanizer/translator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LyricsTransformMode {
+    Romanize,
+    Translate,
+}
+
+/// Outcome status returned by a lyrics romanization or translation request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LyricsTransformStatus {
+    Ready,
+    AlreadyRomanized,
+    SameLanguage,
+    Unavailable,
+}
+
+/// Result of romanizing or translating a batch of lyrics lines.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LyricsTransformResult {
+    pub mode: LyricsTransformMode,
+    pub status: LyricsTransformStatus,
+    pub target_lang: String,
+    pub detected_lang: Option<String>,
+    pub lines: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AudioQueue {
     pub items: Vec<Track>,

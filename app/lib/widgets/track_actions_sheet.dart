@@ -16,6 +16,10 @@ Future<void> showTrackActionsSheet(
   bool isPowerSaveMode = false,
   DownloadStatus downloadStatus = DownloadStatus.available,
   String? albumId,
+  String? sleepTimerLabel,
+  ValueChanged<int>? onSetSleepTimerMinutes,
+  VoidCallback? onSetSleepTimerEndOfTrack,
+  VoidCallback? onCancelSleepTimer,
   VoidCallback? onToggleDownload,
   VoidCallback? onPlayNext,
   VoidCallback? onAddToQueue,
@@ -34,6 +38,10 @@ Future<void> showTrackActionsSheet(
         isPowerSaveMode: isPowerSaveMode,
         downloadStatus: downloadStatus,
         albumId: albumId,
+        sleepTimerLabel: sleepTimerLabel,
+        onSetSleepTimerMinutes: onSetSleepTimerMinutes,
+        onSetSleepTimerEndOfTrack: onSetSleepTimerEndOfTrack,
+        onCancelSleepTimer: onCancelSleepTimer,
         onToggleDownload: onToggleDownload,
         onPlayNext: onPlayNext,
         onAddToQueue: onAddToQueue,
@@ -54,6 +62,10 @@ class TrackActionsSheet extends StatelessWidget {
     this.isPowerSaveMode = false,
     this.downloadStatus = DownloadStatus.available,
     this.albumId,
+    this.sleepTimerLabel,
+    this.onSetSleepTimerMinutes,
+    this.onSetSleepTimerEndOfTrack,
+    this.onCancelSleepTimer,
     this.onToggleDownload,
     this.onPlayNext,
     this.onAddToQueue,
@@ -67,6 +79,10 @@ class TrackActionsSheet extends StatelessWidget {
   final bool isPowerSaveMode;
   final DownloadStatus downloadStatus;
   final String? albumId;
+  final String? sleepTimerLabel;
+  final ValueChanged<int>? onSetSleepTimerMinutes;
+  final VoidCallback? onSetSleepTimerEndOfTrack;
+  final VoidCallback? onCancelSleepTimer;
   final VoidCallback? onToggleDownload;
   final VoidCallback? onPlayNext;
   final VoidCallback? onAddToQueue;
@@ -74,6 +90,11 @@ class TrackActionsSheet extends StatelessWidget {
   final VoidCallback? onGoToArtist;
   final VoidCallback? onGoToAlbum;
   final VoidCallback? onShare;
+
+  bool get _hasSleepTimerActions =>
+      onSetSleepTimerMinutes != null ||
+      onSetSleepTimerEndOfTrack != null ||
+      onCancelSleepTimer != null;
 
   bool get _hasAlbumReference {
     final String? explicitId = albumId?.trim();
@@ -212,6 +233,17 @@ class TrackActionsSheet extends StatelessWidget {
                     label: 'Ir al álbum',
                     onTap: () => _handleAction(context, onGoToAlbum),
                   ),
+                if (_hasSleepTimerActions)
+                  _ActionRow(
+                    key: const ValueKey<String>('track_action_sleep_timer'),
+                    icon: (sleepTimerLabel != null &&
+                            sleepTimerLabel!.isNotEmpty)
+                        ? CupertinoIcons.moon_zzz_fill
+                        : CupertinoIcons.moon_zzz,
+                    label: 'Temporizador',
+                    trailingLabel: sleepTimerLabel,
+                    onTap: () => _openSleepTimerSheet(context),
+                  ),
                 _ActionRow(
                   icon: CupertinoIcons.share,
                   label: 'Share',
@@ -222,6 +254,101 @@ class TrackActionsSheet extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+
+  void _openSleepTimerSheet(BuildContext context) {
+    final NavigatorState navigator = Navigator.of(context);
+    final bool isActive =
+        sleepTimerLabel != null && sleepTimerLabel!.trim().isNotEmpty;
+    final ValueChanged<int>? onMinutes = onSetSleepTimerMinutes;
+    final VoidCallback? onEndOfTrack = onSetSleepTimerEndOfTrack;
+    final VoidCallback? onCancel = onCancelSleepTimer;
+    final bool powerSave = isPowerSaveMode;
+    navigator.pop();
+    showModalBottomSheet<void>(
+      context: navigator.context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (BuildContext sheetContext) {
+        return SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.all(FlumusicSpacing.sm),
+            child: GlassSurface(
+              borderRadius: FlumusicRadius.xl,
+              useBlur: false,
+              variant: GlassSurfaceVariant.regular,
+              showOuterShadow: true,
+              isPowerSaveMode: powerSave,
+              backgroundColor: FlumusicColors.surfaceContainer,
+              padding: const EdgeInsets.only(
+                top: FlumusicSpacing.smMd,
+                bottom: FlumusicSpacing.sm,
+              ),
+              child: Material(
+                type: MaterialType.transparency,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    Center(
+                      child: ClipRRect(
+                        borderRadius: FlumusicRadius.fullRadius,
+                        child: ColoredBox(
+                          color: FlumusicColors.muted.withValues(alpha: 0.6),
+                          child: const SizedBox(width: 36.0, height: 4.0),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: FlumusicSpacing.md),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: FlumusicSpacing.md,
+                      ),
+                      child: Text(
+                        'Temporizador',
+                        style: FlumusicTypography.titleMd,
+                      ),
+                    ),
+                    const SizedBox(height: FlumusicSpacing.xs),
+                    for (final int minutes in const <int>[15, 30, 45, 60])
+                      _ActionRow(
+                        key: ValueKey<String>('sleep_timer_preset_$minutes'),
+                        icon: CupertinoIcons.clock,
+                        label: '$minutes min',
+                        onTap: () {
+                          Navigator.of(sheetContext).pop();
+                          onMinutes?.call(minutes);
+                        },
+                      ),
+                    if (onEndOfTrack != null)
+                      _ActionRow(
+                        key: const ValueKey<String>('sleep_timer_end_of_track'),
+                        icon: CupertinoIcons.music_note,
+                        label: 'Al terminar esta canción',
+                        onTap: () {
+                          Navigator.of(sheetContext).pop();
+                          onEndOfTrack();
+                        },
+                      ),
+                    if (isActive && onCancel != null)
+                      _ActionRow(
+                        key: const ValueKey<String>('sleep_timer_cancel'),
+                        icon: CupertinoIcons.xmark_circle,
+                        label: 'Cancelar',
+                        onTap: () {
+                          Navigator.of(sheetContext).pop();
+                          onCancel();
+                        },
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -236,11 +363,13 @@ class _ActionRow extends StatelessWidget {
     super.key,
     required this.icon,
     required this.label,
+    this.trailingLabel,
     required this.onTap,
   });
 
   final IconData icon;
   final String label;
+  final String? trailingLabel;
   final VoidCallback onTap;
 
   @override
@@ -268,6 +397,16 @@ class _ActionRow extends StatelessWidget {
                 ),
               ),
             ),
+            if (trailingLabel != null && trailingLabel!.isNotEmpty)
+              Text(
+                trailingLabel!,
+                style: FlumusicTypography.labelSm.copyWith(
+                  color: FlumusicColors.accent,
+                  fontFeatures: const <FontFeature>[
+                    FontFeature.tabularFigures(),
+                  ],
+                ),
+              ),
           ],
         ),
       ),

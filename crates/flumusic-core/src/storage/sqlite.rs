@@ -15,6 +15,7 @@ use crate::providers::lyrics::lyrics_kind_rank;
 use crate::storage::{
     clamp_lyrics_offset_ms, MetadataSyncProvider, ARTWORK_CACHE_TTL_MS,
     ARTWORK_NEGATIVE_CACHE_TTL_MS, LYRICS_CACHE_TTL_MS, LYRICS_NEGATIVE_CACHE_TTL_MS,
+    LYRICS_TRANSLATION_CACHE_TTL_MS,
 };
 
 const MIGRATION_001: &str = r#"
@@ -150,12 +151,30 @@ CREATE INDEX IF NOT EXISTS idx_downloads_auto_lru
     ON downloads (is_auto_download, last_played_at_epoch_ms ASC);
 "#;
 
+const MIGRATION_006: &str = r#"
+CREATE TABLE IF NOT EXISTS lyrics_translation_cache (
+    canonical_key TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    target_lang TEXT NOT NULL,
+    lines_hash TEXT NOT NULL,
+    lines_json TEXT NOT NULL,
+    detected_lang TEXT,
+    cached_at_epoch_ms INTEGER NOT NULL,
+    expires_at_epoch_ms INTEGER NOT NULL,
+    PRIMARY KEY (canonical_key, mode, target_lang, lines_hash)
+);
+
+CREATE INDEX IF NOT EXISTS idx_lyrics_translation_cache_expires_at
+    ON lyrics_translation_cache (expires_at_epoch_ms);
+"#;
+
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, MIGRATION_001),
     (2, MIGRATION_002),
     (3, MIGRATION_003),
     (4, MIGRATION_004),
     (5, MIGRATION_005),
+    (6, MIGRATION_006),
 ];
 
 const SETTING_LYRICS_OFFSET_MS: &str = "lyrics_offset_ms";
@@ -1574,6 +1593,101 @@ impl MetadataSyncProvider for SqliteMetadataStore {
         }
         Ok(out)
     }
+
+    fn save_lyrics_translation_cache(
+        &self,
+        canonical_key: &str,
+        mode: &str,
+        target_lang: &str,
+        lines_hash: &str,
+        lines_json: &str,
+        detected_lang: Option<&str>,
+        cached_at_epoch_ms: u64,
+    ) -> Result<(), PlaybackError> {
+        let op = "save_lyrics_translation_cache";
+        let expires_at_epoch_ms =
+            cached_at_epoch_ms.saturating_add(LYRICS_TRANSLATION_CACHE_TTL_MS);
+        let cached_at = u64_to_i64(cached_at_epoch_ms, op)?;
+        let expires_at = u64_to_i64(expires_at_epoch_ms, op)?;
+        let conn = self.lock_conn(op)?;
+        conn.execute(
+            "INSERT INTO lyrics_translation_cache (
+                 canonical_key, mode, target_lang, lines_hash, lines_json,
+                 detected_lang, cached_at_epoch_ms, expires_at_epoch_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(canonical_key, mode, target_lang, lines_hash) DO UPDATE SET
+                 lines_json = excluded.lines_json,
+                 detected_lang = excluded.detected_lang,
+                 cached_at_epoch_ms = excluded.cached_at_epoch_ms,
+                 expires_at_epoch_ms = excluded.expires_at_epoch_ms",
+            params![
+                canonical_key,
+                mode,
+                target_lang,
+                lines_hash,
+                lines_json,
+                detected_lang,
+                cached_at,
+                expires_at,
+            ],
+        )
+        .map_err(|err| storage_error(op, err.to_string()))?;
+        Ok(())
+    }
+
+    fn load_lyrics_translation_cache(
+        &self,
+        canonical_key: &str,
+        mode: &str,
+        target_lang: &str,
+        lines_hash: &str,
+        now_epoch_ms: u64,
+    ) -> Result<Option<(String, Option<String>)>, PlaybackError> {
+        let op = "load_lyrics_translation_cache";
+        let mut conn = self.lock_conn(op)?;
+        let tx = conn
+            .transaction()
+            .map_err(|err| storage_error(op, err.to_string()))?;
+        let row_opt: Option<(String, Option<String>, i64)> = tx
+            .query_row(
+                "SELECT lines_json, detected_lang, expires_at_epoch_ms
+                 FROM lyrics_translation_cache
+                 WHERE canonical_key = ?1
+                   AND mode = ?2
+                   AND target_lang = ?3
+                   AND lines_hash = ?4",
+                params![canonical_key, mode, target_lang, lines_hash],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+            .map_err(|err| storage_error(op, err.to_string()))?;
+
+        let Some((lines_json, detected_lang, expires_at_i64)) = row_opt else {
+            tx.commit()
+                .map_err(|err| storage_error(op, err.to_string()))?;
+            return Ok(None);
+        };
+
+        let expires_at = i64_to_u64(expires_at_i64, op)?;
+        if now_epoch_ms >= expires_at {
+            tx.execute(
+                "DELETE FROM lyrics_translation_cache
+                 WHERE canonical_key = ?1
+                   AND mode = ?2
+                   AND target_lang = ?3
+                   AND lines_hash = ?4",
+                params![canonical_key, mode, target_lang, lines_hash],
+            )
+            .map_err(|err| storage_error(op, err.to_string()))?;
+            tx.commit()
+                .map_err(|err| storage_error(op, err.to_string()))?;
+            return Ok(None);
+        }
+
+        tx.commit()
+            .map_err(|err| storage_error(op, err.to_string()))?;
+        Ok(Some((lines_json, detected_lang)))
+    }
 }
 
 fn read_download_row(
@@ -2151,7 +2265,7 @@ mod tests {
                     row.get(0)
                 })
                 .expect("count migrations");
-            assert_eq!(migration_count, 5);
+            assert_eq!(migration_count, 6);
             drop(conn);
 
             store.add_favorite(&track, 1000).expect("add favorite");
@@ -3540,5 +3654,73 @@ mod tests {
         assert_eq!(after_all.artwork_entries, 0);
         assert_eq!(after_all.home_feed_entries, 0);
         assert_eq!(after_all.downloaded_tracks, 2);
+    }
+
+    #[test]
+    fn lyrics_translation_cache_hit_hash_miss_and_28d_ttl_eviction() {
+        let store = SqliteMetadataStore::open_in_memory().expect("in-memory store");
+        let key = "artist::song::180";
+
+        assert!(store
+            .load_lyrics_translation_cache(key, "translate", "es", "hash-a", 1_000)
+            .unwrap()
+            .is_none());
+
+        store
+            .save_lyrics_translation_cache(
+                key,
+                "translate",
+                "es",
+                "hash-a",
+                r#"["Hola"]"#,
+                Some("en"),
+                1_000,
+            )
+            .unwrap();
+
+        // Hit within 28d TTL
+        let hit = store
+            .load_lyrics_translation_cache(
+                key,
+                "translate",
+                "es",
+                "hash-a",
+                1_000 + LYRICS_TRANSLATION_CACHE_TTL_MS - 1,
+            )
+            .unwrap();
+        assert_eq!(
+            hit,
+            Some((r#"["Hola"]"#.to_string(), Some("en".to_string())))
+        );
+
+        // Different lines_hash or mode or target_lang misses
+        assert!(store
+            .load_lyrics_translation_cache(key, "translate", "es", "hash-b", 2_000)
+            .unwrap()
+            .is_none());
+        assert!(store
+            .load_lyrics_translation_cache(key, "romanize", "es", "hash-a", 2_000)
+            .unwrap()
+            .is_none());
+        assert!(store
+            .load_lyrics_translation_cache(key, "translate", "fr", "hash-a", 2_000)
+            .unwrap()
+            .is_none());
+
+        // Exact TTL boundary expires and evicts row
+        assert!(store
+            .load_lyrics_translation_cache(
+                key,
+                "translate",
+                "es",
+                "hash-a",
+                1_000 + LYRICS_TRANSLATION_CACHE_TTL_MS,
+            )
+            .unwrap()
+            .is_none());
+        assert!(store
+            .load_lyrics_translation_cache(key, "translate", "es", "hash-a", 2_000)
+            .unwrap()
+            .is_none());
     }
 }

@@ -6,6 +6,7 @@ import 'package:flutter/cupertino.dart' show CupertinoIcons;
 import 'package:flutter/material.dart';
 
 import '../state/lyrics_font_service.dart';
+import '../state/visual_preferences_service.dart';
 import '../theme/flumusic_theme.dart';
 import '../theme/flumusic_tokens.dart';
 import 'glass_surface.dart';
@@ -32,6 +33,12 @@ Future<void> showLyricsAppearanceSheet(
   Listenable? externalListenable,
   int Function()? offsetReader,
   String? lyricsSourceLabel,
+  bool autoRomanize = false,
+  bool autoTranslate = false,
+  String translationLangCode = kSystemLyricsTranslationLang,
+  ValueChanged<bool>? onAutoRomanizeChanged,
+  ValueChanged<bool>? onAutoTranslateChanged,
+  ValueChanged<String>? onTranslationLangChanged,
 }) {
   return showModalBottomSheet<void>(
     context: context,
@@ -49,6 +56,12 @@ Future<void> showLyricsAppearanceSheet(
             onImportFont: onImportFont,
             isPowerSaveMode: isPowerSaveMode,
             lyricsSourceLabel: lyricsSourceLabel,
+            autoRomanize: autoRomanize,
+            autoTranslate: autoTranslate,
+            translationLangCode: translationLangCode,
+            onAutoRomanizeChanged: onAutoRomanizeChanged,
+            onAutoTranslateChanged: onAutoTranslateChanged,
+            onTranslationLangChanged: onTranslationLangChanged,
           ),
         );
       }
@@ -60,6 +73,12 @@ Future<void> showLyricsAppearanceSheet(
         onImportFont: onImportFont,
         isPowerSaveMode: isPowerSaveMode,
         lyricsSourceLabel: lyricsSourceLabel,
+        autoRomanize: autoRomanize,
+        autoTranslate: autoTranslate,
+        translationLangCode: translationLangCode,
+        onAutoRomanizeChanged: onAutoRomanizeChanged,
+        onAutoTranslateChanged: onAutoTranslateChanged,
+        onTranslationLangChanged: onTranslationLangChanged,
       );
     },
   );
@@ -77,6 +96,12 @@ class LyricsAppearanceSheet extends StatefulWidget {
     this.onImportFont,
     this.isPowerSaveMode = false,
     this.lyricsSourceLabel,
+    this.autoRomanize = false,
+    this.autoTranslate = false,
+    this.translationLangCode = kSystemLyricsTranslationLang,
+    this.onAutoRomanizeChanged,
+    this.onAutoTranslateChanged,
+    this.onTranslationLangChanged,
   });
 
   final LyricsFontService fontService;
@@ -86,6 +111,12 @@ class LyricsAppearanceSheet extends StatefulWidget {
   final Future<ImportedLyricsFont?> Function()? onImportFont;
   final bool isPowerSaveMode;
   final String? lyricsSourceLabel;
+  final bool autoRomanize;
+  final bool autoTranslate;
+  final String translationLangCode;
+  final ValueChanged<bool>? onAutoRomanizeChanged;
+  final ValueChanged<bool>? onAutoTranslateChanged;
+  final ValueChanged<String>? onTranslationLangChanged;
 
   @override
   State<LyricsAppearanceSheet> createState() => _LyricsAppearanceSheetState();
@@ -95,6 +126,9 @@ class _LyricsAppearanceSheetState extends State<LyricsAppearanceSheet> {
   final TextEditingController _fontSearchController = TextEditingController();
   late int _offsetMs;
   late double _fontScale;
+  late bool _autoRomanize;
+  late bool _autoTranslate;
+  late String _translationLangCode;
   String _fontSearchQuery = '';
   String? _inlineError;
   bool _importing = false;
@@ -105,6 +139,9 @@ class _LyricsAppearanceSheetState extends State<LyricsAppearanceSheet> {
     _offsetMs = widget.lyricsOffsetMs.clamp(-1500, 1500);
     _fontScale = widget.fontService.fontScale
         .clamp(kLyricsFontScaleMin, kLyricsFontScaleMax);
+    _autoRomanize = widget.autoRomanize;
+    _autoTranslate = widget.autoTranslate;
+    _translationLangCode = widget.translationLangCode;
   }
 
   @override
@@ -122,6 +159,15 @@ class _LyricsAppearanceSheetState extends State<LyricsAppearanceSheet> {
     if (oldWidget.fontService != widget.fontService) {
       _fontScale = widget.fontService.fontScale
           .clamp(kLyricsFontScaleMin, kLyricsFontScaleMax);
+    }
+    if (oldWidget.autoRomanize != widget.autoRomanize) {
+      _autoRomanize = widget.autoRomanize;
+    }
+    if (oldWidget.autoTranslate != widget.autoTranslate) {
+      _autoTranslate = widget.autoTranslate;
+    }
+    if (oldWidget.translationLangCode != widget.translationLangCode) {
+      _translationLangCode = widget.translationLangCode;
     }
   }
 
@@ -647,6 +693,116 @@ class _LyricsAppearanceSheetState extends State<LyricsAppearanceSheet> {
               : const Icon(CupertinoIcons.arrow_up_doc, size: 18.0),
           label: const Text('Importar fuente (.ttf / .otf)'),
         ),
+        if (widget.onAutoRomanizeChanged != null ||
+            widget.onAutoTranslateChanged != null ||
+            widget.onTranslationLangChanged != null) ...<Widget>[
+          const SizedBox(height: FlumusicSpacing.md),
+          const Divider(
+            height: 1.0,
+            thickness: 1.0,
+            color: FlumusicColors.glassBorder,
+          ),
+          const SizedBox(height: FlumusicSpacing.sm),
+          if (widget.onAutoRomanizeChanged != null)
+            SwitchListTile.adaptive(
+              key: const ValueKey<String>('lyrics_auto_romanize_switch'),
+              contentPadding: EdgeInsets.zero,
+              title: const Text(
+                'Auto-romanizar',
+                style: FlumusicTypography.bodyMd,
+              ),
+              value: _autoRomanize,
+              activeThumbColor: FlumusicColors.onSurface,
+              activeTrackColor: FlumusicColors.accent,
+              onChanged: (bool enabled) {
+                setState(() => _autoRomanize = enabled);
+                widget.onAutoRomanizeChanged!(enabled);
+              },
+            ),
+          if (widget.onAutoTranslateChanged != null)
+            SwitchListTile.adaptive(
+              key: const ValueKey<String>('lyrics_auto_translate_switch'),
+              contentPadding: EdgeInsets.zero,
+              title: const Text(
+                'Auto-traducir',
+                style: FlumusicTypography.bodyMd,
+              ),
+              value: _autoTranslate,
+              activeThumbColor: FlumusicColors.onSurface,
+              activeTrackColor: FlumusicColors.accent,
+              onChanged: (bool enabled) {
+                setState(() => _autoTranslate = enabled);
+                widget.onAutoTranslateChanged!(enabled);
+              },
+            ),
+          if (widget.onTranslationLangChanged != null)
+            ListTile(
+              key: const ValueKey<String>('lyrics_translation_lang_row'),
+              contentPadding: EdgeInsets.zero,
+              title: const Text(
+                'Idioma de traducción',
+                style: FlumusicTypography.bodyMd,
+              ),
+              subtitle: Text(
+                lyricsTranslationLangLabel(_translationLangCode),
+                style: FlumusicTypography.bodySm,
+              ),
+              trailing: const Icon(
+                CupertinoIcons.chevron_right,
+                size: 16.0,
+                color: FlumusicColors.onSurfaceVariant,
+              ),
+              onTap: () => showModalBottomSheet<void>(
+                context: context,
+                backgroundColor: Colors.transparent,
+                isScrollControlled: true,
+                builder: (BuildContext langCtx) => SafeArea(
+                  top: false,
+                  child: Container(
+                    margin: const EdgeInsets.all(FlumusicSpacing.sm),
+                    padding: const EdgeInsets.symmetric(
+                      vertical: FlumusicSpacing.sm,
+                    ),
+                    decoration: BoxDecoration(
+                      color: FlumusicColors.surfaceContainer,
+                      borderRadius: BorderRadius.circular(FlumusicRadius.xl),
+                      border: Border.all(color: FlumusicColors.glassBorder),
+                    ),
+                    child: Material(
+                      type: MaterialType.transparency,
+                      child: ListView(
+                        shrinkWrap: true,
+                        children: <Widget>[
+                          for (final ({String code, String label}) item
+                              in kFlumusicLyricsTranslationLanguages)
+                            ListTile(
+                              title: Text(
+                                item.label,
+                                style: FlumusicTypography.bodyMd,
+                              ),
+                              trailing: _translationLangCode == item.code
+                                  ? const Icon(
+                                      CupertinoIcons.check_mark,
+                                      size: 18.0,
+                                      color: FlumusicColors.accent,
+                                    )
+                                  : null,
+                              onTap: () {
+                                setState(
+                                  () => _translationLangCode = item.code,
+                                );
+                                widget.onTranslationLangChanged!(item.code);
+                                Navigator.of(langCtx).pop();
+                              },
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
       ],
     );
   }

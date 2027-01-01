@@ -335,6 +335,32 @@ class MethodChannelNativeAudioPlayerBridge implements NativeAudioPlayerBridge {
     );
   }
 
+  /// Linearly fades volume down to 0 over [durationMs], pauses playback, and
+  /// restores the prior volume level for the next resume.
+  Future<void> fadeOutAndPause({int durationMs = 12000}) async {
+    try {
+      await _methodChannel.invokeMethod<void>(
+        'fadeOutAndPause',
+        <String, Object?>{'durationMs': durationMs},
+      );
+    } on MissingPluginException {
+      return;
+    } on PlatformException {
+      return;
+    }
+  }
+
+  /// Cancels any active sleep-timer fade-out and restores the user volume.
+  Future<void> cancelFadeOut() async {
+    try {
+      await _methodChannel.invokeMethod<void>('cancelFadeOut');
+    } on MissingPluginException {
+      return;
+    } on PlatformException {
+      return;
+    }
+  }
+
   @override
   Stream<NativeAudioPlayerEvent> get events => _eventsChannel
       .receiveBroadcastStream()

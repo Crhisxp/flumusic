@@ -8,6 +8,7 @@ import 'src/rust/frb_generated.dart';
 import 'state/flumusic_controller.dart';
 import 'state/flumusic_gateway.dart';
 import 'state/platform_media_bridge.dart';
+import 'state/visual_preferences_service.dart';
 import 'theme/flumusic_theme.dart';
 
 Future<void> main() async {
@@ -88,13 +89,30 @@ class _FlumusicAppState extends State<FlumusicApp>
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Flumusic',
-      debugShowCheckedModeBanner: false,
-      theme: FlumusicTheme.dark(),
-      darkTheme: FlumusicTheme.dark(),
-      themeMode: ThemeMode.dark,
-      home: AppShell(controller: _controller),
+    return ListenableBuilder(
+      listenable: _controller,
+      builder: (BuildContext context, _) {
+        final VisualPreferencesService prefs =
+            _controller.visualPreferencesService;
+        final Color accent = prefs.dynamicAccentFromArtwork
+            ? _controller.currentPalette.primary
+            : prefs.accentColor;
+        final ThemeMode resolvedThemeMode = switch (prefs.themeMode) {
+          AppThemeMode.system => ThemeMode.system,
+          AppThemeMode.light => ThemeMode.light,
+          AppThemeMode.dark || AppThemeMode.amoled => ThemeMode.dark,
+        };
+        return MaterialApp(
+          title: 'Flumusic',
+          debugShowCheckedModeBanner: false,
+          theme: FlumusicTheme.light(accent: accent),
+          darkTheme: prefs.themeMode == AppThemeMode.amoled
+              ? FlumusicTheme.amoled(accent: accent)
+              : FlumusicTheme.dark(accent: accent),
+          themeMode: resolvedThemeMode,
+          home: AppShell(controller: _controller),
+        );
+      },
     );
   }
 }
