@@ -286,7 +286,9 @@ impl PreparedLines {
                 continue;
             }
             if let Some(&u_idx) = dedup_index.get(&clean) {
-                occurrences[u_idx].push(idx);
+                if let Some(slots) = occurrences.get_mut(u_idx) {
+                    slots.push(idx);
+                }
             } else {
                 let u_idx = unique_lines.len();
                 dedup_index.insert(clean.clone(), u_idx);
@@ -307,7 +309,9 @@ impl PreparedLines {
         for (u_idx, text) in unique_outputs.iter().enumerate() {
             if let Some(indices) = self.occurrences.get(u_idx) {
                 for &orig_idx in indices {
-                    reconstructed[orig_idx] = text.clone();
+                    if let Some(slot) = reconstructed.get_mut(orig_idx) {
+                        *slot = text.clone();
+                    }
                 }
             }
         }
@@ -1081,7 +1085,6 @@ impl LyricsTranslator {
             mode,
             initial_sl,
             http_target,
-            song_has_kana,
         );
 
         if mode != LyricsTransformMode::Romanize {
@@ -1121,7 +1124,6 @@ impl LyricsTranslator {
                             mode,
                             script_sl,
                             http_target,
-                            song_has_kana,
                         ) {
                             let old_bad = residual_indices.len();
                             let new_bad =
@@ -1136,11 +1138,11 @@ impl LyricsTranslator {
 
                 // Rescue any remaining individual lines with residual non-Latin characters
                 // line-by-line using explicit script `sl` (`ja`, `zh-CN`, `ko`, `ru`, `ar`, etc.).
-                for idx in 0..lines.len() {
-                    if !line_has_non_latin(&lines[idx]) {
+                for (line_out, raw_line) in lines.iter_mut().zip(chunk.iter()) {
+                    if !line_has_non_latin(line_out) {
                         continue;
                     }
-                    let single = std::slice::from_ref(&chunk[idx]);
+                    let single = std::slice::from_ref(raw_line);
                     if let Some((rescued, rescued_lang)) = self.rescue_single_romanize_line(
                         endpoint,
                         single,
@@ -1148,7 +1150,7 @@ impl LyricsTranslator {
                         http_target,
                         song_has_kana,
                     ) {
-                        lines[idx] = rescued;
+                        *line_out = rescued;
                         if detected_lang.is_none() {
                             detected_lang = rescued_lang;
                         }
@@ -1170,7 +1172,6 @@ impl LyricsTranslator {
                         mode,
                         script_sl,
                         http_target,
-                        song_has_kana,
                     );
                 }
                 ChunkAttempt::Failed
@@ -1191,7 +1192,11 @@ impl LyricsTranslator {
         let mut candidates: Vec<&'static str> = Vec::new();
         if let Some(sl) = primary_sl {
             candidates.push(sl);
-            if sl == "ja" && !single[0].chars().any(is_hiragana_or_katakana) {
+            if sl == "ja"
+                && single
+                    .first()
+                    .is_some_and(|line| !line.chars().any(is_hiragana_or_katakana))
+            {
                 candidates.push("zh-CN");
             } else if sl == "zh-CN" {
                 candidates.push("ja");
@@ -1235,7 +1240,6 @@ impl LyricsTranslator {
         mode: LyricsTransformMode,
         source_lang: &str,
         http_target: &str,
-        song_has_kana: bool,
     ) -> ChunkAttempt {
         match self.try_google_chunk_once(endpoint, chunk, chunk_idx, mode, source_lang, http_target)
         {
@@ -1251,25 +1255,27 @@ impl LyricsTranslator {
                     return ChunkAttempt::Failed;
                 }
                 let mid = chunk.len() / 2;
+                let (Some(left_chunk), Some(right_chunk)) = (chunk.get(..mid), chunk.get(mid..))
+                else {
+                    return ChunkAttempt::Failed;
+                };
                 let left = self.try_google_chunk_with_sl(
                     endpoint,
-                    &chunk[..mid],
+                    left_chunk,
                     chunk_idx,
                     mode,
                     source_lang,
                     http_target,
-                    song_has_kana,
                 );
                 let right = self.try_google_chunk_with_sl(
                     endpoint,
-                    &chunk[mid..],
+                    right_chunk,
                     chunk_idx,
                     mode,
                     source_lang,
                     http_target,
-                    song_has_kana,
                 );
-                merge_subchunk_attempts(left, right, &chunk[..mid], &chunk[mid..])
+                merge_subchunk_attempts(left, right, left_chunk, right_chunk)
             }
         }
     }
@@ -1476,11 +1482,11 @@ impl LyricsTranslator {
             mut detected_lang,
         } = attempt
         {
-            for idx in 0..lines.len() {
-                if !line_has_non_latin(&lines[idx]) {
+            for (line_out, raw_line) in lines.iter_mut().zip(chunk.iter()) {
+                if !line_has_non_latin(line_out) {
                     continue;
                 }
-                let single = std::slice::from_ref(&chunk[idx]);
+                let single = std::slice::from_ref(raw_line);
                 let line_sl =
                     bing_lang_from_script(detect_script_source_lang(single, song_has_kana));
                 if let ChunkAttempt::Ready {
@@ -1496,7 +1502,7 @@ impl LyricsTranslator {
                 ) {
                     if let Some(rescued) = single_out.pop() {
                         if !line_has_non_latin(&rescued) {
-                            lines[idx] = rescued;
+                            *line_out = rescued;
                             if detected_lang.is_none() {
                                 detected_lang = single_lang;
                             }
@@ -1597,8 +1603,12 @@ impl LyricsTranslator {
                     return ChunkAttempt::Failed;
                 }
                 let mid = chunk.len() / 2;
+                let (Some(left_chunk), Some(right_chunk)) = (chunk.get(..mid), chunk.get(mid..))
+                else {
+                    return ChunkAttempt::Failed;
+                };
                 let left = self.try_bing_chunk_with_sl(
-                    &chunk[..mid],
+                    left_chunk,
                     chunk_idx,
                     mode,
                     from_lang,
@@ -1606,14 +1616,14 @@ impl LyricsTranslator {
                     false,
                 );
                 let right = self.try_bing_chunk_with_sl(
-                    &chunk[mid..],
+                    right_chunk,
                     chunk_idx,
                     mode,
                     from_lang,
                     http_target,
                     false,
                 );
-                merge_subchunk_attempts(left, right, &chunk[..mid], &chunk[mid..])
+                merge_subchunk_attempts(left, right, left_chunk, right_chunk)
             }
             BingParseOutcome::SessionExpired => {
                 if !retried_session {
@@ -1649,9 +1659,12 @@ impl LyricsTranslator {
         let joined = chunk.join("\n");
         if joined.chars().count() > MYMEMORY_MAX_QUERY_CHARS && chunk.len() > 1 {
             let mid = chunk.len() / 2;
-            let left = self.try_mymemory_chunk(&chunk[..mid], chunk_idx, http_target);
-            let right = self.try_mymemory_chunk(&chunk[mid..], chunk_idx, http_target);
-            return merge_subchunk_attempts(left, right, &chunk[..mid], &chunk[mid..]);
+            let (Some(left_chunk), Some(right_chunk)) = (chunk.get(..mid), chunk.get(mid..)) else {
+                return ChunkAttempt::Failed;
+            };
+            let left = self.try_mymemory_chunk(left_chunk, chunk_idx, http_target);
+            let right = self.try_mymemory_chunk(right_chunk, chunk_idx, http_target);
+            return merge_subchunk_attempts(left, right, left_chunk, right_chunk);
         }
 
         let url = format!(
@@ -1746,9 +1759,13 @@ impl LyricsTranslator {
             }
             GoogleParseOutcome::CountMismatch { .. } if chunk.len() > 1 => {
                 let mid = chunk.len() / 2;
-                let left = self.try_mymemory_chunk(&chunk[..mid], chunk_idx, http_target);
-                let right = self.try_mymemory_chunk(&chunk[mid..], chunk_idx, http_target);
-                merge_subchunk_attempts(left, right, &chunk[..mid], &chunk[mid..])
+                let (Some(left_chunk), Some(right_chunk)) = (chunk.get(..mid), chunk.get(mid..))
+                else {
+                    return ChunkAttempt::Failed;
+                };
+                let left = self.try_mymemory_chunk(left_chunk, chunk_idx, http_target);
+                let right = self.try_mymemory_chunk(right_chunk, chunk_idx, http_target);
+                merge_subchunk_attempts(left, right, left_chunk, right_chunk)
             }
             _ => ChunkAttempt::Failed,
         }

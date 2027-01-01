@@ -66,9 +66,7 @@ pub fn romanize_line_local(line: &str) -> String {
     let mut out = String::with_capacity(line.len().saturating_mul(2));
     let mut i = 0usize;
 
-    while i < chars.len() {
-        let ch = chars[i];
-
+    while let Some(&ch) = chars.get(i) {
         // 1. Korean Hangul syllable block (U+AC00..=U+D7A3)
         let cp = ch as u32;
         if (HANGUL_SYLLABLE_BASE..=HANGUL_SYLLABLE_END).contains(&cp) {
@@ -76,9 +74,15 @@ pub fn romanize_line_local(line: &str) -> String {
             let initial = s_idx / 588;
             let medial = (s_idx % 588) / 28;
             let final_c = s_idx % 28;
-            out.push_str(HANGUL_INITIALS[initial]);
-            out.push_str(HANGUL_MEDIALS[medial]);
-            out.push_str(HANGUL_FINALS[final_c]);
+            if let Some(part) = HANGUL_INITIALS.get(initial) {
+                out.push_str(part);
+            }
+            if let Some(part) = HANGUL_MEDIALS.get(medial) {
+                out.push_str(part);
+            }
+            if let Some(part) = HANGUL_FINALS.get(final_c) {
+                out.push_str(part);
+            }
             i += 1;
             continue;
         }
@@ -234,7 +238,7 @@ fn is_ascii_vowel(ch: char) -> bool {
 }
 
 fn last_ascii_vowel(s: &str) -> Option<char> {
-    s.chars().rev().next().filter(|&c| is_ascii_vowel(c))
+    s.chars().next_back().filter(|&c| is_ascii_vowel(c))
 }
 
 fn normalize_kana_to_hiragana(ch: char) -> Option<char> {

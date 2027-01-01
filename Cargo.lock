@@ -317,7 +317,7 @@ dependencies = [
 
 [[package]]
 name = "flumusic-core"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "rusqlite",
  "rustls",
@@ -330,7 +330,7 @@ dependencies = [
 
 [[package]]
 name = "flumusic-ffi"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "flumusic-core",
  "flutter_rust_bridge",
