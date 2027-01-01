@@ -102,6 +102,9 @@ class SettingsScreen extends StatefulWidget {
     this.downloadedTrackCount = 0,
     this.initialAppIcon = AppIconOption.vinyl,
     this.initialVisualStyle = FlumusicVisualStyle.liquidGlass,
+    this.initialThemeMode = AppThemeMode.dark,
+    this.initialDynamicAccentFromArtwork = false,
+    this.initialAccentColorArgb = kDefaultAccentColorArgb,
     this.initialPlayerBackgroundStyle,
     this.initialDynamicLyricsBackground = false,
     this.initialGlassTintLevel = kDefaultGlassTintLevel,
@@ -126,6 +129,9 @@ class SettingsScreen extends StatefulWidget {
     this.onAppPreferencesChanged,
     this.onAppIconChanged,
     this.onVisualStyleChanged,
+    this.onThemeModeChanged,
+    this.onDynamicAccentChanged,
+    this.onAccentColorChanged,
     this.onPlayerBackgroundStyleChanged,
     this.onGlassTintLevelChanged,
     this.onScrollLongTextChanged,
@@ -152,6 +158,9 @@ class SettingsScreen extends StatefulWidget {
   final int downloadedTrackCount;
   final AppIconOption initialAppIcon;
   final FlumusicVisualStyle initialVisualStyle;
+  final AppThemeMode initialThemeMode;
+  final bool initialDynamicAccentFromArtwork;
+  final int initialAccentColorArgb;
   final PlayerBackgroundStyle? initialPlayerBackgroundStyle;
   final bool initialDynamicLyricsBackground;
   final double initialGlassTintLevel;
@@ -171,6 +180,9 @@ class SettingsScreen extends StatefulWidget {
   final Future<void> Function(AppPreferences next)? onAppPreferencesChanged;
   final ValueChanged<AppIconOption>? onAppIconChanged;
   final ValueChanged<FlumusicVisualStyle>? onVisualStyleChanged;
+  final ValueChanged<AppThemeMode>? onThemeModeChanged;
+  final ValueChanged<bool>? onDynamicAccentChanged;
+  final ValueChanged<int>? onAccentColorChanged;
   final ValueChanged<PlayerBackgroundStyle>? onPlayerBackgroundStyleChanged;
   final ValueChanged<double>? onGlassTintLevelChanged;
   final ValueChanged<bool>? onScrollLongTextChanged;
@@ -195,6 +207,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late AppPreferences _prefs;
   late AppIconOption _selectedAppIcon;
   late FlumusicVisualStyle _selectedVisualStyle;
+  late AppThemeMode _selectedThemeMode;
+  late bool _dynamicAccentFromArtwork;
+  late int _accentColorArgb;
   late PlayerBackgroundStyle _selectedBackgroundStyle;
   late double _glassTintLevel;
   late bool _scrollLongText;
@@ -239,6 +254,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _prefs = _defaultPrefs();
     _selectedAppIcon = widget.initialAppIcon;
     _selectedVisualStyle = widget.initialVisualStyle;
+    _selectedThemeMode = widget.initialThemeMode;
+    _dynamicAccentFromArtwork = widget.initialDynamicAccentFromArtwork;
+    _accentColorArgb = widget.initialAccentColorArgb;
     _selectedBackgroundStyle = widget.initialPlayerBackgroundStyle ??
         (widget.initialDynamicLyricsBackground
             ? PlayerBackgroundStyle.rotating
@@ -265,6 +283,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
     if (oldWidget.initialVisualStyle != widget.initialVisualStyle) {
       _selectedVisualStyle = widget.initialVisualStyle;
+    }
+    if (oldWidget.initialThemeMode != widget.initialThemeMode) {
+      _selectedThemeMode = widget.initialThemeMode;
+    }
+    if (oldWidget.initialDynamicAccentFromArtwork !=
+        widget.initialDynamicAccentFromArtwork) {
+      _dynamicAccentFromArtwork = widget.initialDynamicAccentFromArtwork;
+    }
+    if (oldWidget.initialAccentColorArgb != widget.initialAccentColorArgb) {
+      _accentColorArgb = widget.initialAccentColorArgb;
     }
     if (oldWidget.initialPlayerBackgroundStyle !=
             widget.initialPlayerBackgroundStyle ||
@@ -437,6 +465,123 @@ class _SettingsScreenState extends State<SettingsScreen> {
       'better_lyrics' => 'BetterLyrics primero',
       _ => 'Karaoke primero',
     };
+  }
+
+  String _accentSummaryLabel() {
+    if (_dynamicAccentFromArtwork) {
+      return 'Dinámico';
+    }
+    for (final ({String id, String label, int argb}) swatch
+        in kFlumusicAccentSwatches) {
+      if (swatch.argb == _accentColorArgb) {
+        return swatch.label;
+      }
+    }
+    return 'Personalizado';
+  }
+
+  Future<void> _showAccentColorSheet(BuildContext context) {
+    return showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (BuildContext sheetContext) {
+        return _wrapModalSheetSurface(
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+              FlumusicSpacing.md,
+              FlumusicSpacing.smMd,
+              FlumusicSpacing.md,
+              FlumusicSpacing.lg,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Center(
+                  child: Container(
+                    width: 36.0,
+                    height: 4.0,
+                    decoration: BoxDecoration(
+                      color: FlumusicColors.muted.withValues(alpha: 0.6),
+                      borderRadius: FlumusicRadius.fullRadius,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: FlumusicSpacing.md),
+                const Text(
+                  'Color de acento',
+                  style: FlumusicTypography.titleMd,
+                ),
+                const SizedBox(height: FlumusicSpacing.sm),
+                _InsetSettingsRow(
+                  title: 'Dinámico por carátula',
+                  trailing: Switch.adaptive(
+                    key: const ValueKey<String>(
+                      'settings_accent_dynamic_switch',
+                    ),
+                    value: _dynamicAccentFromArtwork,
+                    activeThumbColor: FlumusicColors.onSurface,
+                    activeTrackColor: Color(_accentColorArgb),
+                    onChanged: (bool enabled) {
+                      setState(() {
+                        _dynamicAccentFromArtwork = enabled;
+                      });
+                      widget.onDynamicAccentChanged?.call(enabled);
+                      Navigator.of(sheetContext).pop();
+                    },
+                  ),
+                ),
+                const SizedBox(height: FlumusicSpacing.sm),
+                Wrap(
+                  spacing: FlumusicSpacing.smMd,
+                  runSpacing: FlumusicSpacing.smMd,
+                  children: <Widget>[
+                    for (final ({String id, String label, int argb}) swatch
+                        in kFlumusicAccentSwatches)
+                      Semantics(
+                        button: true,
+                        selected: !_dynamicAccentFromArtwork &&
+                            _accentColorArgb == swatch.argb,
+                        label: swatch.label,
+                        child: InkWell(
+                          key: ValueKey<String>(
+                            'settings_accent_swatch_${swatch.id}',
+                          ),
+                          borderRadius: FlumusicRadius.fullRadius,
+                          onTap: () {
+                            setState(() {
+                              _dynamicAccentFromArtwork = false;
+                              _accentColorArgb = swatch.argb;
+                            });
+                            widget.onAccentColorChanged?.call(swatch.argb);
+                            Navigator.of(sheetContext).pop();
+                          },
+                          child: Container(
+                            width: 40.0,
+                            height: 40.0,
+                            decoration: BoxDecoration(
+                              color: Color(swatch.argb),
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: (!_dynamicAccentFromArtwork &&
+                                        _accentColorArgb == swatch.argb)
+                                    ? FlumusicColors.onSurface
+                                    : Colors.transparent,
+                                width: 2.5,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
   }
 
   String _regionDisplayLabel(String code) {
@@ -878,25 +1023,39 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final Color scaffoldBg = Theme.of(context).scaffoldBackgroundColor;
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
     return FlumusicVisualStyleScope(
       style: _selectedVisualStyle,
       glassTintLevel: _glassTintLevel,
       scrollLongText: _scrollLongText,
+      themeMode: _selectedThemeMode,
+      accentColor: Color(_accentColorArgb),
       child: Scaffold(
-        backgroundColor: FlumusicColors.obsidian,
-        body: AmbientBackground(
-          accentColor: widget.ambientColor,
-          isPowerSaveMode: widget.isPowerSaveMode,
-          child: SafeArea(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                _buildTopBar(context),
-                Expanded(child: _buildBody(context)),
-              ],
-            ),
-          ),
-        ),
+        backgroundColor: scaffoldBg,
+        body: isDark
+            ? AmbientBackground(
+                accentColor: widget.ambientColor,
+                isPowerSaveMode: widget.isPowerSaveMode,
+                child: SafeArea(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      _buildTopBar(context),
+                      Expanded(child: _buildBody(context)),
+                    ],
+                  ),
+                ),
+              )
+            : SafeArea(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    _buildTopBar(context),
+                    Expanded(child: _buildBody(context)),
+                  ],
+                ),
+              ),
       ),
     );
   }
@@ -1207,6 +1366,56 @@ class _SettingsScreenState extends State<SettingsScreen> {
             _InsetSettingsGroup(
               isNormalMode: isNormalMode,
               children: <Widget>[
+                _InsetSettingsRow(
+                  key: const ValueKey<String>('settings_theme_mode_row'),
+                  title: 'Tema',
+                  value: _selectedThemeMode.label,
+                  showChevron: true,
+                  onTap: () => _showOptionSheet<AppThemeMode>(
+                    context: context,
+                    title: 'Tema',
+                    selectedValue: _selectedThemeMode,
+                    options: const <({
+                      AppThemeMode value,
+                      String label,
+                      Key? key,
+                    })>[
+                      (
+                        value: AppThemeMode.system,
+                        label: 'Sistema',
+                        key: ValueKey<String>('settings_theme_mode_system'),
+                      ),
+                      (
+                        value: AppThemeMode.dark,
+                        label: 'Oscuro',
+                        key: ValueKey<String>('settings_theme_mode_dark'),
+                      ),
+                      (
+                        value: AppThemeMode.amoled,
+                        label: 'AMOLED (Negro puro)',
+                        key: ValueKey<String>('settings_theme_mode_amoled'),
+                      ),
+                      (
+                        value: AppThemeMode.light,
+                        label: 'Claro',
+                        key: ValueKey<String>('settings_theme_mode_light'),
+                      ),
+                    ],
+                    onSelected: (AppThemeMode mode) {
+                      setState(() {
+                        _selectedThemeMode = mode;
+                      });
+                      widget.onThemeModeChanged?.call(mode);
+                    },
+                  ),
+                ),
+                _InsetSettingsRow(
+                  key: const ValueKey<String>('settings_accent_color_row'),
+                  title: 'Color de acento',
+                  value: _accentSummaryLabel(),
+                  showChevron: true,
+                  onTap: () => _showAccentColorSheet(context),
+                ),
                 _InsetSettingsRow(
                   key: const ValueKey<String>('settings_visual_style_row'),
                   title: 'Estilo visual',

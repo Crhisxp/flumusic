@@ -41,6 +41,27 @@ abstract final class FlumusicColors {
   static const Color iconPreviewGlyph = Color(0xFF161513);
 }
 
+/// Pure-black AMOLED surface tokens (`#000000` base).
+abstract final class FlumusicAmoledColors {
+  static const Color surface = Color(0xFF000000);
+  static const Color surfaceContainerLow = Color(0xFF0A0A0E);
+  static const Color surfaceContainer = Color(0xFF121218);
+  static const Color onSurface = Color(0xFFFFFFFF);
+  static const Color onSurfaceVariant = Color(0xFFB3B3BE);
+  static const Color outline = Color(0x1FFFFFFF);
+}
+
+/// High-contrast neutral light surface tokens.
+abstract final class FlumusicLightColors {
+  static const Color surface = Color(0xFFFAFAFC);
+  static const Color surfaceContainerLow = Color(0xFFFFFFFF);
+  static const Color surfaceContainer = Color(0xFFF0F0F5);
+  static const Color onSurface = Color(0xFF111116);
+  static const Color onSurfaceVariant = Color(0xFF52525E);
+  static const Color muted = Color(0xFF6E6E7A);
+  static const Color outline = Color(0x1F000000);
+}
+
 /// Disciplined 6-tone obsidian-tinted palette for Search genre browse surfaces.
 /// Replaces ad-hoc per-card hex literals while preserving atmospheric variety.
 abstract final class FlumusicGenreTones {

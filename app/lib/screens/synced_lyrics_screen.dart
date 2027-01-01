@@ -1429,34 +1429,36 @@ class _SyncedLyricsScreenState extends State<SyncedLyricsScreen>
     final bool isRouteCurrent = ModalRoute.of(context)?.isCurrent ?? true;
     final bool useRotatingBg = widget.backgroundStyle?.isRotating ??
         widget.dynamicBackgroundEnabled;
-    return Scaffold(
-      backgroundColor: FlumusicColors.obsidian,
-      body: DynamicArtworkBackground(
-        artworkUrl: widget.track?.artworkUrl,
-        imageProvider: widget.backgroundImageProvider,
-        accentColor: widget.ambientColor,
-        palette: widget.ambientPalette,
-        enabled: useRotatingBg,
-        isPlaying: widget.playbackStatus == PlaybackStatus.playing,
-        isActive: isRouteCurrent,
-        isPowerSaveMode: widget.isPowerSaveMode,
-        child: SafeArea(
-          child: Column(
-            children: <Widget>[
-              _CompactHeader(
-                track: widget.track,
-                isPlaying: widget.playbackStatus == PlaybackStatus.playing,
-                isPowerSaveMode: widget.isPowerSaveMode,
-                onClose: () => _handleClose(context),
-                onPlayPause: widget.onPlayPause,
-                onOpenAppearance: widget.onOpenAppearance,
-                onVerticalDragEnd: (DragEndDetails details) =>
-                    _handleHeaderVerticalDragEnd(context, details),
-              ),
-              Expanded(
-                child: _buildBody(context),
-              ),
-            ],
+    return ForceDarkContent(
+      child: Scaffold(
+        backgroundColor: FlumusicColors.obsidian,
+        body: DynamicArtworkBackground(
+          artworkUrl: widget.track?.artworkUrl,
+          imageProvider: widget.backgroundImageProvider,
+          accentColor: widget.ambientColor,
+          palette: widget.ambientPalette,
+          enabled: useRotatingBg,
+          isPlaying: widget.playbackStatus == PlaybackStatus.playing,
+          isActive: isRouteCurrent,
+          isPowerSaveMode: widget.isPowerSaveMode,
+          child: SafeArea(
+            child: Column(
+              children: <Widget>[
+                _CompactHeader(
+                  track: widget.track,
+                  isPlaying: widget.playbackStatus == PlaybackStatus.playing,
+                  isPowerSaveMode: widget.isPowerSaveMode,
+                  onClose: () => _handleClose(context),
+                  onPlayPause: widget.onPlayPause,
+                  onOpenAppearance: widget.onOpenAppearance,
+                  onVerticalDragEnd: (DragEndDetails details) =>
+                      _handleHeaderVerticalDragEnd(context, details),
+                ),
+                Expanded(
+                  child: _buildBody(context),
+                ),
+              ],
+            ),
           ),
         ),
       ),

@@ -712,6 +712,11 @@ class _AppShellState extends State<AppShell> {
               downloadedTrackCount: controller.downloadedTrackCount,
               initialAppIcon: controller.selectedAppIcon,
               initialVisualStyle: controller.visualStyle,
+              initialThemeMode: controller.visualPreferencesService.themeMode,
+              initialDynamicAccentFromArtwork: controller
+                  .visualPreferencesService.dynamicAccentFromArtwork,
+              initialAccentColorArgb:
+                  controller.visualPreferencesService.accentColorArgb,
               initialPlayerBackgroundStyle: controller.playerBackgroundStyle,
               initialDynamicLyricsBackground:
                   controller.dynamicLyricsBackground,
@@ -731,6 +736,16 @@ class _AppShellState extends State<AppShell> {
                   unawaited(controller.setAppIcon(icon)),
               onVisualStyleChanged: (FlumusicVisualStyle style) =>
                   unawaited(controller.setVisualStyle(style)),
+              onThemeModeChanged: (AppThemeMode mode) => unawaited(
+                controller.visualPreferencesService.setThemeMode(mode),
+              ),
+              onDynamicAccentChanged: (bool enabled) => unawaited(
+                controller.visualPreferencesService
+                    .setDynamicAccentFromArtwork(enabled),
+              ),
+              onAccentColorChanged: (int argb) => unawaited(
+                controller.visualPreferencesService.setAccentColorArgb(argb),
+              ),
               onPlayerBackgroundStyleChanged: (PlayerBackgroundStyle style) =>
                   unawaited(controller.setPlayerBackgroundStyle(style)),
               onGlassTintLevelChanged: (double level) =>
@@ -1294,6 +1309,13 @@ class _AppShellState extends State<AppShell> {
       style: controller?.visualStyle ?? FlumusicVisualStyle.liquidGlass,
       glassTintLevel: controller?.glassTintLevel ?? kDefaultGlassTintLevel,
       scrollLongText: controller?.scrollLongText ?? true,
+      themeMode:
+          controller?.visualPreferencesService.themeMode ?? AppThemeMode.dark,
+      accentColor: controller == null
+          ? const Color(kDefaultAccentColorArgb)
+          : (controller.visualPreferencesService.dynamicAccentFromArtwork
+              ? controller.currentPalette.primary
+              : controller.visualPreferencesService.accentColor),
       child: PopScope(
         canPop: _nestedRouteDepth == 0,
         onPopInvokedWithResult: (bool didPop, Object? result) {
@@ -1302,7 +1324,7 @@ class _AppShellState extends State<AppShell> {
           }
         },
         child: Scaffold(
-          backgroundColor: FlumusicColors.obsidian,
+          backgroundColor: Theme.of(context).scaffoldBackgroundColor,
           body: _buildScopedAmbientBody(
             controller: controller,
             activePalette: activePalette,

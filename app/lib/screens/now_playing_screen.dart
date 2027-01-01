@@ -371,48 +371,51 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
         ? (widget.videoThumbnailUrl ?? track?.artworkUrl)
         : track?.artworkUrl;
 
-    return Scaffold(
-      backgroundColor: FlumusicColors.obsidian,
-      body: DynamicArtworkBackground(
-        artworkUrl: bgArtworkUrl,
-        imageProvider: widget.backgroundImageProvider,
-        accentColor: widget.ambientColor,
-        palette: widget.ambientPalette,
-        enabled: _effectiveBackgroundStyle.isRotating,
-        isPlaying: playback?.status == PlaybackStatus.playing,
-        isActive: isRouteCurrent,
-        isPowerSaveMode: widget.isPowerSaveMode,
-        child: SafeArea(
-          child: GestureDetector(
-            key: const ValueKey<String>('now_playing_dismiss_gesture_surface'),
-            behavior: HitTestBehavior.translucent,
-            onVerticalDragStart: (_) => _dismissDragDy = 0.0,
-            onVerticalDragUpdate: (DragUpdateDetails details) {
-              if (details.delta.dy > 0 || _dismissDragDy > 0) {
-                _dismissDragDy += details.delta.dy;
-              }
-            },
-            onVerticalDragEnd: (DragEndDetails details) =>
-                _handleDismissDragEnd(details, context),
-            onVerticalDragCancel: () => _dismissDragDy = 0.0,
-            child: Column(
-              children: <Widget>[
-                _TopBar(
-                  onClose: () => _handleClose(context),
-                  isPowerSaveMode: widget.isPowerSaveMode,
-                  sleepTimerLabel: widget.sleepTimerLabel,
-                  sleepTimerLabelListenable: widget.sleepTimerLabelListenable,
-                  mediaModeToggle: showTopMediaToggle
-                      ? _MediaModeToggle(
-                          mediaMode: widget.mediaMode,
-                          isSwitching: widget.isSwitchingMediaMode,
-                          isPowerSaveMode: widget.isPowerSaveMode,
-                          onSwitch: widget.onSwitchMediaMode!,
-                        )
-                      : null,
-                ),
-                Expanded(child: _buildBody(context)),
-              ],
+    return ForceDarkContent(
+      child: Scaffold(
+        backgroundColor: FlumusicColors.obsidian,
+        body: DynamicArtworkBackground(
+          artworkUrl: bgArtworkUrl,
+          imageProvider: widget.backgroundImageProvider,
+          accentColor: widget.ambientColor,
+          palette: widget.ambientPalette,
+          enabled: _effectiveBackgroundStyle.isRotating,
+          isPlaying: playback?.status == PlaybackStatus.playing,
+          isActive: isRouteCurrent,
+          isPowerSaveMode: widget.isPowerSaveMode,
+          child: SafeArea(
+            child: GestureDetector(
+              key:
+                  const ValueKey<String>('now_playing_dismiss_gesture_surface'),
+              behavior: HitTestBehavior.translucent,
+              onVerticalDragStart: (_) => _dismissDragDy = 0.0,
+              onVerticalDragUpdate: (DragUpdateDetails details) {
+                if (details.delta.dy > 0 || _dismissDragDy > 0) {
+                  _dismissDragDy += details.delta.dy;
+                }
+              },
+              onVerticalDragEnd: (DragEndDetails details) =>
+                  _handleDismissDragEnd(details, context),
+              onVerticalDragCancel: () => _dismissDragDy = 0.0,
+              child: Column(
+                children: <Widget>[
+                  _TopBar(
+                    onClose: () => _handleClose(context),
+                    isPowerSaveMode: widget.isPowerSaveMode,
+                    sleepTimerLabel: widget.sleepTimerLabel,
+                    sleepTimerLabelListenable: widget.sleepTimerLabelListenable,
+                    mediaModeToggle: showTopMediaToggle
+                        ? _MediaModeToggle(
+                            mediaMode: widget.mediaMode,
+                            isSwitching: widget.isSwitchingMediaMode,
+                            isPowerSaveMode: widget.isPowerSaveMode,
+                            onSwitch: widget.onSwitchMediaMode!,
+                          )
+                        : null,
+                  ),
+                  Expanded(child: _buildBody(context)),
+                ],
+              ),
             ),
           ),
         ),
