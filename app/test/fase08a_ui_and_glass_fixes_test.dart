@@ -33,13 +33,15 @@ void main() {
     test(
       'presets use minimal optical blurSigma & tintAlpha with convex lens magnification and mirror reflectivity across Dark, AMOLED, and Light',
       () {
-        // Minimal tintAlpha eliminating milky fog: 0.03..0.08 Dark/AMOLED, 0.10..0.16 Light.
+        // Minimal tintAlpha eliminating milky fog: 0.03..0.08 Dark/AMOLED, 0.05..0.11 Light.
         expect(FlumusicGlassPresets.dark.tintAlphaFor(0.0), inInclusiveRange(0.03, 0.08));
         expect(FlumusicGlassPresets.dark.tintAlphaFor(1.0), inInclusiveRange(0.03, 0.08));
         expect(FlumusicGlassPresets.amoled.tintAlphaFor(0.0), inInclusiveRange(0.03, 0.08));
         expect(FlumusicGlassPresets.amoled.tintAlphaFor(1.0), inInclusiveRange(0.03, 0.08));
-        expect(FlumusicGlassPresets.light.tintAlphaFor(0.0), inInclusiveRange(0.10, 0.16));
-        expect(FlumusicGlassPresets.light.tintAlphaFor(1.0), inInclusiveRange(0.10, 0.16));
+        expect(FlumusicGlassPresets.light.tintAlphaFor(0.0), inInclusiveRange(0.05, 0.11));
+        expect(FlumusicGlassPresets.light.tintAlphaFor(1.0), inInclusiveRange(0.05, 0.11));
+        expect(FlumusicGlassPresets.light.ambientShadowAlpha, lessThanOrEqualTo(0.08));
+        expect(FlumusicGlassPresets.light.contactShadowAlpha, lessThanOrEqualTo(0.05));
 
         for (final LiquidGlassThemePreset preset in const <LiquidGlassThemePreset>[
           FlumusicGlassPresets.dark,

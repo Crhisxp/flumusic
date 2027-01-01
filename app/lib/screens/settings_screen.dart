@@ -4,7 +4,8 @@ import 'dart:async';
 import 'package:flutter/cupertino.dart' show CupertinoIcons;
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show Clipboard, ClipboardData;
+import 'package:flutter/services.dart'
+    show Clipboard, ClipboardData, SystemUiOverlayStyle;
 
 import '../src/rust/third_party/flumusic_core/domain/types.dart';
 import '../state/visual_preferences_service.dart';
@@ -454,7 +455,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
       builder: (BuildContext sheetContext) {
+        final ColorScheme scheme = Theme.of(sheetContext).colorScheme;
         return _wrapModalSheetSurface(
+          sheetContext,
           Padding(
             padding: const EdgeInsets.fromLTRB(
               FlumusicSpacing.md,
@@ -471,7 +474,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     width: 36.0,
                     height: 4.0,
                     decoration: BoxDecoration(
-                      color: FlumusicColors.muted.withValues(alpha: 0.6),
+                      color: scheme.onSurfaceVariant.withValues(alpha: 0.45),
                       borderRadius: FlumusicRadius.fullRadius,
                     ),
                   ),
@@ -534,7 +537,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               border: Border.all(
                                 color: (!_dynamicAccentFromArtwork &&
                                         _accentColorArgb == swatch.argb)
-                                    ? FlumusicColors.onSurface
+                                    ? scheme.onSurface
                                     : Colors.transparent,
                                 width: 2.5,
                               ),
@@ -553,13 +556,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   String _regionDisplayLabel(String code) {
+    final String normalized = normalizeRecommendationCountryCode(code);
+    if (normalized == kDefaultRecommendationCountryCode) {
+      return 'Global';
+    }
     for (final ({String code, String label}) region
         in kFlumusicRecommendationRegions) {
-      if (region.code == code) {
+      if (region.code == normalized) {
         return '${region.label} (${region.code})';
       }
     }
-    return code;
+    return normalized;
   }
 
   int _effectiveTotalStorageBytes(bool isEmpty) {
@@ -573,7 +580,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return widget.cacheSizeMb * 1024 * 1024 + widget.audioCacheUsedBytes;
   }
 
-  Widget _wrapModalSheetSurface(Widget child) {
+  Widget _wrapModalSheetSurface(BuildContext sheetContext, Widget child) {
+    final ColorScheme scheme = Theme.of(sheetContext).colorScheme;
     return SafeArea(
       top: false,
       child: Padding(
@@ -582,13 +590,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
           style: _selectedVisualStyle,
           glassTintLevel: _glassTintLevel,
           scrollLongText: _scrollLongText,
+          themeMode: _selectedThemeMode,
           child: GlassSurface(
             borderRadius: FlumusicRadius.xl,
             useBlur: false,
             variant: GlassSurfaceVariant.regular,
             showOuterShadow: true,
             isPowerSaveMode: widget.isPowerSaveMode,
-            backgroundColor: FlumusicColors.surfaceContainer,
+            backgroundColor: scheme.surfaceContainerLow,
             child: Material(
               type: MaterialType.transparency,
               child: child,
@@ -612,6 +621,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       backgroundColor: Colors.transparent,
       builder: (BuildContext sheetContext) {
         return _wrapModalSheetSurface(
+          sheetContext,
           ConstrainedBox(
             constraints: BoxConstraints(
               maxHeight: MediaQuery.sizeOf(sheetContext).height * 0.72,
@@ -678,6 +688,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       backgroundColor: Colors.transparent,
       builder: (BuildContext sheetContext) {
         return _wrapModalSheetSurface(
+          sheetContext,
           SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(
               FlumusicSpacing.md,
@@ -842,7 +853,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
       context: context,
       backgroundColor: Colors.transparent,
       builder: (BuildContext sheetContext) {
+        final Color mutedColor = Theme.of(sheetContext)
+            .colorScheme
+            .onSurfaceVariant
+            .withValues(alpha: 0.72);
         return _wrapModalSheetSurface(
+          sheetContext,
           Padding(
             padding: const EdgeInsets.fromLTRB(
               FlumusicSpacing.md,
@@ -870,10 +886,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     _InsetSettingsRow(
                       key: const ValueKey<String>('settings_ytm_update_button'),
                       title: 'Actualizar cookies',
-                      trailing: const Icon(
+                      trailing: Icon(
                         CupertinoIcons.chevron_forward,
                         size: 16.0,
-                        color: FlumusicColors.muted,
+                        color: mutedColor,
                       ),
                       onTap: () {
                         Navigator.of(sheetContext).pop();
@@ -951,29 +967,33 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return showDialog<void>(
       context: context,
       builder: (BuildContext dialogContext) {
+        final ColorScheme scheme = Theme.of(dialogContext).colorScheme;
+        final TextStyle detailStyle = FlumusicTypography.bodySm.copyWith(
+          color: scheme.onSurfaceVariant,
+        );
         return AlertDialog(
-          backgroundColor: FlumusicColors.surfaceContainer,
+          backgroundColor: scheme.surfaceContainerLow,
           title: const Text('Licencia y créditos'),
-          content: const SingleChildScrollView(
+          content: SingleChildScrollView(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: <Widget>[
                 Text(
                   'Flumusic se distribuye bajo licencia GNU GPL-3.0.',
-                  style: FlumusicTypography.bodySm,
+                  style: detailStyle,
                 ),
-                SizedBox(height: FlumusicSpacing.smMd),
+                const SizedBox(height: FlumusicSpacing.smMd),
                 Text(
                   'Letras: Unison, BetterLyrics, LyricsPlus, LRCLIB, KuGou.',
-                  style: FlumusicTypography.bodySm,
+                  style: detailStyle,
                 ),
-                SizedBox(height: FlumusicSpacing.xs),
+                const SizedBox(height: FlumusicSpacing.xs),
                 Text(
                   'Base: Flutter, Rust, Android Media3 / ExoPlayer, SQLite, '
                   'apple-design-skill (MIT), AndroidLiquidGlass (Apache-2.0), '
                   'LastWave-Native (GPL-3.0), liquidglass (MIT).',
-                  style: FlumusicTypography.bodySm,
+                  style: detailStyle,
                 ),
               ],
             ),
@@ -991,21 +1011,34 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final Color scaffoldBg = Theme.of(context).scaffoldBackgroundColor;
-    final bool isDark = Theme.of(context).brightness == Brightness.dark;
-    return FlumusicVisualStyleScope(
-      style: _selectedVisualStyle,
-      glassTintLevel: _glassTintLevel,
-      scrollLongText: _scrollLongText,
-      themeMode: _selectedThemeMode,
-      accentColor: Color(_accentColorArgb),
-      child: Scaffold(
-        backgroundColor: scaffoldBg,
-        body: isDark
-            ? AmbientBackground(
-                accentColor: widget.ambientColor,
-                isPowerSaveMode: widget.isPowerSaveMode,
-                child: SafeArea(
+    final ThemeData theme = Theme.of(context);
+    final Color scaffoldBg = theme.scaffoldBackgroundColor;
+    final bool isDark = theme.brightness == Brightness.dark;
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: FlumusicTheme.overlayStyleFor(theme.brightness),
+      child: FlumusicVisualStyleScope(
+        style: _selectedVisualStyle,
+        glassTintLevel: _glassTintLevel,
+        scrollLongText: _scrollLongText,
+        themeMode: _selectedThemeMode,
+        accentColor: Color(_accentColorArgb),
+        child: Scaffold(
+          backgroundColor: scaffoldBg,
+          body: isDark
+              ? AmbientBackground(
+                  accentColor: widget.ambientColor,
+                  isPowerSaveMode: widget.isPowerSaveMode,
+                  child: SafeArea(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        _buildTopBar(context),
+                        Expanded(child: _buildBody(context)),
+                      ],
+                    ),
+                  ),
+                )
+              : SafeArea(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: <Widget>[
@@ -1014,21 +1047,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ],
                   ),
                 ),
-              )
-            : SafeArea(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: <Widget>[
-                    _buildTopBar(context),
-                    Expanded(child: _buildBody(context)),
-                  ],
-                ),
-              ),
+        ),
       ),
     );
   }
 
   Widget _buildTopBar(BuildContext context) {
+    final Color onSurface = Theme.of(context).colorScheme.onSurface;
     return Padding(
       padding: const EdgeInsets.symmetric(
         horizontal: FlumusicSpacing.pageMargin - 8.0,
@@ -1043,18 +1068,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
               tooltip: 'Back',
               padding: EdgeInsets.zero,
               onPressed: () => Navigator.of(context).maybePop(),
-              icon: const Icon(
+              icon: Icon(
                 CupertinoIcons.chevron_back,
                 size: 22.0,
-                color: FlumusicColors.onSurface,
+                color: onSurface,
               ),
             ),
           ),
           const SizedBox(width: FlumusicSpacing.xs),
-          const Expanded(
+          Expanded(
             child: Text(
               'Ajustes',
-              style: FlumusicTypography.headlineLg,
+              style: FlumusicTypography.headlineLg.copyWith(color: onSurface),
             ),
           ),
         ],
@@ -1449,11 +1474,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         SliderTheme(
                           data: SliderTheme.of(context).copyWith(
                             activeTrackColor: FlumusicColors.accent,
-                            inactiveTrackColor:
-                                FlumusicColors.glassSpecular.withValues(
-                              alpha: 0.14,
-                            ),
-                            thumbColor: FlumusicColors.onSurface,
+                            inactiveTrackColor: Theme.of(context)
+                                .colorScheme
+                                .onSurface
+                                .withValues(alpha: 0.16),
+                            thumbColor:
+                                Theme.of(context).brightness == Brightness.light
+                                    ? FlumusicColors.accent
+                                    : FlumusicColors.onSurface,
                             overlayColor:
                                 FlumusicColors.accent.withValues(alpha: 0.16),
                             trackHeight: 3.0,
@@ -1474,13 +1502,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             Text(
                               'Clear',
                               style: FlumusicTypography.labelSm.copyWith(
-                                color: FlumusicColors.muted,
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .onSurfaceVariant,
                               ),
                             ),
                             Text(
                               'Tinted',
                               style: FlumusicTypography.labelSm.copyWith(
-                                color: FlumusicColors.muted,
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .onSurfaceVariant,
                               ),
                             ),
                           ],
@@ -1603,7 +1635,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   value: _youtubeAuthStatus.signedIn ? 'Conectada' : 'Anónimo',
                   valueColor: _youtubeAuthStatus.signedIn
                       ? FlumusicColors.success
-                      : FlumusicColors.onSurfaceVariant,
+                      : Theme.of(context).colorScheme.onSurfaceVariant,
                   showChevron: true,
                   onTap: busyAuth
                       ? null
@@ -1611,18 +1643,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
                 _InsetSettingsRow(
                   key: const ValueKey<String>('settings_region_section'),
-                  title: 'País de recomendaciones',
+                  title: 'Región de contenido',
                   value: _regionDisplayLabel(_countryCode),
                   showChevron: true,
                   onTap: () => _showOptionSheet<String>(
                     context: context,
-                    title: 'País de recomendaciones',
+                    title: 'Región de contenido',
                     selectedValue: _countryCode,
                     options: kFlumusicRecommendationRegions
                         .map(
                           (({String code, String label}) region) => (
                             value: region.code,
-                            label: '${region.label} (${region.code})',
+                            label: region.code ==
+                                    kDefaultRecommendationCountryCode
+                                ? 'Global (Predeterminado)'
+                                : '${region.label} (${region.code})',
                             key: ValueKey<String>(
                               'settings_region_${region.code}',
                             ),
@@ -1699,7 +1734,7 @@ class _InsetSectionHeader extends StatelessWidget {
       child: Text(
         title.toUpperCase(),
         style: FlumusicTypography.labelSm.copyWith(
-          color: FlumusicColors.muted,
+          color: Theme.of(context).colorScheme.onSurfaceVariant,
           letterSpacing: 0.5,
           fontWeight: FontWeight.w600,
         ),
@@ -1720,12 +1755,26 @@ class _InsetSettingsGroup extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final ColorScheme scheme = theme.colorScheme;
+    final bool isLight = theme.brightness == Brightness.light;
+    final Color cardColor = isLight
+        ? scheme.surfaceContainerLow
+        : (isNormalMode
+            ? scheme.surfaceContainer
+            : scheme.surfaceContainerLow.withValues(alpha: 0.84));
+    final Color dividerColor = isLight
+        ? scheme.outline
+        : scheme.outline.withValues(alpha: 0.55);
+
     return ClipRRect(
       borderRadius: FlumusicRadius.lgRadius,
-      child: ColoredBox(
-        color: isNormalMode
-            ? FlumusicColors.surfaceContainer
-            : FlumusicColors.surfaceContainerLow.withValues(alpha: 0.84),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: cardColor,
+          borderRadius: FlumusicRadius.lgRadius,
+          border: isLight ? Border.all(color: scheme.outline, width: 0.6) : null,
+        ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1736,7 +1785,7 @@ class _InsetSettingsGroup extends StatelessWidget {
                   height: 1.0,
                   thickness: 1.0,
                   indent: FlumusicSpacing.md,
-                  color: FlumusicColors.glassBorder.withValues(alpha: 0.55),
+                  color: dividerColor,
                 ),
               children[i],
             ],
@@ -1773,11 +1822,12 @@ class _InsetSettingsRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final ColorScheme scheme = Theme.of(context).colorScheme;
     final TextStyle valueStyle = (tabularValue
             ? FlumusicTypography.tabular(FlumusicTypography.bodySm)
             : FlumusicTypography.bodySm)
         .copyWith(
-      color: valueColor ?? FlumusicColors.onSurfaceVariant,
+      color: valueColor ?? scheme.onSurfaceVariant,
       fontSize: 14.0,
     );
 
@@ -1798,7 +1848,7 @@ class _InsetSettingsRow extends StatelessWidget {
               child: Text(
                 title,
                 style: FlumusicTypography.bodyMd.copyWith(
-                  color: titleColor ?? FlumusicColors.onSurface,
+                  color: titleColor ?? scheme.onSurface,
                   fontWeight: FontWeight.w500,
                 ),
                 maxLines: 1,
@@ -1822,10 +1872,10 @@ class _InsetSettingsRow extends StatelessWidget {
               trailing!,
             ] else if (showChevron) ...<Widget>[
               const SizedBox(width: FlumusicSpacing.xs),
-              const Icon(
+              Icon(
                 CupertinoIcons.chevron_forward,
                 size: 16.0,
-                color: FlumusicColors.muted,
+                color: scheme.onSurfaceVariant.withValues(alpha: 0.7),
               ),
             ],
           ],
@@ -1905,18 +1955,21 @@ class _YouTubeCookieDialogState extends State<_YouTubeCookieDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final ColorScheme scheme = Theme.of(context).colorScheme;
     return AlertDialog(
       key: const ValueKey<String>('settings_ytm_cookie_dialog'),
-      backgroundColor: FlumusicColors.surfaceContainer,
+      backgroundColor: scheme.surfaceContainerLow,
       title: const Text('Cookies de YouTube Music'),
       content: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            const Text(
+            Text(
               'Pega el encabezado Cookie o cookies.txt de music.youtube.com (requiere __Secure-3PAPISID o SAPISID).',
-              style: FlumusicTypography.bodySm,
+              style: FlumusicTypography.bodySm.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
             ),
             const SizedBox(height: FlumusicSpacing.md),
             TextField(

@@ -106,17 +106,24 @@ pub fn normalize_title_for_lyrics(title: &str) -> String {
 /// Normalizes a track title for lyrics lookup using the known artist name as context.
 ///
 /// In addition to [`normalize_title_for_lyrics`], strips a redundant leading `"Artist - "`
+/// (or `"Artist & Guest - "`, `"Artist feat. Guest - "`, `"Artist – "`, `"Artist — "`)
 /// prefix commonly found on YouTube video uploads (e.g. `"Daft Punk - Instant Crush"` ->
-/// `"Instant Crush"`) and trailing `" | ..."` channel/label suffixes (e.g. `"| VEVO"`).
+/// `"Instant Crush"`, `"Artist & Guest - Song (Official Video)"` -> `"Song"`) and trailing
+/// `" | ..."` channel/label suffixes (e.g. `"| VEVO"`).
 pub fn normalize_title_for_lyrics_with_artist(title: &str, artist: &str) -> String {
     let mut current = strip_trailing_pipe_channel_suffix(title);
-    let norm_artist = normalize_artist_for_lyrics(artist);
-    if !norm_artist.is_empty() {
-        let lower_artist = norm_artist.to_ascii_lowercase();
-        for sep in [" - ", " – ", " — "] {
+    let norm_artist = normalize_artist_for_lyrics(artist).to_lowercase();
+    let primary_artist = normalize_artist_for_enhanced_search(artist).to_lowercase();
+    if !norm_artist.is_empty() || !primary_artist.is_empty() {
+        for sep in [" - ", " – ", " — ", " : "] {
             if let Some((prefix, rest)) = current.split_once(sep) {
-                let norm_prefix = normalize_artist_for_lyrics(prefix).to_ascii_lowercase();
-                if norm_prefix == lower_artist && !rest.trim().is_empty() {
+                let norm_prefix = normalize_artist_for_lyrics(prefix).to_lowercase();
+                let primary_prefix = normalize_artist_for_enhanced_search(prefix).to_lowercase();
+                let matches_artist = (!norm_artist.is_empty() && norm_prefix == norm_artist)
+                    || (!primary_artist.is_empty() && primary_prefix == primary_artist)
+                    || (!norm_prefix.is_empty() && norm_prefix == primary_artist)
+                    || (!primary_prefix.is_empty() && primary_prefix == norm_artist);
+                if matches_artist && !rest.trim().is_empty() {
                     current = rest.trim().to_string();
                     break;
                 }
@@ -737,6 +744,33 @@ mod tests {
         // Unbracketed "with"/"con" inside a title is preserved (e.g. "Stay With Me").
         assert_eq!(normalize_title_for_lyrics("Stay With Me"), "Stay With Me");
         assert_eq!(normalize_title_for_lyrics("Baila Conmigo"), "Baila Conmigo");
+    }
+
+    #[test]
+    fn normalize_title_with_artist_strips_general_artist_dash_prefixes_including_collabs_and_non_latin(
+    ) {
+        assert_eq!(
+            normalize_title_for_lyrics_with_artist(
+                "Artist A & Artist B - Neon Horizon (Official Video)",
+                "Artist A"
+            ),
+            "Neon Horizon"
+        );
+        assert_eq!(
+            normalize_title_for_lyrics_with_artist(
+                "Artist A feat. Guest - Midnight Run | VEVO",
+                "Artist A, Guest"
+            ),
+            "Midnight Run"
+        );
+        assert_eq!(
+            normalize_title_for_lyrics_with_artist("歌い手 – 新しい世界 (MV)", "歌い手 - Topic"),
+            "新しい世界"
+        );
+        assert_eq!(
+            normalize_title_for_lyrics_with_artist("Spider-Man - Main Theme", "Danny Elfman"),
+            "Spider-Man - Main Theme"
+        );
     }
 
     #[test]

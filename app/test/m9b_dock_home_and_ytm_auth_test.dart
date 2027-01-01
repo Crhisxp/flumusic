@@ -453,7 +453,7 @@ void main() {
         await s1.initialize();
         expect(s1.glassTintLevel, closeTo(0.45, 0.001));
         expect(s1.scrollLongText, isTrue);
-        expect(s1.countryCode, 'PE');
+        expect(s1.countryCode, 'ZZ');
 
         await s1.setGlassTintLevel(0.85);
         await s1.setScrollLongText(false);

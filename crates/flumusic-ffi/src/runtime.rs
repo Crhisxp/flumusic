@@ -384,6 +384,14 @@ impl FfiRuntime {
         Ok(store)
     }
 
+    fn effective_player_gl(&self) -> &str {
+        if self.content_locale.1 == "ZZ" {
+            "US"
+        } else {
+            self.content_locale.1.as_str()
+        }
+    }
+
     fn ensure_audio_source(&mut self) -> Result<Arc<dyn AudioSourceProvider>, PlaybackError> {
         if let Some(ref provider) = self.audio_source {
             return Ok(provider.clone());
@@ -391,7 +399,7 @@ impl FfiRuntime {
         let provider: Arc<dyn AudioSourceProvider> =
             Arc::new(YouTubeAudioSourceProvider::new(Arc::clone(&self.http)));
         provider.set_auth_session(self.youtube_auth.clone());
-        provider.set_content_locale(&self.content_locale.0, &self.content_locale.1);
+        provider.set_content_locale(&self.content_locale.0, self.effective_player_gl());
         self.audio_source = Some(provider.clone());
         Ok(provider)
     }
@@ -469,9 +477,10 @@ impl FfiRuntime {
             Arc::clone(existing)
         } else {
             let audio_source = self.ensure_audio_source()?;
+            let player_gl = self.effective_player_gl().to_string();
             let created = Arc::new(
                 MusicSearchResolver::new(Arc::clone(&self.http), audio_source)
-                    .with_locale(self.content_locale.0.clone(), self.content_locale.1.clone()),
+                    .with_locale(self.content_locale.0.clone(), player_gl),
             );
             self.music_search_resolver = Some(Arc::clone(&created));
             created
@@ -496,8 +505,11 @@ impl FfiRuntime {
         };
         let gl = {
             let trimmed = country_code.trim();
-            if trimmed.len() == 2 && trimmed.bytes().all(|b| b.is_ascii_alphabetic()) {
-                trimmed.to_ascii_uppercase()
+            let upper = trimmed.to_ascii_uppercase();
+            if upper == "GLOBAL" || upper == "ZZ" {
+                "ZZ".to_string()
+            } else if trimmed.len() == 2 && trimmed.bytes().all(|b| b.is_ascii_alphabetic()) {
+                upper
             } else {
                 self.content_locale.1.clone()
             }
@@ -506,15 +518,17 @@ impl FfiRuntime {
             return;
         }
         self.content_locale = (hl.clone(), gl.clone());
+        let player_gl = if gl == "ZZ" { "US" } else { gl.as_str() };
         if let Some(ref provider) = self.audio_source {
-            provider.set_content_locale(&hl, &gl);
+            provider.set_content_locale(&hl, player_gl);
         }
         if let Some(ref resolver) = self.music_search_resolver {
-            resolver.set_locale(&hl, &gl);
+            resolver.set_locale(&hl, player_gl);
         }
         if let Some(ref home) = self.home_resolver {
             home.invalidate_cache();
         }
+        self.genres_resolver = None;
     }
 
     /// Returns the cloned [`AudioSourceProvider`] and known `duration_ms` for `track_id` from

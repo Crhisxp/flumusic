@@ -92,7 +92,10 @@ class _FlumusicAppState extends State<FlumusicApp>
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: _controller,
+      listenable: Listenable.merge(<Listenable>[
+        _controller.visualPreferencesService,
+        _controller.playbackListenable,
+      ]),
       builder: (BuildContext context, _) {
         final VisualPreferencesService prefs =
             _controller.visualPreferencesService;

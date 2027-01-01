@@ -240,14 +240,18 @@ void main() {
 
     // Environment-coupled mirror highlight (polished crystal reflection).
     vec3 reflectedEnv = clamp(rgb * 1.45 + vec3(0.32), 0.0, 1.0);
-    vec3 mirrorColor = mix(reflectedEnv, vec3(0.98, 0.99, 1.0), 0.72);
+    vec3 mirrorColor = mix(
+        reflectedEnv,
+        vec3(0.99, 0.995, 1.0),
+        mix(0.72, 0.86, uIsLightTheme));
     rgb = mix(rgb, mirrorColor, totalSpec);
 
-    // Crisp dark hairline contrast definition on very bright Light-mode backdrops.
+    // Delicate cool-platinum crystalline hairline on bright Light-mode backdrops
+    // (avoids muddy/heavy dark outlines over pure white surfaces).
     if (uIsLightTheme > 0.5) {
-      float brightMask = smoothstep(0.66, 0.90, bgLuma);
-      float darkRim = rimBand * (1.0 - keyBroad * 0.65) * brightMask * 0.16;
-      rgb = mix(rgb, vec3(0.067, 0.067, 0.086), darkRim);
+      float brightMask = smoothstep(0.76, 0.95, bgLuma);
+      float platinumRim = rimBand * (1.0 - keyBroad * 0.72) * brightMask * 0.085;
+      rgb = mix(rgb, vec3(0.46, 0.49, 0.56), platinumRim);
     }
   }
 

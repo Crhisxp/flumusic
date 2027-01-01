@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::domain::{
-    HomeFeed, HomePlaylistItem, MusicSearchFilter, PlaybackError, ProviderId, Track, TrackId,
+    CacheClearScope, HomeFeed, HomePlaylistItem, MusicSearchFilter, PlaybackError, ProviderId,
+    Track, TrackId,
 };
 use crate::providers::http::HttpClient;
 use crate::providers::playlist_import::INNERTUBE_BROWSE_PATH;
@@ -14,7 +15,9 @@ use crate::storage::MetadataSyncProvider;
 use super::artist::{extract_music_item_video_id, extract_thumbnail_url, upgrade_if_square};
 use super::auth::{YouTubeAuthSession, YOUTUBE_MUSIC_ORIGIN};
 use super::innertube::{build_innertube_request, extract_text, InnerTubeClient};
-use super::music_search::{build_track_from_responsive, flex_column_text, MusicSearchResolver};
+use super::music_search::{
+    build_track_from_responsive, flex_column_text, song_priority_tier, MusicSearchResolver,
+};
 use super::radio::{
     build_music_next_payload, build_music_next_request, canonical_track_key,
     parse_music_next_candidates, YOUTUBE_MUSIC_BASE_URL,
@@ -22,8 +25,8 @@ use super::radio::{
 use super::resilience::{Clock, SystemClock};
 use super::AudioSourceProvider;
 
-/// Default country/region ISO code when the device does not provide one.
-pub const DEFAULT_HOME_COUNTRY_CODE: &str = "PE";
+/// Default country/region code (`"ZZ"` = Global discovery & charts).
+pub const DEFAULT_HOME_COUNTRY_CODE: &str = "ZZ";
 
 /// InnerTube `WEB_REMIX` browseId for the personalized / anonymous Home feed.
 pub const HOME_BROWSE_ID: &str = "FEmusic_home";
@@ -49,13 +52,16 @@ const MAX_RECOMMENDED_COLLECTIONS: usize = 12;
 const MAX_USER_PLAYLISTS: usize = 12;
 const MAX_HOME_MEMORY_ENTRIES: usize = 8;
 
-/// Normalizes an optional region code to a valid 2-letter uppercase ISO country code,
-/// defaulting to [`DEFAULT_HOME_COUNTRY_CODE`] (`"PE"`).
+/// Normalizes an optional region code to a valid 2-letter uppercase ISO country code
+/// or `"ZZ"` (Global), defaulting to [`DEFAULT_HOME_COUNTRY_CODE`] (`"ZZ"`).
 pub fn normalize_country_code(raw: Option<&str>) -> String {
     let Some(candidate) = raw.map(str::trim) else {
         return DEFAULT_HOME_COUNTRY_CODE.to_string();
     };
     let upper = candidate.to_ascii_uppercase();
+    if upper == "GLOBAL" || upper == "ZZ" {
+        return DEFAULT_HOME_COUNTRY_CODE.to_string();
+    }
     if upper.len() == 2 && upper.bytes().all(|b| b.is_ascii_alphabetic()) {
         upper
     } else {
@@ -63,19 +69,43 @@ pub fn normalize_country_code(raw: Option<&str>) -> String {
     }
 }
 
+fn home_language_for_country(gl: &str) -> &'static str {
+    match gl {
+        "PE" | "MX" | "CO" | "AR" | "CL" | "ES" => "es",
+        "JP" => "ja",
+        "KR" => "ko",
+        "BR" => "pt",
+        "FR" => "fr",
+        "DE" => "de",
+        _ => "en",
+    }
+}
+
 /// Builds an InnerTube `WEB_REMIX` `/youtubei/v1/browse` payload for Home/Charts/Library
 /// localized to `country_code`.
+///
+/// For Global (`"ZZ"`):
+/// - `FEmusic_charts` sends `"gl": "ZZ"` + `"hl": "en"` (native Global YouTube Music Charts).
+/// - `FEmusic_home` / other browse IDs send `"gl": "US"` + `"hl": "en"` for a clean international
+///   discovery catalog.
 pub fn build_home_browse_payload(browse_id: &str, country_code: &str) -> String {
     let client = InnerTubeClient::WebRemix;
-    let gl = normalize_country_code(Some(country_code));
+    let normalized = normalize_country_code(Some(country_code));
+    let trimmed_browse = browse_id.trim();
+    let effective_gl = if normalized == "ZZ" && trimmed_browse != CHARTS_BROWSE_ID {
+        "US"
+    } else {
+        normalized.as_str()
+    };
+    let hl = home_language_for_country(&normalized);
     json!({
-        "browseId": browse_id.trim(),
+        "browseId": trimmed_browse,
         "context": {
             "client": {
                 "clientName": client.client_name(),
                 "clientVersion": client.client_version(),
-                "hl": "es",
-                "gl": gl
+                "hl": hl,
+                "gl": effective_gl
             }
         }
     })
@@ -90,7 +120,8 @@ pub struct ParsedBrowseHome {
 }
 
 /// Parses a `FEmusic_home`, `FEmusic_charts`, or `FEmusic_liked_playlists` JSON response into
-/// deduplicated tracks and album/playlist collections.
+/// deduplicated tracks (stably prioritizing studio `MUSIC_VIDEO_TYPE_ATV` tracks over `OMV`/`UGC`
+/// videos) and album/playlist collections.
 pub fn parse_home_browse_response(body: &str) -> Result<ParsedBrowseHome, PlaybackError> {
     let root: Value =
         serde_json::from_str(body).map_err(|err| PlaybackError::SourceResolutionFailed {
@@ -99,11 +130,23 @@ pub fn parse_home_browse_response(body: &str) -> Result<ParsedBrowseHome, Playba
             recoverable: true,
         })?;
 
-    let mut out = ParsedBrowseHome::default();
+    let mut track_candidates: Vec<(Track, Option<String>)> = Vec::new();
+    let mut collections: Vec<HomePlaylistItem> = Vec::new();
     let mut seen_tracks = HashSet::new();
     let mut seen_collections = HashSet::new();
-    collect_home_nodes(&root, &mut out, &mut seen_tracks, &mut seen_collections);
-    Ok(out)
+    collect_home_nodes(
+        &root,
+        &mut track_candidates,
+        &mut collections,
+        &mut seen_tracks,
+        &mut seen_collections,
+    );
+    track_candidates.sort_by_key(|(track, mvt)| song_priority_tier(track, mvt.as_deref()));
+
+    Ok(ParsedBrowseHome {
+        tracks: track_candidates.into_iter().map(|(t, _)| t).collect(),
+        collections,
+    })
 }
 
 #[derive(Clone)]
@@ -294,10 +337,14 @@ impl HomeFeedResolver {
         self
     }
 
-    /// Clears all in-memory cached Home feeds (e.g. immediately after login or logout).
+    /// Clears all in-memory and persisted SQLite Home feed caches (e.g. immediately
+    /// after changing content region or login/logout).
     pub fn invalidate_cache(&self) {
         if let Ok(mut guard) = self.cache.lock() {
             guard.clear();
+        }
+        if let Some(ref store) = self.store {
+            let _ = store.clear_cache(CacheClearScope::HomeFeed);
         }
     }
 
@@ -322,24 +369,57 @@ impl HomeFeedResolver {
             }
         }
 
-        // 1. Based on what you listen to (prioritizing ATV studio tracks).
-        let (mut based_on_tracks, mut based_on_seed_title) = match seed_track {
-            Some(seed) => {
-                let tracks = self.fetch_based_on_tracks(seed, auth, now_ms);
-                let label = if !seed.artist.trim().is_empty() {
-                    Some(seed.artist.trim().to_string())
+        // Run independent Home network calls in parallel to minimize startup/region-switch latency.
+        let (
+            (mut based_on_tracks, mut based_on_seed_title),
+            home_parsed,
+            charts_parsed,
+            user_playlists,
+        ) = std::thread::scope(|scope| {
+            let based_on_handle = scope.spawn(|| match seed_track {
+                Some(seed) => {
+                    let tracks = self.fetch_based_on_tracks(seed, auth, now_ms);
+                    let label = if !seed.artist.trim().is_empty() {
+                        Some(seed.artist.trim().to_string())
+                    } else {
+                        Some(seed.title.trim().to_string())
+                    };
+                    (tracks, label)
+                }
+                None => (Vec::new(), None),
+            });
+            let home_handle = scope.spawn(|| {
+                self.browse_home_endpoint(HOME_BROWSE_ID, &gl, auth, now_ms)
+                    .unwrap_or_default()
+            });
+            let charts_handle = scope.spawn(|| {
+                self.browse_home_endpoint(CHARTS_BROWSE_ID, &gl, auth, now_ms)
+                    .unwrap_or_default()
+            });
+            let playlists_handle = scope.spawn(|| {
+                if auth.is_some() {
+                    self.browse_home_endpoint(LIKED_PLAYLISTS_BROWSE_ID, &gl, auth, now_ms)
+                        .map(|parsed| {
+                            parsed
+                                .collections
+                                .into_iter()
+                                .filter(|c| !c.is_album)
+                                .take(MAX_USER_PLAYLISTS)
+                                .collect()
+                        })
+                        .unwrap_or_default()
                 } else {
-                    Some(seed.title.trim().to_string())
-                };
-                (tracks, label)
-            }
-            None => (Vec::new(), None),
-        };
+                    Vec::new()
+                }
+            });
 
-        // 2. Home browse (albums, playlists, and Quick Picks when no seed history yet).
-        let home_parsed = self
-            .browse_home_endpoint(HOME_BROWSE_ID, &gl, auth, now_ms)
-            .unwrap_or_default();
+            (
+                based_on_handle.join().unwrap_or((Vec::new(), None)),
+                home_handle.join().unwrap_or_default(),
+                charts_handle.join().unwrap_or_default(),
+                playlists_handle.join().unwrap_or_default(),
+            )
+        });
 
         if based_on_tracks.is_empty() && !home_parsed.tracks.is_empty() {
             based_on_tracks = home_parsed
@@ -359,11 +439,6 @@ impl HomeFeedResolver {
             .take(MAX_RECOMMENDED_COLLECTIONS)
             .collect();
 
-        // 3. Regional top / trending tracks via FEmusic_charts (with search fallback).
-        let charts_parsed = self
-            .browse_home_endpoint(CHARTS_BROWSE_ID, &gl, auth, now_ms)
-            .unwrap_or_default();
-
         let mut trending_tracks: Vec<Track> = charts_parsed
             .tracks
             .into_iter()
@@ -381,22 +456,6 @@ impl HomeFeedResolver {
         if trending_tracks.is_empty() {
             trending_tracks = self.fallback_trending_search(&gl);
         }
-
-        // 4. Signed-in user's YouTube Music playlists (when cookies with SAPISID are active).
-        let user_playlists = if auth.is_some() {
-            self.browse_home_endpoint(LIKED_PLAYLISTS_BROWSE_ID, &gl, auth, now_ms)
-                .map(|parsed| {
-                    parsed
-                        .collections
-                        .into_iter()
-                        .filter(|c| !c.is_album)
-                        .take(MAX_USER_PLAYLISTS)
-                        .collect()
-                })
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
 
         let feed = HomeFeed {
             country_code: gl,
@@ -518,17 +577,27 @@ impl HomeFeedResolver {
     }
 
     fn fallback_trending_search(&self, country_code: &str) -> Vec<Track> {
-        let country_label = match country_code {
-            "PE" => "Peru",
-            "MX" => "Mexico",
-            "CO" => "Colombia",
-            "AR" => "Argentina",
-            "CL" => "Chile",
-            "ES" => "Espana",
-            "US" => "USA",
-            other => other,
+        let query = if country_code == "ZZ" {
+            "Global top 100 hits".to_string()
+        } else {
+            let country_label = match country_code {
+                "PE" => "Peru",
+                "MX" => "Mexico",
+                "CO" => "Colombia",
+                "AR" => "Argentina",
+                "CL" => "Chile",
+                "ES" => "Espana",
+                "US" => "USA",
+                "JP" => "Japan",
+                "KR" => "Korea",
+                "GB" => "UK",
+                "BR" => "Brazil",
+                "FR" => "France",
+                "DE" => "Germany",
+                other => other,
+            };
+            format!("Top {country_label} hits")
         };
-        let query = format!("Top {country_label} hits");
         let search_resolver = MusicSearchResolver::with_base_url(
             Arc::clone(&self.http),
             Arc::clone(&self.audio_source),
@@ -590,37 +659,77 @@ impl HomeFeedResolver {
     }
 }
 
+fn extract_home_music_video_type(value: &Value) -> Option<String> {
+    const PATHS: &[&str] = &[
+        "/navigationEndpoint/watchEndpoint/watchEndpointMusicSupportedConfigs/watchEndpointMusicConfig/musicVideoType",
+        "/overlay/musicItemThumbnailOverlayRenderer/content/musicPlayButtonRenderer/playNavigationEndpoint/watchEndpoint/watchEndpointMusicSupportedConfigs/watchEndpointMusicConfig/musicVideoType",
+        "/thumbnailOverlay/musicItemThumbnailOverlayRenderer/content/musicPlayButtonRenderer/playNavigationEndpoint/watchEndpoint/watchEndpointMusicSupportedConfigs/watchEndpointMusicConfig/musicVideoType",
+        "/title/runs/0/navigationEndpoint/watchEndpoint/watchEndpointMusicSupportedConfigs/watchEndpointMusicConfig/musicVideoType",
+        "/flexColumns/0/musicResponsiveListItemFlexColumnRenderer/text/runs/0/navigationEndpoint/watchEndpoint/watchEndpointMusicSupportedConfigs/watchEndpointMusicConfig/musicVideoType",
+    ];
+    for path in PATHS {
+        if let Some(mvt) = value
+            .pointer(path)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(mvt.to_string());
+        }
+    }
+    None
+}
+
 fn collect_home_nodes(
     node: &Value,
-    out: &mut ParsedBrowseHome,
+    track_candidates: &mut Vec<(Track, Option<String>)>,
+    collections: &mut Vec<HomePlaylistItem>,
     seen_tracks: &mut HashSet<String>,
     seen_collections: &mut HashSet<String>,
 ) {
     match node {
         Value::Object(map) => {
-            if let Some(responsive) = map
-                .get("musicResponsiveListItemRenderer")
-                .and_then(Value::as_object)
-            {
-                if let Some(track) = parse_responsive_home_track(responsive) {
-                    if seen_tracks.insert(track.id.external_id.clone()) {
-                        out.tracks.push(track);
+            if let Some(responsive_val) = map.get("musicResponsiveListItemRenderer") {
+                if let Some(responsive) = responsive_val.as_object() {
+                    if let Some(track) = parse_responsive_home_track(responsive) {
+                        if seen_tracks.insert(track.id.external_id.clone()) {
+                            let mvt = extract_home_music_video_type(responsive_val);
+                            track_candidates.push((track, mvt));
+                        }
                     }
                 }
             }
             if let Some(two_row) = map.get("musicTwoRowItemRenderer") {
-                parse_two_row_home_item(two_row, out, seen_tracks, seen_collections);
+                parse_two_row_home_item(
+                    two_row,
+                    track_candidates,
+                    collections,
+                    seen_tracks,
+                    seen_collections,
+                );
             }
             for (k, v) in map {
                 if k == "musicResponsiveListItemRenderer" || k == "musicTwoRowItemRenderer" {
                     continue;
                 }
-                collect_home_nodes(v, out, seen_tracks, seen_collections);
+                collect_home_nodes(
+                    v,
+                    track_candidates,
+                    collections,
+                    seen_tracks,
+                    seen_collections,
+                );
             }
         }
         Value::Array(items) => {
             for item in items {
-                collect_home_nodes(item, out, seen_tracks, seen_collections);
+                collect_home_nodes(
+                    item,
+                    track_candidates,
+                    collections,
+                    seen_tracks,
+                    seen_collections,
+                );
             }
         }
         _ => {}
@@ -629,7 +738,8 @@ fn collect_home_nodes(
 
 fn parse_two_row_home_item(
     renderer: &Value,
-    out: &mut ParsedBrowseHome,
+    track_candidates: &mut Vec<(Track, Option<String>)>,
+    collections: &mut Vec<HomePlaylistItem>,
     seen_tracks: &mut HashSet<String>,
     seen_collections: &mut HashSet<String>,
 ) {
@@ -656,18 +766,22 @@ fn parse_two_row_home_item(
     if let Some(video_id) = renderer.as_object().and_then(extract_music_item_video_id) {
         if seen_tracks.insert(video_id.clone()) {
             let artist = extract_artist_from_subtitle(&subtitle);
-            out.tracks.push(Track {
-                id: TrackId {
-                    provider: ProviderId::YouTube,
-                    external_id: video_id,
+            let mvt = extract_home_music_video_type(renderer);
+            track_candidates.push((
+                Track {
+                    id: TrackId {
+                        provider: ProviderId::YouTube,
+                        external_id: video_id,
+                    },
+                    title,
+                    artist,
+                    album: None,
+                    duration_ms: 0,
+                    artwork_url,
+                    explicit: false,
                 },
-                title,
-                artist,
-                album: None,
-                duration_ms: 0,
-                artwork_url,
-                explicit: false,
-            });
+                mvt,
+            ));
         }
         return;
     }
@@ -729,7 +843,7 @@ fn parse_two_row_home_item(
     }
 
     if seen_collections.insert(effective_browse_id.clone()) {
-        out.collections.push(HomePlaylistItem {
+        collections.push(HomePlaylistItem {
             browse_id: effective_browse_id,
             playlist_id,
             title,
@@ -882,12 +996,30 @@ mod tests {
     }
 
     #[test]
-    fn normalize_country_code_defaults_to_pe() {
-        assert_eq!(normalize_country_code(None), "PE");
-        assert_eq!(normalize_country_code(Some("")), "PE");
-        assert_eq!(normalize_country_code(Some("peru")), "PE");
+    fn normalize_country_code_defaults_to_global_zz_and_builds_global_browse_payloads() {
+        assert_eq!(normalize_country_code(None), "ZZ");
+        assert_eq!(normalize_country_code(Some("")), "ZZ");
+        assert_eq!(normalize_country_code(Some("global")), "ZZ");
+        assert_eq!(normalize_country_code(Some("ZZ")), "ZZ");
+        assert_eq!(normalize_country_code(Some("peru")), "ZZ");
         assert_eq!(normalize_country_code(Some("mx")), "MX");
         assert_eq!(normalize_country_code(Some(" PE ")), "PE");
+        assert_eq!(normalize_country_code(Some("jp")), "JP");
+
+        let charts_zz: Value =
+            serde_json::from_str(&build_home_browse_payload(CHARTS_BROWSE_ID, "ZZ")).unwrap();
+        assert_eq!(charts_zz["context"]["client"]["gl"], "ZZ");
+        assert_eq!(charts_zz["context"]["client"]["hl"], "en");
+
+        let home_zz: Value =
+            serde_json::from_str(&build_home_browse_payload(HOME_BROWSE_ID, "ZZ")).unwrap();
+        assert_eq!(home_zz["context"]["client"]["gl"], "US");
+        assert_eq!(home_zz["context"]["client"]["hl"], "en");
+
+        let charts_jp: Value =
+            serde_json::from_str(&build_home_browse_payload(CHARTS_BROWSE_ID, "JP")).unwrap();
+        assert_eq!(charts_jp["context"]["client"]["gl"], "JP");
+        assert_eq!(charts_jp["context"]["client"]["hl"], "ja");
     }
 
     #[test]
@@ -1030,7 +1162,7 @@ mod tests {
                     body: radio_json.clone(),
                 })
             } else if body.contains(CHARTS_BROWSE_ID) {
-                assert!(body.contains("\"gl\":\"PE\""));
+                assert!(body.contains("\"gl\":\"ZZ\""));
                 Ok(HttpResponse {
                     status: 200,
                     headers: Vec::new(),
@@ -1064,7 +1196,7 @@ mod tests {
         let seed = seed_track();
 
         let feed = resolver.fetch_home_feed(None, Some(&seed), Some(&auth), false);
-        assert_eq!(feed.country_code, "PE");
+        assert_eq!(feed.country_code, "ZZ");
         assert!(feed.personalized);
         assert_eq!(feed.based_on_seed_title.as_deref(), Some("Soda Stereo"));
         assert_eq!(feed.based_on_tracks.len(), 2);
@@ -1562,5 +1694,157 @@ mod tests {
         assert!(empty.trending_tracks.is_empty());
         assert!(empty.recommended_collections.is_empty());
         assert!(empty.user_playlists.is_empty());
+    }
+
+    #[test]
+    fn invalidate_cache_clears_sqlite_home_feed_on_region_change() {
+        let seen_gls = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen_gls_http = Arc::clone(&seen_gls);
+
+        let http = Arc::new(RecordingHttp::new(move |req| {
+            let body = req.body.as_deref().unwrap_or("");
+            if body.contains(CHARTS_BROWSE_ID) {
+                let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+                let gl = parsed["context"]["client"]["gl"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string();
+                seen_gls_http.lock().unwrap().push(gl.clone());
+                let title = if gl == "JP" {
+                    "Tokyo Chart Hit"
+                } else {
+                    "Global Chart Hit"
+                };
+                let video_id = if gl == "JP" {
+                    "jp_chart_01"
+                } else {
+                    "zz_chart_01"
+                };
+                let charts_json = json!({
+                    "contents": {
+                        "musicTwoRowItemRenderer": {
+                            "title": {"runs": [{"text": title}]},
+                            "subtitle": {"runs": [{"text": "Artist"}]},
+                            "navigationEndpoint": {
+                                "watchEndpoint": {"videoId": video_id}
+                            }
+                        }
+                    }
+                })
+                .to_string();
+                Ok(HttpResponse {
+                    status: 200,
+                    headers: Vec::new(),
+                    body: charts_json,
+                })
+            } else {
+                Ok(HttpResponse {
+                    status: 200,
+                    headers: Vec::new(),
+                    body: json!({"contents": {}}).to_string(),
+                })
+            }
+        }));
+
+        let store = Arc::new(SqliteMetadataStore::open_in_memory().expect("sqlite"));
+        let resolver = HomeFeedResolver::new(
+            Arc::clone(&http) as Arc<dyn HttpClient>,
+            Arc::new(StubAudioSource),
+            Some(Arc::clone(&store) as Arc<dyn MetadataSyncProvider>),
+        )
+        .with_clock(Arc::new(FixedClock(1_700_000_000_000)));
+
+        // 1. Default region fetches Global ("ZZ") and writes SQLite cache.
+        let global_feed = resolver.fetch_home_feed(None, None, None, false);
+        assert_eq!(global_feed.country_code, "ZZ");
+        assert_eq!(global_feed.trending_tracks[0].id.external_id, "zz_chart_01");
+        assert!(store
+            .load_home_feed_cache("home:v1:ZZ:false:", 1_700_000_000_000)
+            .unwrap()
+            .is_some());
+
+        // 2. invalidate_cache() clears both in-memory cache AND SQLite HomeFeed cache.
+        resolver.invalidate_cache();
+        assert!(store
+            .load_home_feed_cache("home:v1:ZZ:false:", 1_700_000_000_000)
+            .unwrap()
+            .is_none());
+
+        // 3. Switching to JP fetches fresh Japanese charts immediately.
+        let jp_feed = resolver.fetch_home_feed(Some("JP"), None, None, false);
+        assert_eq!(jp_feed.country_code, "JP");
+        assert_eq!(jp_feed.trending_tracks[0].id.external_id, "jp_chart_01");
+        assert!(store
+            .load_home_feed_cache("home:v1:JP:false:", 1_700_000_000_000)
+            .unwrap()
+            .is_some());
+
+        let gls = seen_gls.lock().unwrap().clone();
+        assert_eq!(gls, vec!["ZZ".to_string(), "JP".to_string()]);
+    }
+
+    #[test]
+    fn parse_home_browse_response_prioritizes_atv_tracks_strictly_ahead_of_omv_and_ugc() {
+        let payload = json!({
+            "contents": [
+                {
+                    "musicTwoRowItemRenderer": {
+                        "title": {"runs": [{"text": "Track A (Official Music Video)"}]},
+                        "subtitle": {"runs": [{"text": "Video • Artist A"}]},
+                        "navigationEndpoint": {
+                            "watchEndpoint": {
+                                "videoId": "omv_01",
+                                "watchEndpointMusicSupportedConfigs": {
+                                    "watchEndpointMusicConfig": {
+                                        "musicVideoType": "MUSIC_VIDEO_TYPE_OMV"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                {
+                    "musicTwoRowItemRenderer": {
+                        "title": {"runs": [{"text": "Fan Upload"}]},
+                        "subtitle": {"runs": [{"text": "Video • Channel"}]},
+                        "navigationEndpoint": {
+                            "watchEndpoint": {
+                                "videoId": "ugc_01",
+                                "watchEndpointMusicSupportedConfigs": {
+                                    "watchEndpointMusicConfig": {
+                                        "musicVideoType": "MUSIC_VIDEO_TYPE_UGC"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                {
+                    "musicTwoRowItemRenderer": {
+                        "title": {"runs": [{"text": "Track A"}]},
+                        "subtitle": {"runs": [{"text": "Song • Artist A"}]},
+                        "navigationEndpoint": {
+                            "watchEndpoint": {
+                                "videoId": "atv_01",
+                                "watchEndpointMusicSupportedConfigs": {
+                                    "watchEndpointMusicConfig": {
+                                        "musicVideoType": "MUSIC_VIDEO_TYPE_ATV"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            ]
+        })
+        .to_string();
+
+        let parsed = parse_home_browse_response(&payload).expect("parsed");
+        let ids: Vec<&str> = parsed
+            .tracks
+            .iter()
+            .map(|t| t.id.external_id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["atv_01", "omv_01", "ugc_01"]);
     }
 }

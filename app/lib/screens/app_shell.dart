@@ -1162,6 +1162,7 @@ class _AppShellState extends State<AppShell> {
                 playlists: controller.playlists,
                 playlistArtworkUrls: controller.playlistArtworkUrls,
                 homeFeed: controller.homeFeed,
+                musicGenres: controller.musicGenres,
                 errorMessage: controller.homeErrorMessage ??
                     'Check your connection or local storage and try again.',
                 onRetry: () => unawaited(controller.refreshLibrary()),
@@ -1199,6 +1200,12 @@ class _AppShellState extends State<AppShell> {
                   });
                   unawaited(controller.browseGenre(moodLabel));
                 },
+                onGenreTap: (String label, {String? params}) {
+                  setState(() {
+                    _currentTab = AppTab.search;
+                  });
+                  unawaited(controller.browseGenre(label, params: params));
+                },
                 onOpenSettings: () => _openWiredSettings(context, controller),
               )
             : HomeScreen(
@@ -1214,67 +1221,78 @@ class _AppShellState extends State<AppShell> {
     final Widget searchTab =
         widget.searchBuilder?.call(context, contentPadding) ??
             (controller != null
-                ? SearchScreen(
-                    state: controller.searchState,
-                    contentPadding: contentPadding,
-                    isPowerSaveMode: isPowerSaveMode,
-                    initialQuery: controller.searchQuery,
-                    initialFilter: controller.searchFilter,
-                    searchResult: controller.searchResult,
-                    musicSearchResult: controller.musicSearchResult,
-                    recentQueries: controller.recentQueries,
-                    errorMessage: controller.searchErrorMessage ??
-                        'Could not complete your search. Check your connection and retry.',
-                    onQueryChanged: controller.onSearchQueryChanged,
-                    onClearQuery: controller.clearSearch,
-                    onFilterChanged: controller.setSearchFilter,
-                    onRetry: () => unawaited(controller.retrySearch()),
-                    onRecentQueryTap: controller.onSearchQueryChanged,
-                    onGenreTap: controller.searchGenre,
-                    remoteGenres: controller.musicGenres,
-                    activeGenreLabel: controller.activeGenreLabel,
-                    genreBrowseResult: controller.activeGenreResult,
-                    genreBrowseState: controller.genreBrowseState,
-                    genreBrowseErrorMessage: controller.genreBrowseErrorMessage,
-                    onGenreBrowseTap: (String label, {String? params}) =>
-                        unawaited(
-                      controller.browseGenre(label, params: params),
+                ? ListenableBuilder(
+                    listenable: controller.searchListenable,
+                    builder: (BuildContext searchContext, _) => SearchScreen(
+                      key: const ValueKey<String>(
+                        'app_shell_search_screen',
+                      ),
+                      state: controller.searchState,
+                      contentPadding: contentPadding,
+                      isPowerSaveMode: isPowerSaveMode,
+                      initialQuery: controller.searchQuery,
+                      initialFilter: controller.searchFilter,
+                      searchResult: controller.searchResult,
+                      musicSearchResult: controller.musicSearchResult,
+                      recentQueries: controller.recentQueries,
+                      errorMessage: controller.searchErrorMessage ??
+                          'Could not complete your search. Check your connection and retry.',
+                      onQueryChanged: controller.onSearchQueryChanged,
+                      onClearQuery: controller.clearSearch,
+                      onFilterChanged: controller.setSearchFilter,
+                      onRetry: () => unawaited(controller.retrySearch()),
+                      onRecentQueryTap: controller.onSearchQueryChanged,
+                      onGenreTap: controller.searchGenre,
+                      remoteGenres: controller.musicGenres,
+                      activeGenreLabel: controller.activeGenreLabel,
+                      genreBrowseResult: controller.activeGenreResult,
+                      genreBrowseState: controller.genreBrowseState,
+                      genreBrowseErrorMessage:
+                          controller.genreBrowseErrorMessage,
+                      onGenreBrowseTap: (String label, {String? params}) =>
+                          unawaited(
+                        controller.browseGenre(label, params: params),
+                      ),
+                      onCloseGenreBrowse: controller.clearGenreBrowse,
+                      onRetryGenreBrowse: () =>
+                          unawaited(controller.retryGenreBrowse()),
+                      onGenrePlaylistTap: (GenrePlaylistItem playlist) =>
+                          _openWiredAlbum(
+                        searchContext,
+                        controller,
+                        browseId: playlist.browseId,
+                        title: playlist.title,
+                        artist: playlist.subtitle,
+                        artworkUrl: playlist.artworkUrl,
+                      ),
+                      onTrackTap: (Track track) =>
+                          unawaited(controller.playTrack(track)),
+                      onTrackMenuTap: (Track track) =>
+                          _showWiredTrackActions(
+                        searchContext,
+                        controller,
+                        track,
+                      ),
+                      onArtistTap: (String artist) =>
+                          _openWiredArtist(searchContext, controller, artist),
+                      onArtistItemTap: (ArtistSearchItem artist) =>
+                          _openWiredArtist(
+                        searchContext,
+                        controller,
+                        artist.name,
+                        browseId: artist.browseId,
+                      ),
+                      onAlbumTap: (AlbumSearchItem album) => _openWiredAlbum(
+                        searchContext,
+                        controller,
+                        browseId: album.browseId,
+                        title: album.title,
+                        artist: album.artist,
+                        artworkUrl: album.artworkUrl,
+                      ),
+                      onVideoTap: (Track video) =>
+                          unawaited(controller.playVideoTrack(video)),
                     ),
-                    onCloseGenreBrowse: controller.clearGenreBrowse,
-                    onRetryGenreBrowse: () =>
-                        unawaited(controller.retryGenreBrowse()),
-                    onGenrePlaylistTap: (GenrePlaylistItem playlist) =>
-                        _openWiredAlbum(
-                      context,
-                      controller,
-                      browseId: playlist.browseId,
-                      title: playlist.title,
-                      artist: playlist.subtitle,
-                      artworkUrl: playlist.artworkUrl,
-                    ),
-                    onTrackTap: (Track track) =>
-                        unawaited(controller.playTrack(track)),
-                    onTrackMenuTap: (Track track) =>
-                        _showWiredTrackActions(context, controller, track),
-                    onArtistTap: (String artist) =>
-                        _openWiredArtist(context, controller, artist),
-                    onArtistItemTap: (ArtistSearchItem artist) =>
-                        _openWiredArtist(
-                      context,
-                      controller,
-                      artist.name,
-                      browseId: artist.browseId,
-                    ),
-                    onAlbumTap: (AlbumSearchItem album) => _openWiredAlbum(
-                      context,
-                      controller,
-                      browseId: album.browseId,
-                      title: album.title,
-                      artist: album.artist,
-                      artworkUrl: album.artworkUrl,
-                    ),
-                    onVideoTap: (Track video) =>
-                        unawaited(controller.playVideoTrack(video)),
                   )
                 : SearchScreen(
                     contentPadding: contentPadding,
@@ -1365,15 +1383,22 @@ class _AppShellState extends State<AppShell> {
               ? controller.currentPalette.primary
               : controller.visualPreferencesService.accentColor),
       child: PopScope(
-        canPop: _nestedRouteDepth == 0,
+        canPop: _nestedRouteDepth == 0 && _currentTab == AppTab.home,
         onPopInvokedWithResult: (bool didPop, Object? result) {
-          if (!didPop) {
+          if (didPop) return;
+          if (_nestedRouteDepth > 0) {
             _contentNavigatorKey.currentState?.maybePop();
+          } else if (_currentTab != AppTab.home) {
+            setState(() {
+              _currentTab = AppTab.home;
+            });
           }
         },
-        child: Scaffold(
-          backgroundColor: currentTheme.scaffoldBackgroundColor,
-          resizeToAvoidBottomInset: false,
+        child: AnnotatedRegion<SystemUiOverlayStyle>(
+          value: FlumusicTheme.overlayStyleFor(currentTheme.brightness),
+          child: Scaffold(
+            backgroundColor: currentTheme.scaffoldBackgroundColor,
+            resizeToAvoidBottomInset: false,
           body: _buildScopedAmbientBody(
             controller: controller,
             activePalette: activePalette,
@@ -1501,6 +1526,7 @@ class _AppShellState extends State<AppShell> {
               ],
             ),
           ),
+        ),
         ),
       ),
     );
@@ -1781,7 +1807,7 @@ class _NavItem extends StatelessWidget {
             alpha: glassPreset.isLightTheme ? 0.92 : 0.88,
           );
     final Color activePillFill = glassPreset.isLightTheme
-        ? FlumusicLightColors.onSurface.withValues(alpha: isGlass ? 0.08 : 0.10)
+        ? const Color(0xFF0F172A).withValues(alpha: isGlass ? 0.055 : 0.09)
         : FlumusicColors.glassSpecular.withValues(alpha: isGlass ? 0.14 : 0.12);
     final List<Shadow>? contentShadows =
         isGlass ? glassPreset.contentShadows : null;
@@ -1897,7 +1923,7 @@ class _ActiveTabGlassDropPainter extends CustomPainter {
     // 2. Diagonal 0.7 px specular catchlight border (top-left -> bottom-right bounce).
     const double strokeWidth = 0.7;
     final Color rimColor = isLightTheme
-        ? FlumusicLightColors.onSurface
+        ? const Color(0xFF64748B)
         : FlumusicColors.glassSpecular;
     final Paint borderPaint = Paint()
       ..style = PaintingStyle.stroke
@@ -1907,9 +1933,9 @@ class _ActiveTabGlassDropPainter extends CustomPainter {
         end: Alignment.bottomRight,
         stops: const <double>[0.0, 0.45, 1.0],
         colors: <Color>[
-          rimColor.withValues(alpha: isLightTheme ? 0.14 : 0.28),
-          rimColor.withValues(alpha: isLightTheme ? 0.04 : 0.05),
-          rimColor.withValues(alpha: isLightTheme ? 0.09 : 0.14),
+          rimColor.withValues(alpha: isLightTheme ? 0.11 : 0.28),
+          rimColor.withValues(alpha: isLightTheme ? 0.03 : 0.05),
+          rimColor.withValues(alpha: isLightTheme ? 0.08 : 0.14),
         ],
       ).createShader(rect);
     canvas.drawRRect(outerRRect.deflate(strokeWidth * 0.5), borderPaint);

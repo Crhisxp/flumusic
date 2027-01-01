@@ -257,6 +257,9 @@ pub fn search_music(
         "search_music",
         with_runtime_result(FfiRuntime::music_search_session_handles),
     )?;
+    if let Some(cached) = resolver.lookup_cached_search(&query, filter, auth.as_ref()) {
+        return Ok(cached);
+    }
     let _permit = limiter.acquire();
     observe_api(
         "search_music",

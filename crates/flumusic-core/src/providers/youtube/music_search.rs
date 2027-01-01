@@ -138,18 +138,8 @@ pub fn build_music_search_payload_with_locale(
     gl: &str,
 ) -> String {
     let client = InnerTubeClient::WebRemix;
-    let normalized_hl =
-        if hl.trim().len() == 2 && hl.trim().bytes().all(|b| b.is_ascii_alphabetic()) {
-            hl.trim().to_ascii_lowercase()
-        } else {
-            DEFAULT_SEARCH_HL.to_string()
-        };
-    let normalized_gl =
-        if gl.trim().len() == 2 && gl.trim().bytes().all(|b| b.is_ascii_alphabetic()) {
-            gl.trim().to_ascii_uppercase()
-        } else {
-            DEFAULT_SEARCH_GL.to_string()
-        };
+    let normalized_hl = normalize_hl(hl);
+    let normalized_gl = normalize_gl(gl);
 
     let mut root = serde_json::Map::new();
     root.insert("query".to_string(), json!(query.trim()));
@@ -419,6 +409,41 @@ impl MusicSearchResolver {
             200 => parse_music_search_internal(&response.body, filter),
             status => Err(browse_http_error(status, &response)),
         }
+    }
+
+    /// Returns a warm cached [`MusicSearchResult`] immediately if present and unexpired,
+    /// allowing callers (such as FFI `search_music`) to bypass concurrency limiters on cache hits.
+    pub fn lookup_cached_search(
+        &self,
+        query: &str,
+        filter: MusicSearchFilter,
+        auth: Option<&YouTubeAuthSession>,
+    ) -> Option<MusicSearchResult> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() || self.cache_ttl_ms == 0 {
+            return None;
+        }
+        let (hl, gl) = self.effective_locale();
+        let now_ms = Self::now_epoch_ms();
+        let cache_key = (
+            trimmed.to_ascii_lowercase(),
+            Self::filter_key(filter),
+            hl,
+            gl,
+            auth.is_some(),
+        );
+        let mut guard = self
+            .cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(entry) = guard.get_mut(&cache_key) {
+            if now_ms < entry.expires_at_epoch_ms {
+                entry.last_used_seq = self.cache_seq.fetch_add(1, Ordering::Relaxed);
+                return Some(entry.result.clone());
+            }
+            guard.remove(&cache_key);
+        }
+        None
     }
 
     /// Searches YouTube Music anonymously using `WEB_REMIX` (delegating to [`Self::search_music_with_auth`]).
@@ -3191,10 +3216,86 @@ mod tests {
             .unwrap();
         assert_eq!(fallback_payload["context"]["client"]["hl"], "en");
         assert_eq!(fallback_payload["context"]["client"]["gl"], "US");
+
+        // Global region "ZZ" must always normalize to "US" for InnerTube `/search` (prevents HTTP 400).
+        let global_payload: Value = serde_json::from_str(&build_music_search_payload_with_locale(
+            "stay",
+            MusicSearchFilter::All,
+            "es",
+            "ZZ",
+        ))
+        .unwrap();
+        assert_eq!(global_payload["context"]["client"]["hl"], "es");
+        assert_eq!(global_payload["context"]["client"]["gl"], "US");
         assert_eq!(format_accept_language("en", "US"), "en-US,en;q=0.9");
         assert_eq!(
             format_accept_language("es", "CO"),
             "es-CO,es;q=0.9,en;q=0.8"
         );
+    }
+
+    #[cfg(feature = "http-client")]
+    #[test]
+    #[ignore = "live network probe against real YouTube Music InnerTube /search"]
+    fn live_probe_music_search_atv_priority_and_global_locale() {
+        use crate::providers::http_client::RustlsHttpClient;
+        use crate::providers::youtube::YouTubeAudioSourceProvider;
+
+        let http = Arc::new(RustlsHttpClient::new());
+        let audio = Arc::new(YouTubeAudioSourceProvider::new(
+            Arc::clone(&http) as Arc<dyn HttpClient>
+        ));
+
+        // 1. End-to-end MusicSearchResolver initialized with ("es", "ZZ") -> must normalize gl to US!
+        let resolver = MusicSearchResolver::new(http, audio).with_locale("es", "ZZ");
+        for query in ["colgado en tus manos", "Post Malone I Like You"] {
+            let res = resolver
+                .search_music(query, MusicSearchFilter::All)
+                .expect("live search All");
+            println!(
+                "[LIVE] RESOLVER All query={query:?} top={:?} songs={} first_songs={:?} videos={}",
+                res.top_result
+                    .as_ref()
+                    .map(|t| (&t.kind, &t.title, &t.subtitle)),
+                res.songs.len(),
+                res.songs
+                    .iter()
+                    .take(3)
+                    .map(|s| (
+                        &s.id.external_id,
+                        &s.title,
+                        &s.artist,
+                        &s.album,
+                        &s.artwork_url
+                    ))
+                    .collect::<Vec<_>>(),
+                res.videos.len(),
+            );
+            assert!(
+                !res.songs.is_empty(),
+                "expected non-empty songs for {query}"
+            );
+            let first = &res.songs[0];
+            assert!(
+                !has_official_video_title_tag(&first.title),
+                "first song must be an official studio ATV track, not a music video: {:?}",
+                first.title
+            );
+            assert!(
+                first
+                    .artwork_url
+                    .as_deref()
+                    .is_some_and(|u| u.contains("googleusercontent.com")),
+                "first song should carry square YouTube Music album artwork: {:?}",
+                first.artwork_url
+            );
+            assert!(
+                res.top_result
+                    .as_ref()
+                    .is_some_and(|top| top.kind == MusicSearchItemKind::Song),
+                "expected top_result to promote studio Song for {query}, got: {:?}",
+                res.top_result
+            );
+        }
     }
 }

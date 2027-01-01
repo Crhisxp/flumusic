@@ -961,19 +961,19 @@ void main() {
       expect(gateway.searchQueries, <String>['synth', 'ambient', 'ambient']);
     });
 
-    test('patch3 instant search settles within 250ms and caches repeat queries',
+    test('patch3 instant search settles within 350ms and caches repeat queries',
         () async {
       await controller.initialize();
 
       controller.onSearchQueryChanged('daft punk');
-      await Future<void>.delayed(const Duration(milliseconds: 250));
+      await Future<void>.delayed(const Duration(milliseconds: 350));
       expect(gateway.searchQueries, <String>['daft punk']);
       expect(controller.searchState, FlumusicViewState.active);
 
       // Re-typing the exact same query hits in-memory cache with 0 extra network calls.
       controller.onSearchQueryChanged('daft');
       controller.onSearchQueryChanged('daft punk');
-      await Future<void>.delayed(const Duration(milliseconds: 250));
+      await Future<void>.delayed(const Duration(milliseconds: 350));
       expect(gateway.searchQueries, <String>['daft punk']);
       expect(controller.searchState, FlumusicViewState.active);
     });

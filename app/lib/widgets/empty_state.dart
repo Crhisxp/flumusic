@@ -58,6 +58,7 @@ class FlumusicEmptyState extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final ColorScheme scheme = Theme.of(context).colorScheme;
     final double badgeSize = compact ? 52.0 : 64.0;
     final double iconSize = compact ? 24.0 : 28.0;
     return Center(
@@ -72,14 +73,14 @@ class FlumusicEmptyState extends StatelessWidget {
             children: <Widget>[
               ClipOval(
                 child: ColoredBox(
-                  color: FlumusicColors.surfaceContainerLow,
+                  color: scheme.surfaceContainerLow,
                   child: SizedBox(
                     width: badgeSize,
                     height: badgeSize,
                     child: Icon(
                       icon,
                       size: iconSize,
-                      color: FlumusicColors.onSurfaceVariant,
+                      color: scheme.onSurfaceVariant,
                     ),
                   ),
                 ),
@@ -87,16 +88,17 @@ class FlumusicEmptyState extends StatelessWidget {
               const SizedBox(height: FlumusicSpacing.md),
               Text(
                 title,
-                style: compact
-                    ? FlumusicTypography.titleMd
-                    : FlumusicTypography.headlineMd,
+                style: (compact
+                        ? FlumusicTypography.titleMd
+                        : FlumusicTypography.headlineMd)
+                    .copyWith(color: scheme.onSurface),
                 textAlign: TextAlign.center,
               ),
               const SizedBox(height: FlumusicSpacing.sm),
               Text(
                 subtitle,
                 style: FlumusicTypography.bodyMd.copyWith(
-                  color: FlumusicColors.onSurfaceVariant,
+                  color: scheme.onSurfaceVariant,
                 ),
                 textAlign: TextAlign.center,
               ),

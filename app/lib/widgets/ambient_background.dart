@@ -1,4 +1,5 @@
-import 'package:flutter/widgets.dart';
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
 
 import '../state/album_palette_service.dart';
 import '../theme/flumusic_tokens.dart';
@@ -108,13 +109,29 @@ class AmbientBackground extends StatelessWidget {
       );
     }
 
+    final ThemeData theme = Theme.of(context);
+    final bool isLight = !tonalWash && theme.brightness == Brightness.light;
+    final Color baseSurfaceColor = isLight
+        ? theme.scaffoldBackgroundColor
+        : (theme.scaffoldBackgroundColor == FlumusicAmoledColors.surface
+            ? FlumusicAmoledColors.surface
+            : FlumusicColors.obsidian);
+
     final BoxDecoration primaryGlow = BoxDecoration(
       gradient: RadialGradient(
         center: const Alignment(-0.45, -0.72),
         radius: 1.15,
         colors: <Color>[
-          primaryColor.withValues(alpha: hasPalette ? 0.34 : 0.18),
-          primaryColor.withValues(alpha: hasPalette ? 0.10 : 0.04),
+          primaryColor.withValues(
+            alpha: isLight
+                ? (hasPalette ? 0.09 : 0.05)
+                : (hasPalette ? 0.34 : 0.18),
+          ),
+          primaryColor.withValues(
+            alpha: isLight
+                ? (hasPalette ? 0.03 : 0.015)
+                : (hasPalette ? 0.10 : 0.04),
+          ),
           const Color(0x00000000),
         ],
         stops: const <double>[0.0, 0.48, 1.0],
@@ -126,7 +143,11 @@ class AmbientBackground extends StatelessWidget {
         center: const Alignment(0.75, 0.65),
         radius: 1.0,
         colors: <Color>[
-          secondaryColor.withValues(alpha: hasPalette ? 0.24 : 0.08),
+          secondaryColor.withValues(
+            alpha: isLight
+                ? (hasPalette ? 0.06 : 0.025)
+                : (hasPalette ? 0.24 : 0.08),
+          ),
           const Color(0x00000000),
         ],
         stops: const <double>[0.0, 1.0],
@@ -138,7 +159,11 @@ class AmbientBackground extends StatelessWidget {
         center: const Alignment(0.15, 0.05),
         radius: 0.95,
         colors: <Color>[
-          accentMutedColor.withValues(alpha: hasPalette ? 0.16 : 0.0),
+          accentMutedColor.withValues(
+            alpha: isLight
+                ? (hasPalette ? 0.04 : 0.0)
+                : (hasPalette ? 0.16 : 0.0),
+          ),
           const Color(0x00000000),
         ],
         stops: const <double>[0.0, 1.0],
@@ -170,7 +195,7 @@ class AmbientBackground extends StatelessWidget {
     );
 
     return ColoredBox(
-      color: FlumusicColors.obsidian,
+      color: baseSurfaceColor,
       child: Stack(
         children: <Widget>[
           Positioned.fill(

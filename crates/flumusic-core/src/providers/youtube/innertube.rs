@@ -344,8 +344,14 @@ pub(crate) fn normalize_hl(raw: &str) -> String {
 
 pub(crate) fn normalize_gl(raw: &str) -> String {
     let trimmed = raw.trim();
+    let upper = trimmed.to_ascii_uppercase();
+    // YouTube InnerTube `/search`, `/player`, and `/next` reject `gl: "ZZ"` with HTTP 400.
+    // `"ZZ"` / `"GLOBAL"` is only valid on `FEmusic_charts` (handled in `home.rs`).
+    if upper == "ZZ" || upper == "GLOBAL" {
+        return "US".to_string();
+    }
     if trimmed.len() == 2 && trimmed.bytes().all(|b| b.is_ascii_alphabetic()) {
-        trimmed.to_ascii_uppercase()
+        upper
     } else {
         "US".to_string()
     }

@@ -243,7 +243,7 @@ List<double> buildLiquidGlassUniforms({
     resolvedTint = Color.lerp(
       resolvedTint,
       accentTintColor,
-      preset.isLightTheme ? 0.06 : 0.12,
+      preset.isLightTheme ? 0.04 : 0.12,
     )!;
   }
 
@@ -877,7 +877,11 @@ class GlassSurface extends StatelessWidget {
     );
     final double dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 1.0;
 
-    Widget buildBackdropBody(BuildContext innerContext, Offset? globalOrigin) {
+    Widget buildBackdropBody(
+      BuildContext innerContext,
+      Offset? globalOrigin,
+      void Function(Size size)? onMeasuredSize,
+    ) {
       final bool wantsShader = isShaderPrototypeTarget &&
           shouldUseLiquidGlassShader(
             androidSdkInt: LiquidGlassShaderSupport.androidSdkInt,
@@ -932,6 +936,9 @@ class GlassSurface extends StatelessWidget {
                   constraints.hasBoundedHeight
               ? Size(constraints.maxWidth, constraints.maxHeight)
               : Size.zero;
+          if (onMeasuredSize != null && !size.isEmpty) {
+            onMeasuredSize(size);
+          }
           final bool canAttachShader =
               wantsShader && LiquidGlassShaderSupport.loadedProgram != null;
           final ({ImageFilter filter, bool shaderAttached, String? error})
@@ -983,15 +990,20 @@ class GlassSurface extends StatelessWidget {
         borderRadius: resolvedRadius,
         child: isShaderPrototypeTarget
             ? _ShaderTargetOriginTracker(
-                builder: (BuildContext ctx, Offset? origin) {
+                themePresetName: preset.name,
+                builder: (
+                  BuildContext ctx,
+                  Offset? origin,
+                  void Function(Size size) onMeasuredSize,
+                ) {
                   return ValueListenableBuilder<int>(
                     valueListenable: LiquidGlassShaderSupport.revision,
                     builder: (BuildContext innerCtx, int _, Widget? __) =>
-                        buildBackdropBody(innerCtx, origin),
+                        buildBackdropBody(innerCtx, origin, onMeasuredSize),
                   );
                 },
               )
-            : buildBackdropBody(context, null),
+            : buildBackdropBody(context, null, null),
       ),
     );
 
@@ -1115,14 +1127,22 @@ class GlassSurface extends StatelessWidget {
 }
 
 /// Measures the global top-left origin of a shader target after layout and
-/// whenever metrics or parent layout change (e.g. MiniPlayer appear/disappear,
-/// orientation, safe-area inset updates) so `liquid_glass.frag` reconciles
-/// screen-space vs local-space `FlutterFragCoord` accurately without vertical
-/// drift or horizontal cuts.
+/// whenever viewport metrics, theme/brightness, route visibility (`didPopNext`),
+/// or the target widget's own size changes — never on unrelated parent rebuilds
+/// (such as typing in Search) — so `liquid_glass.frag` reconciles `uOriginPx`
+/// cleanly without horizontal cuts after switching themes or returning to Home.
 class _ShaderTargetOriginTracker extends StatefulWidget {
-  const _ShaderTargetOriginTracker({required this.builder});
+  const _ShaderTargetOriginTracker({
+    required this.themePresetName,
+    required this.builder,
+  });
 
-  final Widget Function(BuildContext context, Offset? origin) builder;
+  final String themePresetName;
+  final Widget Function(
+    BuildContext context,
+    Offset? origin,
+    void Function(Size size) onMeasuredSize,
+  ) builder;
 
   @override
   State<_ShaderTargetOriginTracker> createState() =>
@@ -1132,24 +1152,43 @@ class _ShaderTargetOriginTracker extends StatefulWidget {
 class _ShaderTargetOriginTrackerState
     extends State<_ShaderTargetOriginTracker> with WidgetsBindingObserver {
   Offset? _origin;
+  Size? _lastMediaSize;
+  EdgeInsets? _lastMediaPadding;
+  Brightness? _lastPlatformBrightness;
+  AppThemeMode? _lastThemeMode;
+  bool? _lastRouteIsCurrent;
+  Size? _lastWidgetSize;
   bool _measurementScheduled = false;
+  bool _forceShaderRebindOnMeasure = false;
 
-  void _scheduleMeasure() {
+  void _scheduleMeasure({bool forceRebind = false}) {
+    if (forceRebind) {
+      _forceShaderRebindOnMeasure = true;
+    }
     if (_measurementScheduled) return;
     _measurementScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _measurementScheduled = false;
+      final bool needsRebind = _forceShaderRebindOnMeasure;
+      _forceShaderRebindOnMeasure = false;
       if (!mounted) return;
       final RenderObject? ro = context.findRenderObject();
       if (ro is! RenderBox || !ro.hasSize || !ro.attached) return;
       final Offset next = ro.localToGlobal(Offset.zero);
       if (!next.dx.isFinite || !next.dy.isFinite) return;
-      if (_origin == null || (next - _origin!).distance > 0.5) {
+      final bool moved = _origin == null || (next - _origin!).distance > 0.5;
+      if (moved || needsRebind) {
         setState(() {
           _origin = next;
         });
       }
     });
+  }
+
+  void _handleLayoutSize(Size size) {
+    if (_lastWidgetSize == size) return;
+    _lastWidgetSize = size;
+    _scheduleMeasure();
   }
 
   @override
@@ -1160,19 +1199,52 @@ class _ShaderTargetOriginTrackerState
   }
 
   @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _scheduleMeasure();
+  void didUpdateWidget(covariant _ShaderTargetOriginTracker oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // Single clean re-measurement & uniform rebind ONLY when theme preset changes.
+    if (oldWidget.themePresetName != widget.themePresetName) {
+      _scheduleMeasure(forceRebind: true);
+    }
   }
 
   @override
-  void didUpdateWidget(covariant _ShaderTargetOriginTracker oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    _scheduleMeasure();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final Size? nextSize = MediaQuery.maybeSizeOf(context);
+    final EdgeInsets? nextPadding = MediaQuery.maybePaddingOf(context);
+    final Brightness? nextPlatformBrightness =
+        MediaQuery.maybePlatformBrightnessOf(context);
+    final AppThemeMode nextThemeMode =
+        FlumusicVisualStyleScope.themeModeOf(context);
+    final bool? nextRouteIsCurrent = ModalRoute.of(context)?.isCurrent;
+
+    final bool themeOrBrightnessChanged =
+        (_lastThemeMode != null && nextThemeMode != _lastThemeMode) ||
+            (_lastPlatformBrightness != null &&
+                nextPlatformBrightness != _lastPlatformBrightness);
+    final bool routeBecameCurrent =
+        _lastRouteIsCurrent == false && nextRouteIsCurrent == true;
+    final bool metricsChanged = _origin == null ||
+        nextSize != _lastMediaSize ||
+        nextPadding != _lastMediaPadding;
+
+    _lastMediaSize = nextSize;
+    _lastMediaPadding = nextPadding;
+    _lastPlatformBrightness = nextPlatformBrightness;
+    _lastThemeMode = nextThemeMode;
+    _lastRouteIsCurrent = nextRouteIsCurrent;
+
+    if (themeOrBrightnessChanged || routeBecameCurrent) {
+      _scheduleMeasure(forceRebind: true);
+    } else if (metricsChanged) {
+      _scheduleMeasure();
+    }
   }
 
   @override
   void didChangeMetrics() {
+    // Only re-measure on actual viewport/orientation metric changes, never on
+    // unrelated parent rebuilds (e.g. typing in Search or loading list results).
     _scheduleMeasure();
   }
 
@@ -1184,7 +1256,7 @@ class _ShaderTargetOriginTrackerState
 
   @override
   Widget build(BuildContext context) {
-    return widget.builder(context, _origin);
+    return widget.builder(context, _origin, _handleLayoutSize);
   }
 }
 
@@ -1378,8 +1450,8 @@ class _LiquidGlassOpticalRimPainter extends CustomPainter {
     if (isLight) {
       final Paint darkHairline = Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 0.6
-        ..color = FlumusicLightColors.onSurface.withValues(alpha: 0.12);
+        ..strokeWidth = 0.55
+        ..color = const Color(0xFF6B7280).withValues(alpha: 0.12);
       canvas.drawRRect(strokeRRect, darkHairline);
     }
 
